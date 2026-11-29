@@ -87,6 +87,34 @@ class _Mock9RouterHandler(BaseHTTPRequestHandler):
                     "source_ids": ["sale_nonexistent_999"],
                 },
             }
+        elif _Mock9RouterHandler.mode == "unsafe_xss":
+            content_obj = {
+                "summary": "Ringkasan valid tapi disusupi <script>alert('xss')</script> berbahaya.",
+                "highlights": ["Temuan normal."],
+                "missing_data": [],
+                "numeric_claims": {
+                    "revenue_idr": metrics.get("revenue_idr", 0),
+                },
+                "citations": {
+                    "snapshot_id": snapshot_id,
+                    "period_date": period_date,
+                    "source_ids": source_ids,
+                },
+            }
+        elif _Mock9RouterHandler.mode == "oversized_summary":
+            content_obj = {
+                "summary": "Karakter berulang melebihi batas. " + ("A" * 600),
+                "highlights": ["Temuan normal."],
+                "missing_data": [],
+                "numeric_claims": {
+                    "revenue_idr": metrics.get("revenue_idr", 0),
+                },
+                "citations": {
+                    "snapshot_id": snapshot_id,
+                    "period_date": period_date,
+                    "source_ids": source_ids,
+                },
+            }
         elif _Mock9RouterHandler.mode == "numeric_mismatch":
             content_obj = {
                 "summary": "Ringkasan dengan angka dipalsukan.",
@@ -379,6 +407,38 @@ class NineRouterContractTest(unittest.TestCase):
             res = self.service.run_daily_ai_review(self.ws_id, self.owner, payload={})
             self.assertEqual(res["status"], "fallback")
             self.assertEqual(res["fallback_reason"], "provider_error")
+
+    def test_9router_unsafe_xss_content_rejected_to_deterministic_fallback(self) -> None:
+        _Mock9RouterHandler.mode = "unsafe_xss"
+        with mock.patch.dict(
+            os.environ,
+            {
+                "MARKETSTUDIO_AI_PROVIDER": "9router",
+                "MARKETSTUDIO_9ROUTER_URL": self.server_url,
+            },
+            clear=False,
+        ):
+            res = self.service.run_daily_ai_review(self.ws_id, self.owner, payload={})
+            self.assertEqual(res["status"], "fallback")
+            self.assertEqual(res["provider_mode"], "deterministic_fallback")
+            self.assertEqual(res["fallback_reason"], "unsafe_content")
+            self.assertIn("Ringkasan deterministik", res["review"]["summary"])
+
+    def test_9router_oversized_summary_rejected_to_deterministic_fallback(self) -> None:
+        _Mock9RouterHandler.mode = "oversized_summary"
+        with mock.patch.dict(
+            os.environ,
+            {
+                "MARKETSTUDIO_AI_PROVIDER": "9router",
+                "MARKETSTUDIO_9ROUTER_URL": self.server_url,
+            },
+            clear=False,
+        ):
+            res = self.service.run_daily_ai_review(self.ws_id, self.owner, payload={})
+            self.assertEqual(res["status"], "fallback")
+            self.assertEqual(res["provider_mode"], "deterministic_fallback")
+            self.assertEqual(res["fallback_reason"], "summary_length_exceeded")
+            self.assertIn("Ringkasan deterministik", res["review"]["summary"])
 
 
 if __name__ == "__main__":

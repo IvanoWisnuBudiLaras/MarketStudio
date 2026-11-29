@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 import uuid
@@ -198,6 +199,17 @@ def _build_deterministic_review(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_MAX_SUMMARY_CHARS = 600
+_MAX_HIGHLIGHT_ITEMS = 6
+_MAX_HIGHLIGHT_CHARS = 240
+_MAX_MISSING_DATA_ITEMS = 10
+_MAX_MISSING_DATA_CHARS = 240
+_UNSAFE_TAGS_PATTERN = re.compile(
+    r"<\s*(?:script|iframe|object|embed|svg|applet|meta|link|base|style)|javascript\s*:",
+    re.IGNORECASE,
+)
+
+
 def validate_ai_output(raw_output: Any, snapshot: dict[str, Any]) -> tuple[bool, str | None]:
     """Strictly validate AI output against authoritative snapshot; never overwrite numbers."""
     if not isinstance(raw_output, dict):
@@ -209,10 +221,28 @@ def validate_ai_output(raw_output: Any, snapshot: dict[str, Any]) -> tuple[bool,
 
     if not isinstance(summary, str) or not summary.strip():
         return False, "empty_response"
-    if not isinstance(highlights, list) or not all(isinstance(h, str) for h in highlights):
+    if len(summary) > _MAX_SUMMARY_CHARS:
+        return False, "summary_length_exceeded"
+    if _UNSAFE_TAGS_PATTERN.search(summary):
+        return False, "unsafe_content"
+
+    if (
+        not isinstance(highlights, list)
+        or len(highlights) > _MAX_HIGHLIGHT_ITEMS
+        or not all(isinstance(h, str) and h.strip() and len(h) <= _MAX_HIGHLIGHT_CHARS for h in highlights)
+    ):
         return False, "invalid_schema"
-    if not isinstance(missing_data, list) or not all(isinstance(d, str) for d in missing_data):
+    if any(_UNSAFE_TAGS_PATTERN.search(h) for h in highlights):
+        return False, "unsafe_content"
+
+    if (
+        not isinstance(missing_data, list)
+        or len(missing_data) > _MAX_MISSING_DATA_ITEMS
+        or not all(isinstance(d, str) and d.strip() and len(d) <= _MAX_MISSING_DATA_CHARS for d in missing_data)
+    ):
         return False, "invalid_schema"
+    if any(_UNSAFE_TAGS_PATTERN.search(d) for d in missing_data):
+        return False, "unsafe_content"
     if not isinstance(citations, dict):
         return False, "invalid_schema"
 
