@@ -341,9 +341,40 @@ Mengikuti Product Alignment Matrix:
 
 ---
 
-## 17. Current Commit & Checkpoint
+## 17. Fixture Dev/Test & Skenario Bisnis Realistis (Issue #80)
 
-- **Branch Aktif:** `IvanoWisnuBudiLaras/shared-shell-76`
-- **Tujuan Merge:** `origin/main` (Issue #76 Closes #76)
-- **Base Commit:** `88009ad86650b751c3347c15788e3ec0a659110d`
-- **Pekerjaan Terkini:** P1 Shared Shell (Navy Collapsible Sidebar 240px/64px + Topbar) dan P2 Business Studio Overview (4 KPIs, Cash Summary, Critical Stock, Recent Transactions, AI Review Spotlight).
+MarketStudio menerapkan kebijakan pemisahan tegas antara antarmuka produk nyata dan fixture pengujian. Seluruh badge, nomor tiket, pill status, dan banner demo telah dibersihkan dari shell navigasi utama. Pengguna akhir melihat empty state yang bersih dan membimbing pengisian data usaha nyata mereka sendiri.
+
+Untuk kebutuhan pengujian otomatis, evaluasi independen bot Nexus, dan preview terisolasi, MarketStudio menyediakan fixture kasus realistis:
+
+### Skenario Toko Bahan Pangan (`toko_bahan_pangan_v1`)
+- **Tipe Usaha:** `goods_retail` (Retail Bahan Pokok)
+- **Komoditas Utama:** Beras Medium (Satuan `kg`, metode valuasi `WA` / Weighted Average)
+- **Asal-usul Data & Asumsi:**
+  * Kulakan / Pembelian: 10 kg beras dengan total biaya Rp120.000 (biaya per unit Rp12.000/kg). Kas keluar Rp120.000.
+  * Penjualan: 2 kg beras dengan harga satuan Rp14.500/kg (total penjualan Rp29.000). Kas masuk Rp29.000.
+  * **Hasil Finansial Terverifikasi:**
+    - Omzet penjualan: **Rp29.000**
+    - HPP (Cost of Goods Sold): **Rp24.000** (2 kg × Rp12.000/kg)
+    - Laba kotor: **Rp5.000** (Rp29.000 − Rp24.000)
+    - Arus kas bersih: **−Rp91.000** (+Rp29.000 penerimaan − Rp120.000 pengeluaran)
+    - Sisa persediaan: **8 kg** dengan nilai aset persediaan **Rp96.000** (8 kg × Rp12.000/kg)
+  * **Komparasi Benchmark Bapanas:**
+    - Sumber: Badan Pangan Nasional (Bapanas) — Publikasi Resmi Tabel Harga Pangan Tingkat Konsumen Periode Maret 2026.
+    - Harga acuan nasional: Rp13.378/kg.
+    - Selisih harga: Rp1.122/kg lebih tinggi dari benchmark (+8.39%).
+  * **Simulasi Harga & Invariansi Kontrak:**
+    - Simulasi diskon 10% dari Rp14.500 menjadi Rp13.050/kg menghasilkan margin Rp1.050 (8.05%).
+    - Invariansi: Operasi simulasi terbukti menghasilkan zero ledger mutation (tanpa perubahan saldo kas, stok, transaksi penjualan, atau audit trail).
+  * **Kebijakan Isolasi:**
+    - Fixture demo hanya dimuat secara opt-in melalui API `/v1/workspaces/demo` atau layar Profil & Pengaturan.
+    - Workspace pengguna yang sudah ada tetap aman dan tidak pernah dimutasi atau di-overwrite oleh fixture pengujian.
+
+---
+
+## 18. Current Commit & Checkpoint
+
+- **Branch Aktif:** `IvanoWisnuBudiLaras/clean-ui-80`
+- **Tujuan Merge:** `origin/main` (Issue #80 Closes #80)
+- **Base Commit:** `73c8f2958d78dcc954f0cefb48e36f5d31280315`
+- **Pekerjaan Terkini:** Pembersihan elemen demo dan nomor issue dari antarmuka produk UI, penataan navigasi enterprise bersih tanpa badge status/demo, penyediaan skenario bisnis Toko Bahan Pangan, verifikasi test suite 125 tests PASS, dan bukti visual Playwright.

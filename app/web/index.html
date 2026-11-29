@@ -1970,15 +1970,10 @@
         <div class="sidebar-workspace-card" aria-label="Pengalih workspace aktif">
           <div class="sidebar-ws-header">
             <span class="sidebar-ws-label">Usaha Aktif</span>
-            <span id="sidebarModeBadge" class="pill pill-roadmap">Kosong</span>
           </div>
           <div id="sidebarWsName" class="sidebar-ws-name">Belum ada profil usaha</div>
           <div id="sidebarWsMeta" class="sidebar-ws-meta">IDR • Asia/Jakarta (WIB)</div>
           <select id="sidebarWorkspaceSelect" class="sidebar-ws-select" aria-label="Pilih workspace aktif di sidebar"></select>
-          <button id="sidebarLoadDemoBtn" type="button" class="btn btn-soft js-load-demo" style="width:100%;">
-            Coba data demo
-          </button>
-          <div class="status js-demo-status" aria-live="polite"></div>
         </div>
 
         <nav aria-label="Navigasi aplikasi">
@@ -1987,15 +1982,13 @@
 
             <!-- 1. Business Studio -->
             <div class="nav-studio-block">
-              <a href="#ringkasan" class="nav-link" data-route="ringkasan" id="nav-business" title="Business Studio">
+              <a href="#ringkasan" class="nav-link" data-route="ringkasan" id="nav-business" title="Business Studio" aria-current="page">
                 <span class="nav-link-main">
                   <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-home"/></svg>
                   <span class="nav-link-text">
                     <span>Business Studio</span>
-                    <span class="nav-link-sub">Dashboard Bisnis</span>
                   </span>
                 </span>
-                <span class="pill pill-active">Aktif</span>
               </a>
               <div class="nav-sub-list">
                 <a href="#transaksi" class="nav-link nav-sub-link" data-route="transaksi" title="Transaksi">
@@ -2013,10 +2006,8 @@
                 <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-spark"/></svg>
                 <span class="nav-link-text">
                   <span>Intelligence Studio</span>
-                  <span class="nav-link-sub">AI Business Review</span>
                 </span>
               </span>
-              <span class="pill pill-sim">Preview</span>
             </a>
 
             <!-- 3. Spreadsheet Studio -->
@@ -2025,10 +2016,8 @@
                 <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-calculator"/></svg>
                 <span class="nav-link-text">
                   <span>Spreadsheet Studio</span>
-                  <span class="nav-link-sub">Analisis &amp; Harga</span>
                 </span>
               </span>
-              <span class="pill pill-active">Aktif</span>
             </a>
 
             <!-- 4. Creative Studio -->
@@ -2037,10 +2026,8 @@
                 <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-art"/></svg>
                 <span class="nav-link-text">
                   <span>Creative Studio</span>
-                  <span class="nav-link-sub">Poster &amp; Promosi</span>
                 </span>
               </span>
-              <span class="pill pill-active">Aktif</span>
             </a>
 
             <!-- 5. Commerce Studio -->
@@ -2049,10 +2036,8 @@
                 <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-cart"/></svg>
                 <span class="nav-link-text">
                   <span>Commerce Studio</span>
-                  <span class="nav-link-sub">Katalog &amp; Kanal</span>
                 </span>
               </span>
-              <span class="pill pill-roadmap">Roadmap</span>
             </a>
 
             <!-- 6. Social Studio -->
@@ -2061,21 +2046,18 @@
                 <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-social"/></svg>
                 <span class="nav-link-text">
                   <span>Social Studio</span>
-                  <span class="nav-link-sub">Konten &amp; Sosmed</span>
                 </span>
               </span>
-              <span class="pill pill-roadmap">Roadmap</span>
             </a>
           </div>
 
           <div class="nav-group">
             <div class="nav-group-label">Workspace &amp; Pengaturan</div>
-            <a href="#profil" class="nav-link" data-route="profil" id="nav-profil" title="Profil &amp; Demo">
+            <a href="#profil" class="nav-link" data-route="profil" id="nav-profil" title="Profil &amp; Pengaturan">
               <span class="nav-link-main">
                 <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-office"/></svg>
                 <span class="nav-link-text">
-                  <span>Profil &amp; Demo</span>
-                  <span class="nav-link-sub">Pengaturan Usaha</span>
+                  <span>Profil &amp; Pengaturan</span>
                 </span>
               </span>
             </a>
@@ -2093,7 +2075,6 @@
           <img class="mobile-brand-image" src="/brand/mark.png" width="32" height="32" alt="" />
           <span class="mobile-brand-text">MarketStudio</span>
         </div>
-        <span id="mobileContextBadge" class="pill pill-roadmap">Kosong</span>
       </div>
 
       <header class="top-bar">
@@ -2102,8 +2083,6 @@
           <h1 id="pageTitle" tabindex="-1">Beranda</h1>
           <div class="top-bar-meta">
             <span id="topWsName">Belum ada profil usaha</span>
-            <span class="desktop-context">•</span>
-            <span id="topDataBadge" class="pill pill-roadmap">Belum Ada Usaha</span>
             <span class="desktop-context">•</span>
             <span id="topTzLabel" class="desktop-context">Zona waktu: Asia/Jakarta (WIB)</span>
           </div>
@@ -2115,9 +2094,7 @@
       </header>
 
       <main id="main-content" tabindex="-1">
-        <div id="demoContextBanner" class="banner banner-demo hidden" role="note">
-          <span class="nav-link-main"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-info"/></svg> <span><strong>Mode demo</strong> · Data contoh di ruang usaha terpisah.</span></span>
-        </div>
+        <div id="demoContextBanner" class="banner banner-demo hidden" style="display:none !important;" hidden aria-hidden="true" role="note"></div>
 
         <!-- VIEW 1: RINGKASAN -->
         <section id="view-ringkasan" class="view-section" aria-label="Beranda dan Ringkasan Harian">
@@ -2342,7 +2319,7 @@
                   </div>
 
                   <details id="rawAuditDetails">
-                    <summary>Audit Teknis JSON (Untuk Verifikasi Developer)</summary>
+                    <summary>Audit Teknis JSON</summary>
                     <pre id="drillDownPre">{}</pre>
                   </details>
                 </div>
@@ -2355,10 +2332,9 @@
         <section id="view-transaksi" class="view-section hidden" aria-label="Pencatatan Transaksi Harian">
           <div id="transaksiNoWorkspace" class="empty-state hidden">
             <h3>Belum Ada Profil Usaha Aktif</h3>
-            <p class="muted">Buat profil usaha atau muat demo terisolasi terlebih dahulu sebelum mencatat penjualan maupun pembelian stok.</p>
+            <p class="muted">Buat profil usaha terlebih dahulu sebelum mencatat penjualan maupun pembelian stok.</p>
             <div class="form-actions" style="margin-top:0;">
               <a href="#profil" class="btn btn-primary">Buat Profil Usaha</a>
-              <button type="button" class="btn btn-soft js-load-demo">Coba data demo</button>
             </div>
             <div class="status js-demo-status" aria-live="polite"></div>
           </div>
@@ -2478,10 +2454,9 @@
         <section id="view-katalog" class="view-section hidden" aria-label="Katalog Produk, Jasa dan Stok">
           <div id="katalogNoWorkspace" class="empty-state hidden">
             <h3>Belum Ada Profil Usaha Aktif</h3>
-            <p class="muted">Buat profil usaha atau muat demo terisolasi terlebih dahulu untuk mengelola katalog produk, jasa, dan sisa stok.</p>
+            <p class="muted">Buat profil usaha terlebih dahulu untuk mengelola katalog produk, jasa, dan sisa stok.</p>
             <div class="form-actions" style="margin-top:0;">
               <a href="#profil" class="btn btn-primary">Buat Profil Usaha</a>
-              <button type="button" class="btn btn-soft js-load-demo">Coba data demo</button>
             </div>
             <div class="status js-demo-status" aria-live="polite"></div>
           </div>
@@ -2604,10 +2579,9 @@
         <section id="view-analisis" class="view-section hidden" aria-label="Simulasi Harga dan Benchmark Pasar">
           <div id="analisisNoWorkspace" class="empty-state hidden">
             <h3>Belum Ada Profil Usaha Aktif</h3>
-            <p class="muted">Buat profil usaha atau muat demo terisolasi terlebih dahulu agar analisis dapat merujuk produk/jasa di katalog Anda.</p>
+            <p class="muted">Buat profil usaha terlebih dahulu agar analisis dapat merujuk produk/jasa di katalog Anda.</p>
             <div class="form-actions" style="margin-top:0;">
               <a href="#profil" class="btn btn-primary">Buat Profil Usaha</a>
-              <button type="button" class="btn btn-soft js-load-demo">Coba data demo</button>
             </div>
             <div class="status js-demo-status" aria-live="polite"></div>
           </div>
@@ -2799,7 +2773,7 @@
                 <h2>Data demo</h2>
                 <p class="muted" style="margin-top:4px;">Demo memakai transaksi contoh Warung Bakso &amp; Sembako. Benchmark memakai data historis Bapanas yang ditandai di layar Analisis.</p>
               </div>
-              <span class="pill pill-demo">Demo Sintetis Terisolasi</span>
+              <span class="pill pill-demo">Data Uji Terisolasi</span>
             </div>
             <div class="form-actions">
               <button id="loadDemoBtn" type="button" class="btn btn-secondary js-load-demo">Muat demo Warung Bakso &amp; Sembako</button>
@@ -2817,11 +2791,11 @@
                 <div>
                   <div class="kpi-top" style="margin-bottom:8px;">
                     <h3>1. Demo Terisolasi &amp; Idempotensi</h3>
-                    <span class="pill pill-demo">Profil &amp; Demo</span>
+                    <span class="pill pill-demo">Profil &amp; Pengaturan</span>
                   </div>
                   <dl class="scenario-dl">
                     <dt>Setup</dt>
-                    <dd>Buka layar Profil &amp; Demo atau tombol Muat Demo Terisolasi dari keadaan kosong maupun saat sudah ada usaha nyata.</dd>
+                    <dd>Buka layar Profil &amp; Pengaturan dari keadaan kosong maupun saat sudah ada usaha nyata.</dd>
                     <dt>Aksi</dt>
                     <dd>Klik <strong>Muat Demo Terisolasi</strong> 1 kali, lalu klik kembali 1 kali lagi.</dd>
                     <dt>Input</dt>
@@ -2916,7 +2890,7 @@
               <article class="scenario-card">
                 <div>
                   <div class="kpi-top" style="margin-bottom:8px;">
-                    <h3>6. AI Business Review (#14/#40/#41)</h3>
+                    <h3>6. AI Business Review</h3>
                     <span class="pill pill-sim">Intelligence Studio</span>
                   </div>
                   <dl class="scenario-dl">
@@ -2937,21 +2911,19 @@
           </div>
         </section>
 
-        <!-- VIEW 6: INTELLIGENCE STUDIO (AI BUSINESS REVIEW #14/#40/#41) -->
+        <!-- VIEW 6: INTELLIGENCE STUDIO (AI BUSINESS REVIEW) -->
         <section id="view-intelligence" class="view-section hidden" aria-label="Intelligence Studio dan AI Business Review">
           <div class="banner banner-readonly" role="note">
             <div>
               <strong>Mode Preview Read-Only (Tanpa Mutasi Ledger):</strong> AI Business Review hanya membaca <code>MetricSnapshot</code> harian teranonimisasi (tanpa nama usaha, aktor, PII, atau secret). Jika provider AI live belum dikonfigurasi, sistem menjalankan <strong>fallback deterministik</strong> secara aman.
             </div>
-            <span class="pill pill-sim">Preview</span>
           </div>
 
           <div id="intelligenceNoWorkspace" class="empty-state hidden">
             <h3>Belum Ada Profil Usaha Aktif</h3>
-            <p class="muted">Buat profil usaha atau muat demo terisolasi terlebih dahulu agar Intelligence Studio dapat menganalisis snapshot laporan harian.</p>
+            <p class="muted">Buat profil usaha terlebih dahulu agar Intelligence Studio dapat menganalisis snapshot laporan harian.</p>
             <div class="form-actions" style="margin-top:0;">
               <a href="#profil" class="btn btn-primary">Buat Profil Usaha</a>
-              <button type="button" class="btn btn-soft js-load-demo">Coba data demo</button>
             </div>
             <div class="status js-demo-status" aria-live="polite"></div>
           </div>
@@ -2960,7 +2932,7 @@
             <section class="card" id="aiReviewCard">
               <div class="card-header">
                 <div>
-                  <h2>AI Business Review (#14/#40/#41)</h2>
+                  <h2>AI Business Review</h2>
                   <p class="muted" style="margin-top:4px;">Read-only AI review berdasarkan snapshot laporan harian (tanpa mutasi ledger).</p>
                 </div>
                 <span id="aiProviderBadge" class="pill pill-roadmap">Cek Provider...</span>
@@ -3240,7 +3212,7 @@
       katalog: "Katalog & Stok",
       analisis: "Analisis & Harga",
       "studio-intelligence": "Intelligence Studio — AI Business Review",
-      profil: "Profil & Demo"
+      profil: "Profil & Pengaturan"
     };
 
     let benchmarkSnapshots = [
@@ -3781,15 +3753,21 @@
       if (!ws) {
         sidebarWsName.textContent = "Belum ada profil usaha";
         sidebarWsMeta.textContent = "IDR • Asia/Jakarta (WIB)";
-        sidebarModeBadge.textContent = "Kosong";
-        sidebarModeBadge.className = "pill pill-roadmap";
-        mobileContextBadge.textContent = "Kosong";
-        mobileContextBadge.className = "pill pill-roadmap";
+        if (sidebarModeBadge) {
+          sidebarModeBadge.textContent = "Kosong";
+          sidebarModeBadge.className = "pill pill-roadmap";
+        }
+        if (mobileContextBadge) {
+          mobileContextBadge.textContent = "Kosong";
+          mobileContextBadge.className = "pill pill-roadmap";
+        }
         topWsName.textContent = "Belum ada profil usaha";
-        topDataBadge.textContent = "Belum Ada Usaha";
-        topDataBadge.className = "pill pill-roadmap";
+        if (topDataBadge) {
+          topDataBadge.textContent = "Belum Ada Usaha";
+          topDataBadge.className = "pill pill-roadmap";
+        }
         topTzLabel.textContent = "Zona waktu: Asia/Jakarta (WIB)";
-        demoContextBanner.classList.add("hidden");
+        if (demoContextBanner) demoContextBanner.classList.add("hidden");
         document.getElementById("profilActiveMeta").textContent = "Pilih atau buat profil usaha baru untuk memulai.";
       } else {
         const isDemo = Boolean(ws.is_demo);
@@ -3799,17 +3777,23 @@
 
         sidebarWsName.textContent = ws.name;
         sidebarWsMeta.textContent = `${typeLabel} • ${ws.currency} • ${ws.timezone}`;
-        sidebarModeBadge.textContent = modeText;
-        sidebarModeBadge.className = modeCls;
-        mobileContextBadge.textContent = modeText;
-        mobileContextBadge.className = modeCls;
+        if (sidebarModeBadge) {
+          sidebarModeBadge.textContent = modeText;
+          sidebarModeBadge.className = modeCls;
+        }
+        if (mobileContextBadge) {
+          mobileContextBadge.textContent = modeText;
+          mobileContextBadge.className = modeCls;
+        }
         topWsName.textContent = ws.name;
-        topDataBadge.textContent = modeText;
-        topDataBadge.className = modeCls;
+        if (topDataBadge) {
+          topDataBadge.textContent = modeText;
+          topDataBadge.className = modeCls;
+        }
         topTzLabel.textContent = `Zona waktu: ${ws.timezone} (WIB)`;
-        demoContextBanner.classList.toggle("hidden", !isDemo);
+        if (demoContextBanner) demoContextBanner.classList.add("hidden");
         document.getElementById("profilActiveMeta").textContent =
-          `${ws.name} • ${typeLabel} • ${ws.currency} • ${ws.timezone} (${modeText})`;
+          `${ws.name} • ${typeLabel} • ${ws.currency} • ${ws.timezone}`;
       }
 
       const hasWs = Boolean(ws);
@@ -3851,8 +3835,7 @@
         workspacesCache.forEach((ws) => {
           const opt = document.createElement("option");
           opt.value = ws.workspace_id;
-          const prefix = ws.is_demo ? "[Demo Sintetis] " : "";
-          opt.textContent = `${prefix}${ws.name} (${fmtBusinessType(ws.business_type)})`;
+          opt.textContent = `${ws.name} (${fmtBusinessType(ws.business_type)})`;
           sel.appendChild(opt);
         });
         sel.value = activeWorkspaceId;
@@ -4403,7 +4386,7 @@
         const marginIdr = newPrice - effectiveCost;
         const marginPct = newPrice > 0 ? (((newPrice - effectiveCost) / newPrice) * 100).toFixed(2) : "0.00";
         const sign = marginIdr >= 0 ? "+" : "";
-        previewText.textContent = `Harga baru ${fmtIdr(newPrice)} vs Biaya ${fmtIdr(effectiveCost)} (${costLabel}) → Margin: ${sign}${fmtIdr(marginIdr)} (${sign}${marginPct}%). Sesuai batas Issue #33, transaksi historis tetap utuh dengan harga lama.`;
+        previewText.textContent = `Harga baru ${fmtIdr(newPrice)} vs Biaya ${fmtIdr(effectiveCost)} (${costLabel}) → Margin: ${sign}${fmtIdr(marginIdr)} (${sign}${marginPct}%). Transaksi historis tetap utuh dengan harga lama.`;
       } else {
         previewText.textContent = `Harga baru ${fmtIdr(newPrice)} • Biaya pokok per unit belum tersedia (berstatus 'unknown'). Margin belum dapat dihitung pasti.`;
       }

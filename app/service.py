@@ -60,6 +60,7 @@ from app.domain import (
 
 JAKARTA_TZ = ZoneInfo("Asia/Jakarta")
 DEMO_SCENARIO_SLUG = "warung_bakso_sembako_v1"
+TOKO_BAHAN_PANGAN_SCENARIO_SLUG = "toko_bahan_pangan_v1"
 
 # Local synthetic principals for baseline development/testing (never real credentials)
 SYNTHETIC_PRINCIPALS: dict[str, str] = {
@@ -1447,7 +1448,7 @@ class BaselineService:
         """Idempotently provision an isolated synthetic demo workspace with exact oracle fixtures."""
         if not actor_id:
             raise DomainError(401, "unauthenticated", "Aktor tidak terautentikasi.")
-        if scenario_slug != DEMO_SCENARIO_SLUG:
+        if scenario_slug not in {DEMO_SCENARIO_SLUG, TOKO_BAHAN_PANGAN_SCENARIO_SLUG}:
             raise DomainError(
                 422,
                 "invalid_demo_scenario",
@@ -1506,6 +1507,175 @@ class BaselineService:
 
             now_utc = _utc_now()
             ws_id = f"ws_{uuid.uuid4().hex[:12]}"
+
+            if scenario_slug == TOKO_BAHAN_PANGAN_SCENARIO_SLUG:
+                ws_name = "Toko Bahan Pangan"
+                b_type = "goods_retail"
+                conn.execute(
+                    """
+                    INSERT INTO workspaces (
+                        workspace_id, name, business_type, currency, timezone, is_demo, demo_slug, created_at
+                    ) VALUES (?, ?, ?, 'IDR', 'Asia/Jakarta', ?, ?, ?)
+                    """,
+                    (ws_id, ws_name, b_type, True, scenario_slug, now_utc),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO workspace_memberships (workspace_id, actor_id, role, created_at, revoked_at)
+                    VALUES (?, ?, 'owner', ?, NULL)
+                    """,
+                    (ws_id, actor_id, now_utc),
+                )
+
+                off_beras_id = f"off_{uuid.uuid4().hex[:12]}"
+                conn.execute(
+                    """
+                    INSERT INTO offerings (
+                        offering_id, workspace_id, name, offering_type, unit_price_idr,
+                        unit, requires_stock_movement, valuation_method,
+                        tax_status, tax_reason, tax_amount, created_at
+                    ) VALUES (?, ?, 'Beras Medium', 'goods', 14500, 'kg', 1, 'WA', 'not_assessed', ?, NULL, ?)
+                    """,
+                    (off_beras_id, ws_id, DEFAULT_TAX_REASON, now_utc),
+                )
+                _record_audit(
+                    conn,
+                    ws_id,
+                    actor_id,
+                    "offering.created",
+                    "offering",
+                    off_beras_id,
+                    {"offering_id": off_beras_id, "name": "Beras Medium", "offering_type": "goods", "unit_price_idr": 14500, "unit": "kg"},
+                )
+
+                # Purchase: 10 kg @ Rp120.000 (biaya per unit Rp12.000/kg)
+                pur_id = f"pur_{uuid.uuid4().hex[:12]}"
+                bat_id = f"bat_{uuid.uuid4().hex[:12]}"
+                conn.execute(
+                    """
+                    INSERT INTO purchases (
+                        purchase_id, workspace_id, offering_id, qty, total_cost_idr,
+                        payment_method, occurred_at, recorded_at
+                    ) VALUES (?, ?, ?, '10', 120000, 'cash', ?, ?)
+                    """,
+                    (pur_id, ws_id, off_beras_id, t1, now_utc),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO inventory_batches (
+                        batch_id, workspace_id, offering_id, purchase_id, qty_initial, qty_remaining,
+                        total_cost_idr, occurred_at, recorded_at
+                    ) VALUES (?, ?, ?, ?, '10', '8', 120000, ?, ?)
+                    """,
+                    (bat_id, ws_id, off_beras_id, pur_id, t1, now_utc),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO stock_movements (
+                        movement_id, workspace_id, offering_id, movement_type, qty_delta,
+                        unit_cost_idr, total_cost_idr, reference_type, reference_id, occurred_at, recorded_at
+                    ) VALUES (?, ?, ?, 'purchase_in', '10', '12000', 120000, 'purchase', ?, ?, ?)
+                    """,
+                    (f"mov_{uuid.uuid4().hex[:12]}", ws_id, off_beras_id, pur_id, t1, now_utc),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO cash_movements (
+                        cash_id, workspace_id, direction, amount_idr, reference_type, reference_id, occurred_at, recorded_at
+                    ) VALUES (?, ?, 'out', 120000, 'purchase', ?, ?, ?)
+                    """,
+                    (f"csh_{uuid.uuid4().hex[:12]}", ws_id, pur_id, t1, now_utc),
+                )
+                _record_audit(
+                    conn,
+                    ws_id,
+                    actor_id,
+                    "purchase.created",
+                    "purchase",
+                    pur_id,
+                    {"purchase_id": pur_id, "offering_id": off_beras_id, "qty": "10", "total_cost_idr": 120000},
+                )
+
+                # Sale: 2 kg @ Rp14.500 (omzet Rp29.000, HPP Rp24.000, laba kotor Rp5.000)
+                sale_id = f"sal_{uuid.uuid4().hex[:12]}"
+                line_id = f"lin_{uuid.uuid4().hex[:12]}"
+                conn.execute(
+                    """
+                    INSERT INTO sales (
+                        sale_id, workspace_id, total_revenue_idr, total_cogs_idr, cogs_status,
+                        policy_version, tax_status, tax_reason, occurred_at, recorded_at
+                    ) VALUES (?, ?, 29000, 24000, 'assessed', ?, 'not_assessed', ?, ?, ?)
+                    """,
+                    (sale_id, ws_id, POLICY_VERSION, DEFAULT_TAX_REASON, t2, now_utc),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO sale_lines (
+                        line_id, sale_id, workspace_id, offering_id, offering_type,
+                        qty, revenue_idr, cogs_idr, cost_status
+                    ) VALUES (?, ?, ?, ?, 'goods', '2', 29000, 24000, 'assessed')
+                    """,
+                    (line_id, sale_id, ws_id, off_beras_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO stock_movements (
+                        movement_id, workspace_id, offering_id, movement_type, qty_delta,
+                        unit_cost_idr, total_cost_idr, reference_type, reference_id, occurred_at, recorded_at
+                    ) VALUES (?, ?, ?, 'sale_out', '-2', '12000', 24000, 'sale', ?, ?, ?)
+                    """,
+                    (f"mov_{uuid.uuid4().hex[:12]}", ws_id, off_beras_id, sale_id, t2, now_utc),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO cash_movements (
+                        cash_id, workspace_id, direction, amount_idr, reference_type, reference_id, occurred_at, recorded_at
+                    ) VALUES (?, ?, 'in', 29000, 'sale', ?, ?, ?)
+                    """,
+                    (f"csh_{uuid.uuid4().hex[:12]}", ws_id, sale_id, t2, now_utc),
+                )
+
+                conn.execute(
+                    "INSERT INTO inventory_pools (workspace_id, offering_id, qty_on_hand, total_value_idr) VALUES (?, ?, '8', 96000)",
+                    (ws_id, off_beras_id),
+                )
+                _record_audit(
+                    conn,
+                    ws_id,
+                    actor_id,
+                    "sale.created",
+                    "sale",
+                    sale_id,
+                    {"sale_id": sale_id, "total_revenue_idr": 29000, "total_cogs_idr": 24000, "gross_profit_idr": 5000},
+                )
+
+                ws_dict = {
+                    "workspace_id": ws_id,
+                    "name": ws_name,
+                    "business_type": b_type,
+                    "currency": "IDR",
+                    "timezone": "Asia/Jakarta",
+                    "is_demo": True,
+                    "demo_slug": scenario_slug,
+                    "created_at": now_utc,
+                }
+                _record_audit(
+                    conn,
+                    ws_id,
+                    actor_id,
+                    "demo.bootstrapped",
+                    "workspace",
+                    ws_id,
+                    {"scenario_slug": scenario_slug, "demo_date": demo_date},
+                )
+                return 201, {
+                    "workspace": ws_dict,
+                    "created": True,
+                    "idempotent_replay": False,
+                    "scenario_slug": scenario_slug,
+                    "demo_date": demo_date,
+                }
+
             ws_name = "Warung Bakso & Sembako (Demo Sintetis)"
             conn.execute(
                 """
