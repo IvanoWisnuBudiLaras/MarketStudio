@@ -157,8 +157,22 @@ export default function Studio({ destination }: { destination: "business" | "wor
       {/* 2. Sidebar Header: Hanya Logo + Tombol Collapse/Expand */}
       <div className="sidebar-header">
         <div className="sidebar-brand">
-          <Image src="/marketstudio-mark.png" width={32} height={32} alt="MarketStudio" priority />
-          <span className="sidebar-label font-bold text-base tracking-tight">MarketStudio</span>
+          <Image
+            src="/marketstudio-logo-navy.png"
+            width={160}
+            height={44}
+            alt="MarketStudio"
+            className="sidebar-logo-lockup"
+            priority
+          />
+          <Image
+            src="/marketstudio-mark.png"
+            width={32}
+            height={32}
+            alt="MarketStudio"
+            className="sidebar-logo-compact"
+            priority
+          />
         </div>
         <button
           type="button"
