@@ -1,0 +1,5 @@
+FROM node:24-alpine
+WORKDIR /app
+ENV PORT=3101
+EXPOSE 3101
+CMD ["npm", "start", "--", "-H", "0.0.0.0", "-p", "3101"]
