@@ -41,8 +41,19 @@ dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 650; }
   min-height: 44px;
   padding: 2px 4px;
 }
-.sidebar-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; min-width: 0; }
-.sidebar-brand img { width: 32px; height: 32px; object-fit: contain; background: white; border-radius: 8px; flex-shrink: 0; }
+.sidebar-brand { display: flex; align-items: center; min-width: 0; }
+.sidebar-logo-lockup {
+  height: 38px;
+  width: auto;
+  max-width: 150px;
+  object-fit: contain;
+}
+.sidebar-logo-compact {
+  display: none;
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
 .sidebar button.sidebar-toggle {
   display: inline-flex;
   align-items: center;
@@ -241,6 +252,12 @@ dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 650; }
   .app-shell[data-collapsed="true"] { grid-template-columns: 64px minmax(0, 1fr); }
   .sidebar { position: sticky; top: 0; align-self: start; height: 100dvh; flex-direction: column; flex-wrap: nowrap; align-items: stretch; padding: 14px 10px; gap: 12px; }
   [data-collapsed="true"] .sidebar { padding-inline: 6px; }
+  [data-collapsed="true"] .sidebar-logo-lockup {
+    display: none !important;
+  }
+  [data-collapsed="true"] .sidebar-logo-compact {
+    display: block !important;
+  }
   [data-collapsed="true"] .sidebar-label,
   [data-collapsed="true"] .business-details,
   [data-collapsed="true"] .user-details,
