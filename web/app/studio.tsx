@@ -3,7 +3,24 @@
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, ChartNoAxesColumnIncreasing, LayoutDashboard, LogOut, PanelLeftClose, PanelLeftOpen, Sheet, Sparkles } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  ChartNoAxesColumnIncreasing,
+  ChevronsUpDown,
+  LayoutDashboard,
+  LogOut,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  Share2,
+  Sheet,
+  Sparkles,
+  Store,
+  User,
+} from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { api, ApiError, type AIReviewItem, type DailyReport, type Offering, type Workspace } from "./client";
 import { Panel } from "./panel";
@@ -137,42 +154,179 @@ export default function Studio({ destination }: { destination: "business" | "wor
   return <div className="app-shell" data-collapsed={collapsed}>
     <a className="skip-link" href="#konten">Lewati ke konten</a>
     <aside className="sidebar">
-      <div className="sidebar-brand">
-        <Image src="/marketstudio-mark.png" width={36} height={36} alt="" priority />
-        <span className="sidebar-label">MarketStudio</span>
+      {/* 2. Sidebar Header: Hanya Logo + Tombol Collapse/Expand */}
+      <div className="sidebar-header">
+        <div className="sidebar-brand">
+          <Image src="/marketstudio-mark.png" width={32} height={32} alt="MarketStudio" priority />
+          <span className="sidebar-label font-bold text-base tracking-tight">MarketStudio</span>
+        </div>
+        <button
+          type="button"
+          className="sidebar-toggle"
+          aria-label={collapsed ? "Perluas sidebar" : "Ringkas sidebar"}
+          aria-expanded={!collapsed}
+          title={collapsed ? "Perluas sidebar" : "Ringkas sidebar"}
+          onClick={() => {
+            sessionStorage.setItem("marketstudio.sidebar", collapsed ? "expanded" : "collapsed");
+            setCollapsed(!collapsed);
+          }}
+        >
+          {collapsed ? <PanelLeftOpen size={18} aria-hidden /> : <PanelLeftClose size={18} aria-hidden />}
+          <span className="sr-only">{collapsed ? "Perluas sidebar" : "Ringkas sidebar"}</span>
+        </button>
       </div>
-      {session && <nav aria-label="Navigasi studio">
-        <Link href="/" aria-label="Business Studio" aria-current={!isWorksheet ? "page" : undefined} title="Business Studio">
-          <LayoutDashboard size={20} aria-hidden /><span className="sidebar-label">Business Studio</span>
-        </Link>
-        {worksheetAvailable && <Link href="/worksheet" aria-label="Lembar kerja" aria-current={isWorksheet ? "page" : undefined} title="Lembar kerja">
-          <Sheet size={20} aria-hidden /><span className="sidebar-label">Lembar kerja</span>
-        </Link>}
-      </nav>}
-      <button type="button" className="sidebar-toggle" aria-label={collapsed ? "Perluas sidebar" : "Ringkas sidebar"}
-        aria-expanded={!collapsed} onClick={() => {
-          sessionStorage.setItem("marketstudio.sidebar", collapsed ? "expanded" : "collapsed");
-          setCollapsed(!collapsed);
-        }}>
-        {collapsed ? <PanelLeftOpen size={20} aria-hidden /> : <PanelLeftClose size={20} aria-hidden />}
-        <span className="sidebar-label">Ringkas sidebar</span>
-      </button>
+
+      {/* 3. Primary Navigation: Enam Studio Berurutan */}
+      {session && (
+        <nav className="sidebar-nav" aria-label="Navigasi studio">
+          <Link
+            href="/"
+            aria-label="Business Studio"
+            aria-current={!isWorksheet ? "page" : undefined}
+            title="Business Studio"
+            className="nav-link"
+          >
+            <LayoutDashboard size={19} aria-hidden />
+            <span className="sidebar-label">Business Studio</span>
+          </Link>
+          <a
+            href="/#intelligence"
+            aria-label="Intelligence Studio"
+            title="Intelligence Studio"
+            className="nav-link"
+          >
+            <Sparkles size={19} aria-hidden />
+            <span className="sidebar-label">Intelligence Studio</span>
+          </a>
+          {worksheetAvailable && (
+            <Link
+              href="/worksheet"
+              aria-label="Lembar kerja"
+              aria-current={isWorksheet ? "page" : undefined}
+              title="Spreadsheet Studio"
+              className="nav-link"
+            >
+              <Sheet size={19} aria-hidden />
+              <span className="sidebar-label">Spreadsheet Studio</span>
+            </Link>
+          )}
+          <a
+            href="/#creative"
+            aria-label="Creative Studio"
+            title="Creative Studio"
+            className="nav-link"
+          >
+            <Palette size={19} aria-hidden />
+            <span className="sidebar-label">Creative Studio</span>
+          </a>
+          <a
+            href="/#commerce"
+            aria-label="Commerce Studio"
+            title="Commerce Studio"
+            className="nav-link"
+          >
+            <Store size={19} aria-hidden />
+            <span className="sidebar-label">Commerce Studio</span>
+          </a>
+          <a
+            href="/#social"
+            aria-label="Social Studio"
+            title="Social Studio"
+            className="nav-link"
+          >
+            <Share2 size={19} aria-hidden />
+            <span className="sidebar-label">Social Studio</span>
+          </a>
+        </nav>
+      )}
+
+      {/* 4. Sidebar Footer: Pengaturan + Identitas Bisnis + Profil Akun Pengguna */}
+      {session && (
+        <div className="sidebar-footer">
+          <a
+            href="#pengaturan"
+            className="sidebar-footer-link"
+            title="Pengaturan"
+            aria-label="Pengaturan"
+          >
+            <Settings size={18} aria-hidden />
+            <span className="sidebar-label">Pengaturan</span>
+          </a>
+
+          {/* Identitas Bisnis Aktif dengan Workspace Switcher Compact */}
+          <div
+            className="sidebar-business-card"
+            title={workspace ? `Bisnis: ${workspace.name}` : "Pilih bisnis"}
+          >
+            <div className="business-avatar" aria-hidden="true">
+              <Building2 size={16} />
+            </div>
+            <div className="business-details sidebar-label">
+              <span className="business-name">{workspace?.name ?? "Belum ada usaha"}</span>
+              <span className="business-type">
+                {workspace
+                  ? workspace.business_type === "umkm_goods"
+                    ? "Perdagangan"
+                    : workspace.business_type === "umkm_service"
+                    ? "Jasa"
+                    : "Barang & Jasa"
+                  : "Pilih workspace"}
+              </span>
+            </div>
+            {!!workspaces?.length && (
+              <label className="workspace-compact-select-wrap">
+                <span className="sr-only">Ruang kerja</span>
+                <select
+                  value={selected}
+                  aria-label="Ruang kerja"
+                  className="workspace-compact-select"
+                  onChange={event => {
+                    setSelected(event.target.value);
+                    sessionStorage.setItem(`marketstudio.workspace:${session.actor_id}`, event.target.value);
+                  }}
+                >
+                  {workspaces.map(item => (
+                    <option key={item.workspace_id} value={item.workspace_id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronsUpDown size={14} className="selector-chevron sidebar-label" aria-hidden="true" />
+              </label>
+            )}
+          </div>
+
+          {/* Profil Akun Pengguna + Logout */}
+          <div className="sidebar-user-card" title={`Masuk sebagai: ${session.actor_id}`}>
+            <div className="user-avatar" aria-hidden="true">
+              <User size={16} />
+            </div>
+            <div className="user-details sidebar-label">
+              <span className="user-name">{session.actor_id}</span>
+              <span className="user-role">Pemilik Usaha</span>
+            </div>
+            <button
+              type="button"
+              className="user-signout-btn"
+              title="Keluar"
+              aria-label="Keluar"
+              onClick={signOut}
+            >
+              <LogOut size={16} aria-hidden="true" />
+              <span className="sidebar-label">Keluar</span>
+            </button>
+          </div>
+        </div>
+      )}
     </aside>
     <div className="app-content">
       <header className="topbar">
         <span className="topbar-title">{session ? studioName : "MarketStudio"}</span>
-        {session && <div className="topbar-actions">
-          {!!workspaces?.length && <label className="workspace-selector">
-            <span className="sr-only">Ruang kerja</span>
-            <select value={selected} onChange={event => {
-              setSelected(event.target.value);
-              sessionStorage.setItem(`marketstudio.workspace:${session.actor_id}`, event.target.value);
-            }}>
-              {workspaces.map(item => <option key={item.workspace_id} value={item.workspace_id}>{item.name}</option>)}
-            </select>
-          </label>}
-          <button className="sign-out" onClick={signOut}><LogOut size={17} aria-hidden />Keluar</button>
-        </div>}
+        {session && workspace && (
+          <div className="topbar-badge" title="Ruang kerja aktif">
+            {workspace.name}
+          </div>
+        )}
       </header>
       <main id="konten" tabIndex={-1} className="studio-main">
       {!ready ? <p role="status">Memuat sesi…</p> : !session ?
