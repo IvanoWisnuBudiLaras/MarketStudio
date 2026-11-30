@@ -47,9 +47,10 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     if (length) body = buffer.subarray(0, length);
   }
 
+  const host = process.env.MARKETSTUDIO_V3_API_HOST ?? "127.0.0.1";
   try {
     const upstream = await fetch(
-      `http://127.0.0.1:${port}/v1/${path}${request.nextUrl.search}`,
+      `http://${host}:${port}/v1/${path}${request.nextUrl.search}`,
       { method, headers, body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(15000) },
     );
     return new Response(upstream.body, {

@@ -1,0 +1,37 @@
+services:
+  backend:
+    container_name: marketstudio-backend
+    image: marketstudio-backend:v3
+    environment:
+      - MARKETSTUDIO_ENV=development
+      - MARKETSTUDIO_V3_SQLITE=/data/business.sqlite3
+      - MARKETSTUDIO_V3_IDENTITIES=/data/identities.json
+      - PYTHONPATH=/app
+    volumes:
+      - .:/app:ro
+      - marketstudio-v3-data:/data
+    ports:
+      - "127.0.0.1:8101:8101"
+    restart: unless-stopped
+
+  frontend:
+    container_name: marketstudio-frontend
+    image: node:24-alpine
+    working_dir: /app
+    environment:
+      - MARKETSTUDIO_ENV=development
+      - MARKETSTUDIO_V3_API_HOST=backend
+      - MARKETSTUDIO_V3_API_PORT=8101
+      - PORT=3101
+    volumes:
+      - ./web:/app
+    ports:
+      - "127.0.0.1:3101:3101"
+      - "127.0.0.1:8765:3101"
+    depends_on:
+      - backend
+    command: ["npm", "start", "--", "-H", "0.0.0.0", "-p", "3101"]
+    restart: unless-stopped
+
+volumes:
+  marketstudio-v3-data:
