@@ -152,6 +152,26 @@ export default function Studio({ destination }: { destination: "business" | "wor
 
   const workspace = workspaces?.find(item => item.workspace_id === selected);
   const studioName = isWorksheet ? "Lembar kerja" : "Business Studio";
+
+  if (!ready) {
+    return (
+      <main className="auth-overlay">
+        <p role="status">Memuat sesi…</p>
+      </main>
+    );
+  }
+
+  if (!session) {
+    return (
+      <AuthOnboardingModal
+        onAuthenticated={(newSession) => {
+          setSession(newSession);
+          setRevision((n) => n + 1);
+        }}
+      />
+    );
+  }
+
   return <div className="app-shell" data-collapsed={collapsed}>
     <a className="skip-link" href="#konten">Lewati ke konten</a>
     <aside className="sidebar">
@@ -344,16 +364,6 @@ export default function Studio({ destination }: { destination: "business" | "wor
         )}
       </header>
       <main id="konten" tabIndex={-1} className="studio-main">
-      {!ready ? (
-        <p role="status">Memuat sesi…</p>
-      ) : !session ? (
-        <AuthOnboardingModal
-          onAuthenticated={(newSession) => {
-            setSession(newSession);
-            setRevision((n) => n + 1);
-          }}
-        />
-      ) : (
         <>
           <div className="studio-heading">
             <h1>{isWorksheet ? "Lembar kerja perencanaan" : workspace?.name ?? "Ruang kerja"}</h1>
@@ -378,7 +388,6 @@ export default function Studio({ destination }: { destination: "business" | "wor
             </Panel> :
             workspace && <WorkspaceView key={workspace.workspace_id} workspace={workspace} token={session.token} write={write} isWorksheet={isWorksheet} />}
         </>
-      )}
       </main>
     </div>
   </div>;
