@@ -305,7 +305,13 @@ export function AuthOnboardingModal({
           </div>
 
           {/* Decorative Bento Grid Dashboard Illustration */}
-          <div className="auth-showcase-card" aria-hidden="true">
+          <div className="auth-showcase-wrap" aria-hidden="true">
+            <div className="auth-showcase-accents">
+              <span />
+              <span />
+              <span />
+            </div>
+            <div className="auth-showcase-card">
             <div className="showcase-sidebar">
               <div className="showcase-brand-mini">
                 <Image src="/marketstudio-mark.png" width={18} height={18} alt="" />
@@ -391,11 +397,27 @@ export function AuthOnboardingModal({
               </div>
             </div>
           </div>
+          </div>
         </div>
+
+        {/* Curved Wave Divider */}
+        <svg
+          className="auth-wave-divider"
+          viewBox="0 0 80 900"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M80 0 L80 900 L18 900 C56 720, 4 540, 32 360 C56 200, 12 100, 44 0 Z"
+            fill="#FFFFFF"
+          />
+        </svg>
       </aside>
 
       {/* Right Panel (48%): Authentication Form (No Outer Card) */}
       <main className="auth-form-panel">
+        <div className="auth-form-wave auth-form-wave-top" aria-hidden="true" />
+        <div className="auth-form-wave auth-form-wave-bottom" aria-hidden="true" />
         <div className="auth-form-container">
           <div className="auth-form-header">
             <div className="auth-form-logo-badge">
