@@ -4,22 +4,15 @@ import { useState, type FormEvent } from "react";
 import Image from "next/image";
 import {
   AlertCircle,
-  BarChart3,
   Building2,
   CheckCircle2,
   Eye,
   EyeOff,
   FileText,
-  Home,
   KeyRound,
-  Layers,
   Lock,
   Mail,
-  Megaphone,
-  Package,
   ShieldCheck,
-  Tag,
-  TrendingUp,
   User,
 } from "lucide-react";
 import { api, ApiError } from "./client";
@@ -48,27 +41,21 @@ export function AuthOnboardingModal({
   const [success, setSuccess] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
 
-  // Legacy Principal State
   const [legacyActor, setLegacyActor] = useState("");
   const [legacyPasscode, setLegacyPasscode] = useState("");
 
-  // Register state
   const [fullName, setFullName] = useState("");
   const [npwp, setNpwp] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  // Email verification state
   const [verificationToken, setVerificationToken] = useState("");
-
-  // Reset password state
   const [resetToken, setResetToken] = useState("");
   const [newPassword, setNewPassword] = useState("");
 
-  // Business Onboarding state
-  const [authToken, setAuthToken] = useState<string>("");
-  const [currentActorId, setCurrentActorId] = useState<string>("");
+  const [authToken, setAuthToken] = useState("");
+  const [currentActorId, setCurrentActorId] = useState("");
   const [businessName, setBusinessName] = useState("");
   const [businessCategory, setBusinessCategory] = useState("F&B / Perdagangan");
   const [businessType, setBusinessType] = useState<"goods" | "service" | "hybrid">("hybrid");
@@ -125,12 +112,13 @@ export function AuthOnboardingModal({
     resetFeedback();
     setBusy(true);
     try {
-      const res = await api<{
-        item: { token: string; actor_id: string };
-      }>("sessions", "", { actor_id: legacyActor, passcode: legacyPasscode });
-      const item = res.item;
-      persistSession(item);
-      onAuthenticated(item);
+      const res = await api<{ item: { token: string; actor_id: string } }>(
+        "sessions",
+        "",
+        { actor_id: legacyActor, passcode: legacyPasscode }
+      );
+      persistSession(res.item);
+      onAuthenticated(res.item);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Identitas atau kode akses tidak valid.");
     } finally {
@@ -144,17 +132,8 @@ export function AuthOnboardingModal({
     setBusy(true);
     try {
       const res = await api<{
-        item: {
-          user_id: string;
-          email: string;
-          verification_token: string;
-        };
-      }>("auth/register", "", {
-        full_name: fullName,
-        npwp,
-        email,
-        password,
-      });
+        item: { user_id: string; email: string; verification_token: string };
+      }>("auth/register", "", { full_name: fullName, npwp, email, password });
 
       setVerificationToken(res.item.verification_token);
       setSuccess("Pendaftaran berhasil! Token verifikasi email telah dibuat.");
@@ -172,18 +151,11 @@ export function AuthOnboardingModal({
     setBusy(true);
     try {
       const res = await api<{
-        item: {
-          verified: boolean;
-          user_id: string;
-          email: string;
-          full_name: string;
-          session_token: string;
-        };
+        item: { verified: boolean; user_id: string; email: string; full_name: string; session_token: string };
       }>("auth/verify-email", "", { token: verificationToken });
 
-      const item = res.item;
-      setAuthToken(item.session_token);
-      setCurrentActorId(item.user_id);
+      setAuthToken(res.item.session_token);
+      setCurrentActorId(res.item.user_id);
       setSuccess("Email terverifikasi! Silakan daftarkan identitas usaha Anda.");
       setMode("onboarding");
     } catch (err) {
@@ -198,13 +170,11 @@ export function AuthOnboardingModal({
     resetFeedback();
     setBusy(true);
     try {
-      const res = await api<{
-        item: {
-          message: string;
-          reset_token: string | null;
-        };
-      }>("auth/forgot-password", "", { email });
-
+      const res = await api<{ item: { message: string; reset_token: string | null } }>(
+        "auth/forgot-password",
+        "",
+        { email }
+      );
       setSuccess(res.item.message);
       if (res.item.reset_token) {
         setResetToken(res.item.reset_token);
@@ -222,13 +192,11 @@ export function AuthOnboardingModal({
     resetFeedback();
     setBusy(true);
     try {
-      const res = await api<{
-        item: { message: string };
-      }>("auth/reset-password", "", {
-        token: resetToken,
-        new_password: newPassword,
-      });
-
+      const res = await api<{ item: { message: string } }>(
+        "auth/reset-password",
+        "",
+        { token: resetToken, new_password: newPassword }
+      );
       setSuccess(res.item.message);
       setMode("login");
     } catch (err) {
@@ -244,11 +212,7 @@ export function AuthOnboardingModal({
     setBusy(true);
     try {
       const res = await api<{
-        item: {
-          workspace_id: string;
-          name: string;
-          business_type: string;
-        };
+        item: { workspace_id: string; name: string; business_type: string };
       }>("auth/onboarding", authToken, {
         business_name: businessName,
         business_category: businessCategory,
@@ -257,10 +221,7 @@ export function AuthOnboardingModal({
         currency: "IDR",
       });
 
-      const sessionData = {
-        token: authToken,
-        actor_id: currentActorId,
-      };
+      const sessionData = { token: authToken, actor_id: currentActorId };
       persistSession(sessionData);
       sessionStorage.setItem(`marketstudio.workspace:${currentActorId}`, res.item.workspace_id);
       onAuthenticated(sessionData);
@@ -272,81 +233,187 @@ export function AuthOnboardingModal({
   }
 
   return (
-    <div className="auth-split-shell">
-      {/* Left Panel (52%): Branding & Product Showcase */}
-      <aside className="auth-brand-panel" aria-label="MarketStudio Showcase">
-        <div className="auth-brand-decor-circle auth-brand-decor-1" aria-hidden="true" />
-        <div className="auth-brand-decor-circle auth-brand-decor-2" aria-hidden="true" />
+    <div className="relative min-h-screen w-full flex flex-col lg:flex-row overflow-hidden bg-gradient-to-br from-[#F4F8FF] via-[#F9FBFF] to-[#EEF4FF] text-[#172033]">
+      {/* PANEL KIRI: BRAND SHOWCASE & DASHBOARD MOCKUP */}
+      <section
+        aria-label="MarketStudio Showcase"
+        className="relative hidden lg:flex lg:w-[54%] xl:w-[53%] min-h-screen flex-col justify-between overflow-hidden bg-gradient-to-br from-[#0835BE] via-[#1251E3] to-[#2563EB] text-white px-10 xl:px-14 pt-10 pb-0 select-none"
+      >
+        {/* Ambient Background Shapes */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className="absolute -top-24 right-10 w-[440px] h-[440px] rounded-full bg-[#3B82F6]/30 blur-3xl" />
+          <svg className="absolute inset-0 w-full h-full opacity-25" viewBox="0 0 700 900" fill="none" preserveAspectRatio="none">
+            <path d="M-80 260 C120 210, 310 120, 420 -40 L-80 -40 Z" fill="url(#topGlow)" />
+            <path d="M-40 620 C160 440, 380 280, 720 120 L720 920 L-40 920 Z" fill="url(#midWave)" />
+            <defs>
+              <linearGradient id="topGlow" x1="0" y1="0" x2="420" y2="260" gradientUnits="userSpaceOnUse">
+                <stop stopColor="#60A5FA" stopOpacity="0.35" />
+                <stop offset="1" stopColor="#1D4ED8" stopOpacity="0" />
+              </linearGradient>
+              <linearGradient id="midWave" x1="100" y1="300" x2="650" y2="850" gradientUnits="userSpaceOnUse">
+                <stop stopColor="#062898" stopOpacity="0.45" />
+                <stop offset="1" stopColor="#2563EB" stopOpacity="0.1" />
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
 
-        <div className="auth-brand-inner">
-          <div className="auth-brand-top">
-            <div className="auth-brand-mark-wrap">
+        {/* Konten Atas: Logo + Headline */}
+        <div className="relative z-10 max-w-lg pt-2">
+          <div className="flex items-center gap-3.5 mb-9">
+            <div className="w-14 h-14 rounded-2xl overflow-hidden shadow-[0_12px_28px_-6px_rgba(0,82,255,0.45)] border border-white/25 flex items-center justify-center shrink-0">
               <Image
                 src="/marketstudio-mark.png"
-                width={32}
-                height={32}
+                width={56}
+                height={56}
                 alt="MarketStudio"
                 priority
-                className="auth-brand-mark"
+                className="w-full h-full object-cover"
               />
             </div>
-            <span className="auth-brand-wordmark">MarketStudio</span>
+            <span className="text-[28px] xl:text-[32px] font-extrabold tracking-tight text-white">
+              MarketStudio
+            </span>
           </div>
 
-          <div className="auth-brand-copy">
-            <h1 className="auth-tagline">
-              One Studio.
-              <br />
-              <span>Every Market.</span>
-            </h1>
-            <p className="auth-brand-desc">
-              Kelola bisnis, tentukan harga yang tepat, dan jalankan promosi dengan lebih efektif.
-            </p>
-          </div>
+          <h1 className="text-[40px] xl:text-[48px] font-extrabold leading-[1.12] tracking-tight">
+            <span className="block text-white">One Studio.</span>
+            <span className="relative inline-block text-[#93C5FD]">
+              Every Market.
+              <svg className="absolute -bottom-2.5 left-0 w-[44%] h-3 overflow-visible" viewBox="0 0 140 14" fill="none">
+                <path d="M2 11 C38 3, 95 2, 138 6" stroke="#7DD3FC" strokeWidth="3.8" strokeLinecap="round" />
+              </svg>
+            </span>
+          </h1>
 
-          {/* Decorative Bento Grid Dashboard Illustration */}
-          <div className="auth-showcase-wrap" aria-hidden="true">
-            <Image
-              src="/login-dashboard-illustration.svg"
-              width={540}
-              height={310}
-              alt=""
-              priority
-              className="auth-showcase-image"
-            />
+          <p className="mt-6 text-[15px] xl:text-[16px] text-blue-100/90 leading-relaxed max-w-[390px] font-medium">
+            Kelola bisnis, tentukan harga yang tepat, dan jalankan promosi dengan lebih efektif.
+          </p>
+        </div>
+
+        {/* Konten Bawah: Mockup Dashboard Miring */}
+        <div className="relative z-10 mt-8 xl:mt-10 -mb-6 pr-8 xl:pr-14">
+          <svg className="absolute -top-7 right-12 xl:right-20 w-10 h-10 text-white/95 z-20" viewBox="0 0 44 44" fill="none" aria-hidden="true">
+            <path d="M12 18L15 7" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+            <path d="M22 22L31 13" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+            <path d="M27 31L39 28" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+          </svg>
+
+          <div className="relative -rotate-[5deg] origin-bottom-left bg-white/25 backdrop-blur-md p-2.5 rounded-[26px] border border-white/40 shadow-[0_24px_60px_-12px_rgba(6,26,92,0.45)] transition-transform duration-300 hover:-rotate-[3.5deg]">
+            <div className="flex rounded-[18px] overflow-hidden bg-[#F4F8FF] text-[#172033] shadow-inner">
+              {/* Mini Sidebar Kiri */}
+              <div className="w-[31%] bg-gradient-to-b from-[#142B52] to-[#0D1E4D] text-white p-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 mb-5">
+                    <div className="w-6 h-6 rounded-lg overflow-hidden shrink-0">
+                      <Image src="/marketstudio-mark.png" width={24} height={24} alt="" className="w-full h-full object-cover" />
+                    </div>
+                    <span className="text-[11px] font-bold tracking-tight truncate">MarketStudio</span>
+                  </div>
+
+                  <div className="space-y-1.5 text-[10.5px] font-medium">
+                    <div className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-gradient-to-r from-[#3B82F6]/60 to-[#60A5FA]/35 border border-white/20 text-white font-semibold shadow-sm">
+                      <span>Dashboard</span>
+                    </div>
+                    <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-blue-200/85">
+                      <span>Produk</span>
+                    </div>
+                    <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-blue-200/85">
+                      <span>Harga</span>
+                    </div>
+                    <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-blue-200/85">
+                      <span>Promosi</span>
+                    </div>
+                    <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-blue-200/85">
+                      <span>Laporan</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="h-4" />
+              </div>
+
+              {/* Mini Konten Kanan */}
+              <div className="w-[69%] p-4 bg-gradient-to-br from-[#F7FAFF] to-[#EEF4FF]">
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-blue-200" />
+                    <span className="w-2 h-2 rounded-full bg-blue-200/80" />
+                    <span className="w-2 h-2 rounded-full bg-blue-200/60" />
+                  </div>
+                  <div className="w-20 h-2.5 rounded-full bg-blue-100/90" />
+                </div>
+
+                <div className="mb-3">
+                  <div className="text-[13px] xl:text-[14px] font-extrabold text-[#142B52] leading-tight">
+                    Halo, Pemilik Usaha!
+                  </div>
+                  <p className="text-[9px] text-slate-500 mt-0.5">Kelola bisnismu lebih mudah bersama MarketStudio.</p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 mb-3">
+                  <div className="rounded-xl bg-[#DCEBFF] p-2.5 flex flex-col items-center text-center border border-blue-200/60">
+                    <span className="text-[9.5px] font-bold text-[#142B52] leading-tight">Kelola<br />Produk</span>
+                  </div>
+                  <div className="rounded-xl bg-[#EFF6FF] p-2.5 flex flex-col items-center text-center border border-blue-200/60">
+                    <span className="text-[9.5px] font-bold text-[#142B52] leading-tight">Atur<br />Harga</span>
+                  </div>
+                  <div className="rounded-xl bg-[#D8F6EF] p-2.5 flex flex-col items-center text-center border border-teal-200/60">
+                    <span className="text-[9.5px] font-bold text-[#142B52] leading-tight">Buat<br />Promosi</span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white p-2.5 shadow-sm border border-slate-100">
+                  <div className="text-[10px] font-bold text-[#142B52] mb-1.5">Performa Bisnis</div>
+                  <svg className="w-full h-14" viewBox="0 0 240 60" fill="none" preserveAspectRatio="none">
+                    <defs>
+                      <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="60" gradientUnits="userSpaceOnUse">
+                        <stop stopColor="#3B82F6" stopOpacity="0.28" />
+                        <stop offset="1" stopColor="#3B82F6" stopOpacity="0.02" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M4 50 C25 46, 35 48, 52 44 C72 40, 82 24, 102 27 C122 30, 132 37, 152 29 C170 22, 180 12, 198 18 C212 22, 222 14, 234 9 L234 58 L4 58 Z" fill="url(#chartFill)" />
+                    <path d="M4 50 C25 46, 35 48, 52 44 C72 40, 82 24, 102 27 C122 30, 132 37, 152 29 C170 22, 180 12, 198 18 C212 22, 222 14, 234 9" stroke="#2563EB" strokeWidth="2.2" strokeLinecap="round" />
+                    <circle cx="234" cy="9" r="3.5" fill="#2563EB" stroke="#FFFFFF" strokeWidth="1.5" />
+                  </svg>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Curved Wave Divider */}
-        <svg
-          className="auth-wave-divider"
-          viewBox="0 0 80 900"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <path
-            d="M80 0 L80 900 L18 900 C56 720, 4 540, 32 360 C56 200, 12 100, 44 0 Z"
-            fill="#FFFFFF"
-          />
+        {/* Gelombang Biru Muda Halus di Pojok Kiri Bawah */}
+        <svg aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 w-full h-36 z-20" viewBox="0 0 700 160" fill="none" preserveAspectRatio="none">
+          <path d="M-20 45 C80 25, 165 110, 290 140 C420 172, 540 125, 700 85 L700 165 L-20 165 Z" fill="#60A5FA" fillOpacity="0.42" />
+          <path d="M-20 115 C110 70, 240 125, 390 148 C520 165, 620 130, 700 105 L700 165 L-20 165 Z" fill="#93C5FD" fillOpacity="0.45" />
         </svg>
-      </aside>
 
-      {/* Right Panel (48%): Authentication Form (No Outer Card) */}
-      <main className="auth-form-panel">
-        <div className="auth-form-wave auth-form-wave-top" aria-hidden="true" />
-        <div className="auth-form-wave auth-form-wave-bottom" aria-hidden="true" />
-        <div className="auth-form-container">
-          <div className="auth-form-header">
-            <div className="auth-form-logo-badge">
+        {/* Kurva Pemisah Vertikal Melengkung */}
+        <svg aria-hidden="true" className="pointer-events-none absolute top-0 right-[-1px] h-full w-20 xl:w-28 z-30 text-[#F4F8FF]" viewBox="0 0 110 900" fill="none" preserveAspectRatio="none">
+          <path d="M110 0 L52 0 C-8 250, -8 650, 18 900 L110 900 Z" fill="currentColor" />
+        </svg>
+      </section>
+
+      {/* PANEL KANAN: AUTHENTICATION FORM (Tanpa Outer Card) */}
+      <main className="relative flex-1 min-h-screen flex items-center justify-center px-6 py-10 sm:px-10 overflow-hidden bg-[#F4F8FF]">
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className="absolute -top-20 -right-16 w-72 h-72 rounded-full bg-gradient-to-br from-[#DCE9FF] to-[#EBF2FF] opacity-80 blur-2xl" />
+          <div className="absolute -bottom-24 -right-12 w-80 h-80 rounded-full bg-gradient-to-tr from-[#D4E4FF] to-[#EEF5FF] opacity-85 blur-2xl" />
+        </div>
+
+        <div className="relative z-10 w-full max-w-[420px] mx-auto">
+          <div className="flex flex-col items-center text-center mb-8">
+            <div className="w-16 h-16 rounded-[18px] overflow-hidden shadow-[0_12px_28px_-6px_rgba(37,99,235,0.45)] border border-white/40 flex items-center justify-center mb-5">
               <Image
                 src="/marketstudio-mark.png"
-                width={34}
-                height={34}
+                width={64}
+                height={64}
                 alt="MarketStudio"
                 priority
+                className="w-full h-full object-cover"
               />
             </div>
-            <h2 className="auth-title">
+
+            <h2 className="text-[28px] sm:text-[32px] font-semibold text-[#172033] tracking-tight leading-tight">
               {mode === "login" && "Masuk ke MarketStudio"}
               {mode === "legacy-login" && "Akses Pengembang"}
               {mode === "register" && "Daftar Akun Baru"}
@@ -355,7 +422,7 @@ export function AuthOnboardingModal({
               {mode === "reset-password" && "Atur Ulang Kata Sandi"}
               {mode === "onboarding" && "Onboarding Profil Usaha"}
             </h2>
-            <p className="auth-subtitle">
+            <p className="mt-2 text-[14.5px] text-[#526077] leading-relaxed max-w-[340px]">
               {mode === "login" && "Kelola bisnismu, atur harga, dan jalankan promosi dengan lebih mudah."}
               {mode === "legacy-login" && "Masuk menggunakan identitas lokal atau test principal."}
               {mode === "register" && "Satu akun untuk seluruh studio dan identitas usaha Anda."}
@@ -380,7 +447,6 @@ export function AuthOnboardingModal({
             </div>
           )}
 
-          {/* 1. Login Form */}
           {mode === "login" && (
             <form onSubmit={handleLogin} className="auth-form">
               <div className="auth-field">
@@ -487,7 +553,6 @@ export function AuthOnboardingModal({
             </form>
           )}
 
-          {/* 1b. Legacy Principal Login (Dev & E2E) */}
           {mode === "legacy-login" && (
             <form onSubmit={handleLegacyLogin} className="auth-form">
               <div className="auth-field">
@@ -539,7 +604,6 @@ export function AuthOnboardingModal({
             </form>
           )}
 
-          {/* 2. Register Form */}
           {mode === "register" && (
             <form onSubmit={handleRegister} className="auth-form">
               <div className="auth-field">
@@ -639,7 +703,6 @@ export function AuthOnboardingModal({
             </form>
           )}
 
-          {/* 3. Verify Email Form */}
           {mode === "verify-email" && (
             <form onSubmit={handleVerifyEmail} className="auth-form">
               <div className="auth-field">
@@ -679,7 +742,6 @@ export function AuthOnboardingModal({
             </form>
           )}
 
-          {/* 4. Forgot Password */}
           {mode === "forgot-password" && (
             <form onSubmit={handleForgotPassword} className="auth-form">
               <div className="auth-field">
@@ -716,7 +778,6 @@ export function AuthOnboardingModal({
             </form>
           )}
 
-          {/* 5. Reset Password */}
           {mode === "reset-password" && (
             <form onSubmit={handleResetPassword} className="auth-form">
               <div className="auth-field">
@@ -754,7 +815,6 @@ export function AuthOnboardingModal({
             </form>
           )}
 
-          {/* 6. Business Onboarding Flow (One Account, One Business) */}
           {mode === "onboarding" && (
             <form onSubmit={handleOnboarding} className="auth-form">
               <div className="auth-field">
