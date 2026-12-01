@@ -306,97 +306,14 @@ export function AuthOnboardingModal({
 
           {/* Decorative Bento Grid Dashboard Illustration */}
           <div className="auth-showcase-wrap" aria-hidden="true">
-            <div className="auth-showcase-accents">
-              <span />
-              <span />
-              <span />
-            </div>
-            <div className="auth-showcase-card">
-            <div className="showcase-sidebar">
-              <div className="showcase-brand-mini">
-                <Image src="/marketstudio-mark.png" width={18} height={18} alt="" />
-                <span>MarketStudio</span>
-              </div>
-              <div className="showcase-nav-list">
-                <div className="showcase-nav-item active">
-                  <Home size={13} />
-                  <span>Dashboard</span>
-                </div>
-                <div className="showcase-nav-item">
-                  <Tag size={13} />
-                  <span>Produk</span>
-                </div>
-                <div className="showcase-nav-item">
-                  <Layers size={13} />
-                  <span>Harga</span>
-                </div>
-                <div className="showcase-nav-item">
-                  <Megaphone size={13} />
-                  <span>Promosi</span>
-                </div>
-                <div className="showcase-nav-item">
-                  <BarChart3 size={13} />
-                  <span>Laporan</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="showcase-main">
-              <div className="showcase-greeting">
-                <div className="showcase-greeting-title">Halo, Pemilik Usaha!</div>
-                <div className="showcase-greeting-sub">
-                  Kelola bisnismu lebih mudah bersama MarketStudio.
-                </div>
-              </div>
-
-              <div className="showcase-bento-grid">
-                <div className="showcase-tile tile-blue">
-                  <div className="tile-icon-box">
-                    <Package size={15} />
-                  </div>
-                  <span>Kelola Produk</span>
-                </div>
-                <div className="showcase-tile tile-sky">
-                  <div className="tile-icon-box">
-                    <Tag size={15} />
-                  </div>
-                  <span>Atur Harga</span>
-                </div>
-                <div className="showcase-tile tile-emerald">
-                  <div className="tile-icon-box">
-                    <Megaphone size={15} />
-                  </div>
-                  <span>Buat Promosi</span>
-                </div>
-              </div>
-
-              <div className="showcase-chart-card">
-                <div className="showcase-chart-head">
-                  <TrendingUp size={13} />
-                  <span>Performa Bisnis</span>
-                </div>
-                <svg viewBox="0 0 260 54" className="showcase-sparkline" fill="none">
-                  <defs>
-                    <linearGradient id="msSparkFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#2563EB" stopOpacity="0.22" />
-                      <stop offset="100%" stopColor="#2563EB" stopOpacity="0.0" />
-                    </linearGradient>
-                  </defs>
-                  <path
-                    d="M0 44 C30 42, 42 28, 70 30 C98 32, 112 40, 142 24 C172 8, 196 26, 224 14 C238 8, 250 6, 260 5 L260 54 L0 54 Z"
-                    fill="url(#msSparkFill)"
-                  />
-                  <path
-                    d="M0 44 C30 42, 42 28, 70 30 C98 32, 112 40, 142 24 C172 8, 196 26, 224 14 C238 8, 250 6, 260 5"
-                    stroke="#2563EB"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                  />
-                  <circle cx="256" cy="6" r="3.5" fill="#2563EB" />
-                </svg>
-              </div>
-            </div>
-          </div>
+            <Image
+              src="/login-dashboard-illustration.svg"
+              width={540}
+              height={310}
+              alt=""
+              priority
+              className="auth-showcase-image"
+            />
           </div>
         </div>
 
