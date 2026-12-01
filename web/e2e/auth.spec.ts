@@ -62,10 +62,17 @@ test("production-first auth, email verification, business onboarding, and sessio
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
 
     await page.goto(origin);
-    await expect(page.getByRole("heading", { name: "Masuk ke Akun MarketStudio" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+
+    for (const width of [1440, 1024, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.screenshot({ path: `/tmp/ms-login-${width}.png`, fullPage: true });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // 1. Switch to Register
-    await page.getByRole("button", { name: "Daftar sekarang" }).click();
+    await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Daftar Akun Baru" })).toBeVisible();
 
     // 2. Fill registration with 15-digit NPWP
@@ -92,12 +99,12 @@ test("production-first auth, email verification, business onboarding, and sessio
 
     // 6. Sign out
     await page.getByRole("button", { name: "Keluar" }).click();
-    await expect(page.getByRole("heading", { name: "Masuk ke Akun MarketStudio" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
 
     // 7. Re-login with newly registered user
-    await page.getByLabel("Email Terdaftar").fill("budi.santoso@warungberkah.id");
-    await page.getByLabel("Kata Sandi").fill("SandiAman123!");
-    await page.getByRole("button", { name: "Masuk ke MarketStudio" }).click();
+    await page.getByLabel("Email", { exact: true }).fill("budi.santoso@warungberkah.id");
+    await page.getByLabel("Password", { exact: true }).fill("SandiAman123!");
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Warung Kopi Berkah" })).toBeVisible();
   } finally {
     await stop(backend);
