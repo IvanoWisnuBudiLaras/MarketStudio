@@ -148,9 +148,11 @@ def actor(request: Request):
     auth = request.headers.get("authorization", "")
     token = auth[7:].strip() if auth.startswith("Bearer ") else request.headers.get("x-session-token")
     principal = request.app.state.service.resolve_session(token)
-    if principal not in request.app.state.identities:
-        raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
-    return principal
+    # Principal is valid if it's in configured local dev identities or is a registered user
+    if principal in request.app.state.identities or principal.startswith("usr_"):
+        return principal
+    raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
+
 
 
 def reply(request: Request, status: int, **data):
@@ -173,6 +175,57 @@ def health():
 def create_session(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.create_session(data.get("actor_id", ""), data.get("passcode", ""))
     return reply(request, 201, item=result)
+
+
+@app.post("/v1/auth/register", response_model=Item, status_code=201, openapi_extra=body_schema("full_name", "npwp", "email", "password"))
+def auth_register(request: Request, data: dict = Depends(payload)):
+    result = request.app.state.service.register_user(data)
+    return reply(request, 201, item=result)
+
+
+@app.post("/v1/auth/verify-email", response_model=Item, status_code=200, openapi_extra=body_schema("token"))
+def auth_verify_email(request: Request, data: dict = Depends(payload)):
+    result = request.app.state.service.verify_email(data.get("token", ""))
+    return reply(request, 200, item=result)
+
+
+@app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password"))
+def auth_login(request: Request, data: dict = Depends(payload)):
+    result = request.app.state.service.login_user(data)
+    return reply(request, 200, item=result)
+
+
+@app.post("/v1/auth/logout", response_model=Item, status_code=200)
+def auth_logout(request: Request):
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else request.headers.get("x-session-token", "")
+    request.app.state.service.revoke_session(token)
+    return reply(request, 200, item={"message": "Sesi berhasil ditutup."})
+
+
+@app.post("/v1/auth/forgot-password", response_model=Item, status_code=200, openapi_extra=body_schema("email"))
+def auth_forgot_password(request: Request, data: dict = Depends(payload)):
+    result = request.app.state.service.request_password_reset(data)
+    return reply(request, 200, item=result)
+
+
+@app.post("/v1/auth/reset-password", response_model=Item, status_code=200, openapi_extra=body_schema("token", "new_password"))
+def auth_reset_password(request: Request, data: dict = Depends(payload)):
+    result = request.app.state.service.reset_password(data)
+    return reply(request, 200, item=result)
+
+
+@app.get("/v1/auth/me", response_model=Item)
+def auth_me(request: Request, principal: str = Depends(actor)):
+    result = request.app.state.service.get_current_user_profile(principal)
+    return reply(request, 200, item=result)
+
+
+@app.post("/v1/auth/onboarding", response_model=Item, status_code=201, openapi_extra=body_schema("business_name", "business_category", "business_type", "country", "currency"))
+def auth_onboarding(request: Request, principal: str = Depends(actor), data: dict = Depends(payload)):
+    result = request.app.state.service.complete_business_onboarding(principal, data)
+    return reply(request, 201, item=result)
+
 
 
 @app.get("/v1/workspaces", response_model=Items)

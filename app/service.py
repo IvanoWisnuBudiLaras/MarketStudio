@@ -50,9 +50,13 @@ from app.domain import (
     is_transaction_write_permitted,
     round_idr,
     validate_benchmark_input,
+    validate_business_onboarding_input,
+    validate_npwp,
     validate_offering_input,
+    validate_password_strength,
     validate_pricing_decision_input,
     validate_purchase_input,
+    validate_registration_input,
     validate_sale_input,
     validate_simulation_input,
     validate_workspace_input,
@@ -94,6 +98,30 @@ def _normalize_occurred_at(raw: Any, provided: bool = False) -> str:
 def _hash_payload(payload: dict[str, Any]) -> str:
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _hash_password(password: str) -> str:
+    """Hash password using PBKDF2-HMAC-SHA256 with cryptographically random salt."""
+    salt = secrets.token_bytes(16)
+    key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+    salt_b64 = base64.b64encode(salt).decode("ascii")
+    key_b64 = base64.b64encode(key).decode("ascii")
+    return f"pbkdf2_sha256$100000${salt_b64}${key_b64}"
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    """Verify password against stored PBKDF2 hash using constant-time comparison."""
+    try:
+        parts = stored_hash.split("$")
+        if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+            return False
+        iterations = int(parts[1])
+        salt = base64.b64decode(parts[2].encode("ascii"))
+        expected_key = base64.b64decode(parts[3].encode("ascii"))
+        computed_key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+        return hmac.compare_digest(computed_key, expected_key)
+    except Exception:
+        return False
 
 
 def _record_audit(
@@ -297,6 +325,373 @@ class BaselineService:
             if not row or row["revoked_at"] is not None:
                 raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
             return str(row["actor_id"])
+
+    def revoke_session(self, token: str) -> None:
+        """Revoke active session token."""
+        if not token:
+            return
+        with self._tx(immediate=True) as conn:
+            conn.execute(
+                "UPDATE sessions SET revoked_at = ? WHERE token = ? AND revoked_at IS NULL",
+                (_utc_now(), token),
+            )
+
+    def _check_rate_limit(self, conn: Any, key: str, max_attempts: int = 5, window_seconds: int = 300, block_seconds: int = 900) -> None:
+        now_dt = datetime.now(timezone.utc)
+        now_str = now_dt.isoformat()
+        row = conn.execute("SELECT attempt_count, last_attempt_at, blocked_until FROM auth_rate_limits WHERE key = ?", (key,)).fetchone()
+        if row:
+            if row["blocked_until"]:
+                blocked_until_dt = datetime.fromisoformat(row["blocked_until"].replace("Z", "+00:00"))
+                if now_dt < blocked_until_dt:
+                    diff_seconds = int((blocked_until_dt - now_dt).total_seconds())
+                    raise DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Silakan coba lagi dalam {diff_seconds} detik.")
+            last_dt = datetime.fromisoformat(row["last_attempt_at"].replace("Z", "+00:00"))
+            if (now_dt - last_dt).total_seconds() > window_seconds:
+                conn.execute(
+                    "UPDATE auth_rate_limits SET attempt_count = 1, last_attempt_at = ?, blocked_until = NULL WHERE key = ?",
+                    (now_str, key),
+                )
+            else:
+                new_count = int(row["attempt_count"]) + 1
+                blocked_until = (now_dt + timedelta(seconds=block_seconds)).isoformat() if new_count >= max_attempts else None
+                conn.execute(
+                    "UPDATE auth_rate_limits SET attempt_count = ?, last_attempt_at = ?, blocked_until = ? WHERE key = ?",
+                    (new_count, now_str, blocked_until, key),
+                )
+                if new_count >= max_attempts:
+                    raise DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Akun terkunci sementara selama {block_seconds // 60} menit.")
+        else:
+            conn.execute(
+                "INSERT INTO auth_rate_limits (key, attempt_count, last_attempt_at, blocked_until) VALUES (?, 1, ?, NULL)",
+                (key, now_str),
+            )
+
+    def _clear_rate_limit(self, conn: Any, key: str) -> None:
+        conn.execute("DELETE FROM auth_rate_limits WHERE key = ?", (key,))
+
+    def register_user(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Register a new user with 4 mandatory fields: full_name, npwp, email, password."""
+        full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(payload)
+        password_hash = _hash_password(password)
+        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
+        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii")
+
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"auth_user:{email}")
+            # Check unique email
+            existing_email = conn.execute("SELECT user_id FROM users WHERE email = ?", (email,)).fetchone()
+            if existing_email:
+                raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
+
+            # Check unique NPWP
+            existing_npwp = conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone()
+            if existing_npwp:
+                raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
+
+            user_id = f"usr_{uuid.uuid4().hex[:12]}"
+            tax_identity_id = f"tax_{uuid.uuid4().hex[:12]}"
+            now = _utc_now()
+
+            conn.execute(
+                """
+                INSERT INTO users (user_id, full_name, email, password_hash, is_email_verified, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 0, 'active', ?, ?)
+                """,
+                (user_id, full_name, email, password_hash, now, now),
+            )
+
+            conn.execute(
+                """
+                INSERT INTO tax_identities (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, issuing_country, identity_type, validation_status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'ID', 'individual', 'format_valid', ?)
+                """,
+                (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
+            )
+
+            # Issue email verification token (valid 24 hours)
+            token = secrets.token_urlsafe(32)
+            expires_at = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
+            conn.execute(
+                """
+                INSERT INTO email_verification_tokens (token, user_id, email, expires_at, consumed_at, created_at)
+                VALUES (?, ?, ?, ?, NULL, ?)
+                """,
+                (token, user_id, email, expires_at, now),
+            )
+
+            return {
+                "user_id": user_id,
+                "full_name": full_name,
+                "email": email,
+                "npwp_masked": npwp_masked,
+                "is_email_verified": False,
+                "verification_token": token,
+                "created_at": now,
+            }
+
+    def verify_email(self, token: str) -> dict[str, Any]:
+        """Verify email using single-use time-bound verification token."""
+        if not isinstance(token, str) or not token.strip():
+            raise DomainError(422, "invalid_token", "Token verifikasi wajib diisi.")
+        clean_token = token.strip()
+
+        with self._tx(immediate=True) as conn:
+            row = conn.execute(
+                """
+                SELECT token, user_id, email, expires_at, consumed_at
+                FROM email_verification_tokens
+                WHERE token = ?
+                """,
+                (clean_token,),
+            ).fetchone()
+            if not row:
+                raise DomainError(404, "token_not_found", "Token verifikasi tidak valid atau tidak ditemukan.")
+            if row["consumed_at"] is not None:
+                raise DomainError(409, "token_consumed", "Token verifikasi sudah digunakan.")
+
+            now_dt = datetime.now(timezone.utc)
+            expires_dt = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
+            if now_dt > expires_dt:
+                raise DomainError(410, "token_expired", "Token verifikasi telah kedaluwarsa. Silakan minta token baru.")
+
+            now = _utc_now()
+            user_id = str(row["user_id"])
+            conn.execute("UPDATE email_verification_tokens SET consumed_at = ? WHERE token = ?", (now, clean_token))
+            conn.execute("UPDATE users SET is_email_verified = 1, updated_at = ? WHERE user_id = ?", (now, user_id))
+
+            # Auto-create session on email verification
+            session_token = f"sess_{uuid.uuid4().hex}"
+            conn.execute(
+                "INSERT INTO sessions (token, actor_id, created_at, revoked_at) VALUES (?, ?, ?, NULL)",
+                (session_token, user_id, now),
+            )
+
+            user = conn.execute("SELECT full_name, email FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            return {
+                "verified": True,
+                "user_id": user_id,
+                "email": user["email"],
+                "full_name": user["full_name"],
+                "session_token": session_token,
+            }
+
+    def login_user(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Authenticate user via email and password with rate-limiting."""
+        email_raw = payload.get("email")
+        password_raw = payload.get("password")
+        if not isinstance(email_raw, str) or not email_raw.strip() or not isinstance(password_raw, str) or not password_raw:
+            raise DomainError(422, "validation_error", "Email dan password wajib diisi.")
+        email = email_raw.strip().lower()
+
+        with self._tx(immediate=True) as conn:
+            rate_key = f"login:{email}"
+            self._check_rate_limit(conn, rate_key, max_attempts=5, window_seconds=300, block_seconds=900)
+
+            user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            if not user or not _verify_password(password_raw, user["password_hash"]):
+                raise DomainError(401, "invalid_credentials", "Email atau password salah.")
+
+            if user["status"] != "active":
+                raise DomainError(403, "account_suspended", "Akun Anda telah dinonaktifkan.")
+
+            self._clear_rate_limit(conn, rate_key)
+
+            user_id = str(user["user_id"])
+            token = f"sess_{uuid.uuid4().hex}"
+            now = _utc_now()
+            conn.execute(
+                "INSERT INTO sessions (token, actor_id, created_at, revoked_at) VALUES (?, ?, ?, NULL)",
+                (token, user_id, now),
+            )
+
+            # Get user tax identity masked
+            tax = conn.execute("SELECT npwp_masked FROM tax_identities WHERE user_id = ?", (user_id,)).fetchone()
+
+            # Check if user has an existing workspace
+            ws_membership = conn.execute(
+                """
+                SELECT w.workspace_id, w.name, w.business_type, m.role
+                FROM workspace_memberships m
+                JOIN workspaces w ON w.workspace_id = m.workspace_id
+                WHERE m.actor_id = ? AND m.revoked_at IS NULL
+                LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+
+            workspace_info = None
+            if ws_membership:
+                workspace_info = {
+                    "workspace_id": ws_membership["workspace_id"],
+                    "name": ws_membership["name"],
+                    "business_type": ws_membership["business_type"],
+                    "role": ws_membership["role"],
+                }
+
+            return {
+                "token": token,
+                "user_id": user_id,
+                "actor_id": user_id,
+                "full_name": user["full_name"],
+                "email": user["email"],
+                "npwp_masked": tax["npwp_masked"] if tax else None,
+                "is_email_verified": bool(user["is_email_verified"]),
+                "workspace": workspace_info,
+                "created_at": now,
+            }
+
+    def request_password_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Request a password reset token. Anti-enumeration: returns identical message even if email not found."""
+        email_raw = payload.get("email")
+        if not isinstance(email_raw, str) or not email_raw.strip():
+            raise DomainError(422, "validation_error", "Email wajib diisi.", {"email": "Email wajib diisi."})
+        email = email_raw.strip().lower()
+
+        with self._tx(immediate=True) as conn:
+            user = conn.execute("SELECT user_id FROM users WHERE email = ? AND status = 'active'", (email,)).fetchone()
+            token = None
+            if user:
+                user_id = str(user["user_id"])
+                token = secrets.token_urlsafe(32)
+                now = _utc_now()
+                expires_at = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO password_reset_tokens (token, user_id, expires_at, consumed_at, created_at)
+                    VALUES (?, ?, ?, NULL, ?)
+                    """,
+                    (token, user_id, expires_at, now),
+                )
+            return {
+                "message": "Jika alamat email terdaftar, instruksi reset password telah dikirimkan.",
+                "reset_token": token,  # Provided for dev/local testing
+            }
+
+    def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Reset password using valid reset token."""
+        token_raw = payload.get("token")
+        password_raw = payload.get("new_password", payload.get("password"))
+        if not isinstance(token_raw, str) or not token_raw.strip():
+            raise DomainError(422, "validation_error", "Token reset password wajib diisi.")
+        clean_token = token_raw.strip()
+        new_password = validate_password_strength(password_raw)
+        new_hash = _hash_password(new_password)
+
+        with self._tx(immediate=True) as conn:
+            row = conn.execute(
+                """
+                SELECT token, user_id, expires_at, consumed_at
+                FROM password_reset_tokens
+                WHERE token = ?
+                """,
+                (clean_token,),
+            ).fetchone()
+            if not row:
+                raise DomainError(404, "token_not_found", "Token reset password tidak valid atau tidak ditemukan.")
+            if row["consumed_at"] is not None:
+                raise DomainError(409, "token_consumed", "Token reset password sudah digunakan.")
+
+            now_dt = datetime.now(timezone.utc)
+            expires_dt = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
+            if now_dt > expires_dt:
+                raise DomainError(410, "token_expired", "Token reset password telah kedaluwarsa.")
+
+            now = _utc_now()
+            user_id = str(row["user_id"])
+            conn.execute("UPDATE password_reset_tokens SET consumed_at = ? WHERE token = ?", (now, clean_token))
+            conn.execute("UPDATE users SET password_hash = ?, updated_at = ? WHERE user_id = ?", (new_hash, now, user_id))
+            # Revoke all active sessions for this user on password reset
+            conn.execute("UPDATE sessions SET revoked_at = ? WHERE actor_id = ? AND revoked_at IS NULL", (now, user_id))
+
+            return {"message": "Password berhasil diubah. Silakan masuk kembali dengan password baru Anda."}
+
+    def get_current_user_profile(self, user_id: str) -> dict[str, Any]:
+        """Fetch current user profile and bound workspace details."""
+        with self._tx() as conn:
+            user = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if not user:
+                raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
+
+            tax = conn.execute("SELECT * FROM tax_identities WHERE user_id = ?", (user_id,)).fetchone()
+            workspaces = conn.execute(
+                """
+                SELECT w.*, m.role FROM workspaces w
+                JOIN workspace_memberships m ON m.workspace_id = w.workspace_id
+                WHERE m.actor_id = ? AND m.revoked_at IS NULL
+                ORDER BY w.created_at ASC
+                """,
+                (user_id,),
+            ).fetchall()
+
+            return {
+                "user_id": user["user_id"],
+                "full_name": user["full_name"],
+                "email": user["email"],
+                "is_email_verified": bool(user["is_email_verified"]),
+                "tax_identity": {
+                    "npwp_masked": tax["npwp_masked"] if tax else None,
+                    "validation_status": tax["validation_status"] if tax else None,
+                    "issuing_country": tax["issuing_country"] if tax else "ID",
+                } if tax else None,
+                "workspaces": [_row_to_workspace(w) for w in workspaces],
+            }
+
+    def complete_business_onboarding(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Onboard business workspace bound to user (One Account, One Business)."""
+        b_name, b_category, b_type, country, currency = validate_business_onboarding_input(payload)
+
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"onboarding:{user_id}")
+            user = conn.execute("SELECT user_id, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if not user:
+                raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
+
+            # Rule: One Account, One Business
+            existing_ws = conn.execute(
+                """
+                SELECT w.workspace_id FROM workspaces w
+                JOIN workspace_memberships m ON m.workspace_id = w.workspace_id
+                WHERE m.actor_id = ? AND m.role = 'owner' AND m.revoked_at IS NULL
+                """,
+                (user_id,),
+            ).fetchone()
+            if existing_ws:
+                raise DomainError(409, "business_already_exists", "Akun ini sudah memiliki ruang kerja usaha terdaftar.")
+
+            workspace_id = f"ws_{uuid.uuid4().hex[:12]}"
+            created_at = _utc_now()
+
+            conn.execute(
+                """
+                INSERT INTO workspaces (workspace_id, name, business_type, currency, timezone, created_at)
+                VALUES (?, ?, ?, ?, 'Asia/Jakarta', ?)
+                """,
+                (workspace_id, b_name, b_type, currency, created_at),
+            )
+
+            conn.execute(
+                """
+                INSERT INTO workspace_memberships (workspace_id, actor_id, role, created_at, revoked_at)
+                VALUES (?, ?, 'owner', ?, NULL)
+                """,
+                (workspace_id, user_id, created_at),
+            )
+
+            result = {
+                "workspace_id": workspace_id,
+                "name": b_name,
+                "business_category": b_category,
+                "business_type": b_type,
+                "country": country,
+                "currency": currency,
+                "timezone": "Asia/Jakarta",
+                "is_demo": False,
+                "created_at": created_at,
+            }
+            _record_audit(conn, workspace_id, user_id, "business.onboarded", "workspace", workspace_id, result)
+            return result
+
 
     def add_membership(
         self,

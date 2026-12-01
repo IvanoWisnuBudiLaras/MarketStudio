@@ -166,3 +166,59 @@ class TransportParity(unittest.TestCase):
         self.assertEqual(result.headers["cache-control"], "no-store")
         self.assertEqual(self.new.post("/v1/workspaces/demo").status_code, 404)
         self.assertNotIn("/v1/workspaces/demo", self.new.get("/openapi.json").json()["paths"])
+
+    def test_auth_and_onboarding_lifecycle(self):
+        # 1. Register with valid 15-digit NPWP (01.234.567.4-901.000 passes structural checksum)
+        valid_npwp = "01.234.567.4-901.000"
+        reg_payload = {
+            "full_name": "Ivano Wisnu",
+            "npwp": valid_npwp,
+            "email": "ivano@marketstudio.id",
+            "password": "Password123!",
+        }
+        res = self.new.post("/v1/auth/register", json=reg_payload)
+        self.assertEqual(res.status_code, 201, res.text)
+        reg_data = res.json()["item"]
+        self.assertEqual(reg_data["email"], "ivano@marketstudio.id")
+        self.assertEqual(reg_data["full_name"], "Ivano Wisnu")
+        self.assertIn("verification_token", reg_data)
+        v_token = reg_data["verification_token"]
+
+        # Duplicate register fails 409
+        self.assertEqual(self.new.post("/v1/auth/register", json=reg_payload).status_code, 409)
+
+        # 2. Verify Email
+        res_v = self.new.post("/v1/auth/verify-email", json={"token": v_token})
+        self.assertEqual(res_v.status_code, 200, res_v.text)
+        self.assertTrue(res_v.json()["item"]["verified"])
+        sess_token = res_v.json()["item"]["session_token"]
+        auth_header = {"Authorization": f"Bearer {sess_token}"}
+
+        # 3. Check /v1/auth/me
+        me_res = self.new.get("/v1/auth/me", headers=auth_header)
+        self.assertEqual(me_res.status_code, 200)
+        me_data = me_res.json()["item"]
+        self.assertTrue(me_data["is_email_verified"])
+        self.assertEqual(me_data["tax_identity"]["issuing_country"], "ID")
+        self.assertEqual(len(me_data["workspaces"]), 0)
+
+        # 4. Onboarding business (One Account, One Business)
+        onboard_payload = {
+            "business_name": "Toko Kopi Mandiri",
+            "business_category": "F&B",
+            "business_type": "goods",
+            "country": "Indonesia",
+            "currency": "IDR",
+        }
+        res_onboard = self.new.post("/v1/auth/onboarding", headers=auth_header, json=onboard_payload)
+        self.assertEqual(res_onboard.status_code, 201, res_onboard.text)
+        ws_id = res_onboard.json()["item"]["workspace_id"]
+
+        # Duplicate onboarding fails 409 (One Account, One Business rule)
+        self.assertEqual(self.new.post("/v1/auth/onboarding", headers=auth_header, json=onboard_payload).status_code, 409)
+
+        # 5. Login
+        login_res = self.new.post("/v1/auth/login", json={"email": "ivano@marketstudio.id", "password": "Password123!"})
+        self.assertEqual(login_res.status_code, 200)
+        self.assertEqual(login_res.json()["item"]["workspace"]["workspace_id"], ws_id)
+
