@@ -355,10 +355,19 @@ dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 650; }
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 56px 52px;
+  padding: 56px 76px 56px 52px;
   background: linear-gradient(145deg, #2563EB 0%, #1D4ED8 54%, #142B52 100%);
   color: #ffffff;
   overflow: hidden;
+}
+.auth-wave-divider {
+  position: absolute;
+  top: 0;
+  right: -1px;
+  width: 68px;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
 }
 .auth-brand-decor-circle {
   position: absolute;
@@ -430,6 +439,43 @@ dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 650; }
 }
 
 /* Decorative Bento Grid Dashboard Illustration */
+.auth-showcase-wrap {
+  position: relative;
+}
+.auth-showcase-accents {
+  position: absolute;
+  top: -18px;
+  right: -14px;
+  width: 34px;
+  height: 34px;
+  pointer-events: none;
+  z-index: 2;
+}
+.auth-showcase-accents span {
+  position: absolute;
+  display: block;
+  height: 3.5px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.72);
+}
+.auth-showcase-accents span:nth-child(1) {
+  width: 14px;
+  top: 2px;
+  left: 2px;
+  transform: rotate(-55deg);
+}
+.auth-showcase-accents span:nth-child(2) {
+  width: 18px;
+  top: 10px;
+  left: 10px;
+  transform: rotate(-32deg);
+}
+.auth-showcase-accents span:nth-child(3) {
+  width: 14px;
+  top: 22px;
+  left: 16px;
+  transform: rotate(-8deg);
+}
 .auth-showcase-card {
   display: grid;
   grid-template-columns: 126px minmax(0, 1fr);
@@ -439,11 +485,11 @@ dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 650; }
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.22);
   color: #172033;
-  transform: perspective(1000px) rotateY(2deg) rotateX(1deg);
+  transform: perspective(1000px) rotate(-1.8deg) translateY(-2px);
   transition: transform 220ms ease;
 }
 .auth-showcase-card:hover {
-  transform: perspective(1000px) rotateY(0deg) rotateX(0deg);
+  transform: perspective(1000px) rotate(0deg) translateY(0);
 }
 .showcase-sidebar {
   background: #142B52;
@@ -548,13 +594,36 @@ dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 650; }
 
 /* Right Panel: Authentication Form (No Outer Card) */
 .auth-form-panel {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 48px 56px;
   background: #FFFFFF;
+  overflow: hidden;
+}
+.auth-form-wave {
+  position: absolute;
+  pointer-events: none;
+  z-index: 0;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.065) 0%, rgba(37, 99, 235, 0) 70%);
+}
+.auth-form-wave-top {
+  width: 340px;
+  height: 340px;
+  top: -150px;
+  right: -130px;
+}
+.auth-form-wave-bottom {
+  width: 380px;
+  height: 380px;
+  bottom: -170px;
+  right: -140px;
 }
 .auth-form-container {
+  position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 420px;
 }
