@@ -330,3 +330,196 @@ dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 650; }
   .sidebar-footer-link { font-size: 12px; }
   .report-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Authentication & Business Onboarding Styles */
+.auth-overlay {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(100vh - 120px);
+  padding: 24px;
+}
+.auth-container {
+  width: 100%;
+  max-width: 460px;
+  background-color: var(--card-bg, #ffffff);
+  border: 1px solid var(--border-color, #e2e8f0);
+  border-radius: 14px;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.03);
+  padding: 32px;
+}
+.auth-header {
+  text-align: center;
+  margin-bottom: 24px;
+}
+.auth-logo {
+  margin: 0 auto 16px auto;
+  object-fit: contain;
+}
+.auth-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-heading, #0f172a);
+  margin-bottom: 6px;
+  letter-spacing: -0.01em;
+}
+.auth-subtitle {
+  font-size: 13px;
+  color: var(--text-muted, #64748b);
+  line-height: 1.4;
+}
+.auth-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 18px;
+  line-height: 1.4;
+}
+.auth-alert.error {
+  background-color: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+.auth-alert.success {
+  background-color: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+}
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.auth-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-label, #334155);
+}
+.field-split {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.field-hint {
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+  font-weight: 400;
+}
+.field-tip {
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+  margin-top: 4px;
+  line-height: 1.3;
+}
+.input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.input-icon {
+  position: absolute;
+  left: 12px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+.input-wrap input {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px 0 38px;
+  border: 1px solid var(--border-color, #cbd5e1);
+  border-radius: 8px;
+  font-size: 14px;
+  background-color: var(--input-bg, #ffffff);
+  color: var(--text-primary, #0f172a);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.input-wrap input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+.visibility-toggle {
+  position: absolute;
+  right: 12px;
+  background: none;
+  border: none;
+  color: #64748b;
+  cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.auth-select {
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color, #cbd5e1);
+  border-radius: 8px;
+  font-size: 14px;
+  background-color: var(--input-bg, #ffffff);
+  color: var(--text-primary, #0f172a);
+  outline: none;
+}
+.form-row-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.auth-input-readonly {
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 13px;
+  background-color: #f8fafc;
+  color: #64748b;
+  cursor: not-allowed;
+}
+.auth-submit-btn {
+  height: 44px;
+  margin-top: 6px;
+  background-color: #0f172a;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.auth-submit-btn:hover:not(:disabled) {
+  background-color: #1e293b;
+}
+.auth-submit-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.auth-footer-text {
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted, #64748b);
+  margin-top: 8px;
+}
+.link-btn {
+  background: none;
+  border: none;
+  color: #2563eb;
+  font-size: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.link-btn.bold {
+  font-weight: 600;
+}
+

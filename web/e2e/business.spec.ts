@@ -31,6 +31,10 @@ async function stop(child: ChildProcess) {
 }
 
 async function login(page: Page, actor: string, secret: string) {
+  const devLoginLink = page.getByRole("button", { name: "Masuk dengan identitas pengembang →" });
+  if (await devLoginLink.isVisible()) {
+    await devLoginLink.click();
+  }
   await page.getByLabel("Identitas").fill(actor);
   await page.getByLabel("Kode akses").fill(secret);
   await page.getByRole("button", { name: "Masuk", exact: true }).click();

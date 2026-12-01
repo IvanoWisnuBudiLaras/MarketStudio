@@ -24,6 +24,7 @@ import {
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { api, ApiError, type AIReviewItem, type DailyReport, type Offering, type Workspace } from "./client";
 import { Panel } from "./panel";
+import { AuthOnboardingModal } from "./auth-onboarding";
 
 const Worksheet = dynamic(() => import("./worksheet/editor"), { ssr: false, loading: () => <p role="status">Memuat editor…</p> });
 const worksheetMedia = "(min-width: 1024px)";
@@ -343,20 +344,16 @@ export default function Studio({ destination }: { destination: "business" | "wor
         )}
       </header>
       <main id="konten" tabIndex={-1} className="studio-main">
-      {!ready ? <p role="status">Memuat sesi…</p> : !session ?
-        <div className="max-w-md"><Panel title="Masuk ke ruang kerja">
-          <Form label="Masuk" onSubmit={async data => {
-            const { item } = await api<{item: {token: string; actor_id: string}}>(
-              "sessions", "", { actor_id: text(data, "actor"), passcode: text(data, "passcode") },
-            );
-            sessionStorage.setItem("marketstudio.session", JSON.stringify(item));
-            setSession(item);
-          }}>
-            <Field label="Identitas" name="actor" />
-            <Field label="Kode akses" name="passcode" type="password" />
-          </Form>
-          {error && <p role="alert">{error}</p>}
-        </Panel></div> :
+      {!ready ? (
+        <p role="status">Memuat sesi…</p>
+      ) : !session ? (
+        <AuthOnboardingModal
+          onAuthenticated={(newSession) => {
+            setSession(newSession);
+            setRevision((n) => n + 1);
+          }}
+        />
+      ) : (
         <>
           <div className="studio-heading">
             <h1>{isWorksheet ? "Lembar kerja perencanaan" : workspace?.name ?? "Ruang kerja"}</h1>
@@ -381,7 +378,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
             </Panel> :
             workspace && <WorkspaceView key={workspace.workspace_id} workspace={workspace} token={session.token} write={write} isWorksheet={isWorksheet} />}
         </>
-      }
+      )}
       </main>
     </div>
   </div>;

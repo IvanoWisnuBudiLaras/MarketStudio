@@ -289,6 +289,66 @@ CREATE TABLE IF NOT EXISTS audit_events (
     payload_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    is_email_verified INTEGER NOT NULL DEFAULT 0 CHECK (is_email_verified IN (0, 1)),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
+
+CREATE TABLE IF NOT EXISTS tax_identities (
+    tax_identity_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    npwp_masked TEXT NOT NULL,
+    npwp_encrypted TEXT NOT NULL,
+    npwp_digest TEXT NOT NULL,
+    issuing_country TEXT NOT NULL DEFAULT 'ID',
+    identity_type TEXT NOT NULL DEFAULT 'individual' CHECK (identity_type IN ('individual', 'corporate')),
+    validation_status TEXT NOT NULL DEFAULT 'format_valid' CHECK (validation_status IN ('format_valid', 'verified', 'unverified')),
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_tax_identities_user ON tax_identities (user_id);
+CREATE INDEX IF NOT EXISTS idx_tax_identities_digest ON tax_identities (npwp_digest);
+
+CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_verification_user ON email_verification_tokens (user_id, consumed_at);
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens (user_id, consumed_at);
+
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    key TEXT NOT NULL,
+    attempt_count INTEGER NOT NULL DEFAULT 1,
+    last_attempt_at TEXT NOT NULL,
+    blocked_until TEXT,
+    PRIMARY KEY (key)
+);
 """
 
 

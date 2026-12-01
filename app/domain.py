@@ -771,3 +771,178 @@ def compute_price_benchmark(
             "evidence_note": observation.evidence_note,
         },
     }
+
+
+_EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+
+
+def validate_npwp(npwp_raw: Any) -> tuple[str, str]:
+    """Validate Indonesian NPWP (15-digit old format or 16-digit new NIK format per PMK 112/2022).
+
+    Returns (clean_digits, masked_display).
+    Validation rules:
+    - Must be string or int.
+    - Digits only count must be 15 or 16.
+    - Checksum check for 15-digit format using Luhn-like Indonesian tax identity algorithm.
+    """
+    if not isinstance(npwp_raw, (str, int)):
+        raise DomainError(422, "validation_error", "NPWP harus berupa teks atau angka.", {"npwp": "Format NPWP tidak valid."})
+    digits = re.sub(r"\D", "", str(npwp_raw))
+    if len(digits) not in (15, 16):
+        raise DomainError(
+            422,
+            "validation_error",
+            "NPWP wajib 15 digit (format standar) atau 16 digit (format NIK/PMK 112/2022).",
+            {"npwp": "NPWP wajib 15 atau 16 digit."},
+        )
+
+    if len(digits) == 15:
+        # Checksum algorithm for 15-digit NPWP
+        # Digits 1-8 are multiplied by alternating weights [1, 2, 1, 2, 1, 2, 1, 2], sum of digits
+        # 9th digit is check digit
+        s = 0
+        for i in range(8):
+            d = int(digits[i])
+            w = 2 if i % 2 == 1 else 1
+            prod = d * w
+            s += (prod // 10) + (prod % 10)
+        expected_check = (10 - (s % 10)) % 10
+        if int(digits[8]) != expected_check:
+            # Note: Do not claim DJP validation; this is purely structural format validation
+            raise DomainError(
+                422,
+                "validation_error",
+                "Format checksum NPWP 15-digit tidak valid.",
+                {"npwp": "Format angka checksum NPWP tidak valid."},
+            )
+        # Standard mask: 01.234.***.*-***.***
+        masked = f"{digits[:2]}.{digits[2:5]}.***.*-***.***"
+    else:
+        # 16-digit format: Mask intermediate digits
+        masked = f"{digits[:4]}************{digits[-2:]}"
+
+    return digits, masked
+
+
+def validate_password_strength(password: Any) -> str:
+    """Validate password requirements: min 8 chars, at least 1 digit, at least 1 letter."""
+    if not isinstance(password, str) or not password:
+        raise DomainError(422, "validation_error", "Password wajib diisi.", {"password": "Password wajib diisi."})
+    if len(password) < 8:
+        raise DomainError(422, "validation_error", "Password minimal 8 karakter.", {"password": "Password minimal 8 karakter."})
+    if len(password) > 128:
+        raise DomainError(422, "validation_error", "Password maksimal 128 karakter.", {"password": "Password maksimal 128 karakter."})
+    has_letter = any(c.isalpha() for c in password)
+    has_digit = any(c.isdigit() for c in password)
+    if not has_letter or not has_digit:
+        raise DomainError(
+            422,
+            "validation_error",
+            "Password harus mengandung kombinasi huruf dan angka.",
+            {"password": "Password harus mengandung minimal 1 huruf dan 1 angka."},
+        )
+    return password
+
+
+def validate_registration_input(payload: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    """Validate 4 mandatory fields for registration: full_name, npwp, email, password.
+
+    Returns (full_name, npwp_digits, npwp_masked, email, password).
+    """
+    errors: dict[str, str] = {}
+    full_name_raw = payload.get("full_name")
+    if not isinstance(full_name_raw, str) or not full_name_raw.strip():
+        errors["full_name"] = "Nama lengkap wajib diisi."
+    elif len(full_name_raw.strip()) < 2 or len(full_name_raw.strip()) > 100:
+        errors["full_name"] = "Nama lengkap harus 2..100 karakter."
+
+    email_raw = payload.get("email")
+    if not isinstance(email_raw, str) or not email_raw.strip():
+        errors["email"] = "Email wajib diisi."
+    else:
+        email_clean = email_raw.strip().lower()
+        if not _EMAIL_REGEX.match(email_clean) or len(email_clean) > 254:
+            errors["email"] = "Format alamat email tidak valid."
+
+    npwp_raw = payload.get("npwp")
+    if npwp_raw is None or (isinstance(npwp_raw, str) and not npwp_raw.strip()):
+        errors["npwp"] = "NPWP wajib diisi."
+
+    password_raw = payload.get("password")
+    if not isinstance(password_raw, str) or not password_raw:
+        errors["password"] = "Password wajib diisi."
+
+    if errors:
+        raise DomainError(422, "validation_error", "Data registrasi tidak lengkap atau tidak valid.", errors)
+
+    assert isinstance(full_name_raw, str) and isinstance(email_raw, str)
+    email = email_raw.strip().lower()
+    full_name = full_name_raw.strip()
+    digits, masked = validate_npwp(npwp_raw)
+    password = validate_password_strength(password_raw)
+
+    return full_name, digits, masked, email, password
+
+
+def validate_business_onboarding_input(payload: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    """Validate business onboarding fields:
+    business_name: 2..100 chars
+    business_category: string
+    business_type: goods | service | hybrid (or umkm_goods | umkm_service | umkm_hybrid)
+    country: Indonesia (or ID)
+    currency: IDR
+    Returns (business_name, business_category, normalized_business_type, 'Indonesia', 'IDR').
+    """
+    errors: dict[str, str] = {}
+    name_raw = payload.get("business_name", payload.get("name"))
+    if not isinstance(name_raw, str) or not name_raw.strip():
+        errors["business_name"] = "Nama usaha wajib diisi."
+    elif len(name_raw.strip()) < 2 or len(name_raw.strip()) > 100:
+        errors["business_name"] = "Nama usaha harus 2..100 karakter."
+
+    category_raw = payload.get("business_category", payload.get("category", "F&B / Perdagangan"))
+    if not isinstance(category_raw, str) or not category_raw.strip():
+        errors["business_category"] = "Kategori usaha wajib diisi."
+
+    type_raw = payload.get("business_type", "hybrid")
+    type_clean = type_raw.strip().lower() if isinstance(type_raw, str) else ""
+    type_map = {
+        "goods": "umkm_goods",
+        "umkm_goods": "umkm_goods",
+        "service": "umkm_service",
+        "umkm_service": "umkm_service",
+        "hybrid": "umkm_hybrid",
+        "umkm_hybrid": "umkm_hybrid",
+    }
+    if type_clean not in type_map:
+        errors["business_type"] = "Tipe usaha harus 'goods', 'service', atau 'hybrid'."
+
+    country_raw = payload.get("country", "Indonesia")
+    if isinstance(country_raw, str):
+        c_clean = country_raw.strip().lower()
+        if c_clean not in ("indonesia", "id"):
+            errors["country"] = "Hanya negara 'Indonesia' yang didukung saat ini."
+    else:
+        errors["country"] = "Negara harus 'Indonesia'."
+
+    currency_raw = payload.get("currency", "IDR")
+    if isinstance(currency_raw, str):
+        curr_clean = currency_raw.strip().upper()
+        if curr_clean != "IDR":
+            errors["currency"] = "Hanya mata uang 'IDR' (Rupiah) yang didukung saat ini."
+    else:
+        errors["currency"] = "Mata uang harus 'IDR'."
+
+    if errors:
+        raise DomainError(422, "validation_error", "Data usaha onboarding tidak valid.", errors)
+
+    assert isinstance(name_raw, str) and isinstance(category_raw, str)
+    return (
+        name_raw.strip(),
+        category_raw.strip(),
+        type_map[type_clean],
+        "Indonesia",
+        "IDR",
+    )
+
+

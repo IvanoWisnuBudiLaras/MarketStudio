@@ -1,9 +1,9 @@
 import type { NextRequest } from "next/server";
 
 const routes = {
-  GET: /^workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings|worksheet|reports\/daily|ai-review\/config))?$/,
+  GET: /^(?:workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings|worksheet|reports\/daily|ai-review\/config))?|auth\/me)$/,
   PUT: /^workspaces\/ws_[a-f0-9]{12}\/worksheet$/,
-  POST: /^(?:sessions|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings|purchases|sales|reports\/daily\/ai-review))?)$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings|purchases|sales|reports\/daily\/ai-review))?)$/,
 };
 const noStore = { "Cache-Control": "no-store" };
 
