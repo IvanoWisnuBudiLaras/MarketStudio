@@ -77,7 +77,10 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
     await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
 
-    // Adaptive onboarding pre-filled from Nama Usaha + toggles
+    // Reload BEFORE onboarding -> should stay on Onboarding with Nama Usaha preserved!
+    await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
     await expect(page.getByLabel("Nama Usaha / Bisnis")).toHaveValue("Bakso Suka Rasa");
     await page.getByLabel("Kategori Usaha").fill("F&B / Kuliner");
     await page.getByLabel(/Produksi \/ Racikan/).check();
@@ -169,17 +172,33 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: /Panduan Istilah/ })).toHaveCount(0);
 
-    // Quick Search (Ctrl+K) + Tab focus trap
+    // Quick Search (Ctrl+K) + Tab focus trap + expanded index (studios + offerings)
     await page.keyboard.press("Control+k");
     const searchDialog = page.getByRole("dialog", { name: "Pencarian cepat" });
     await expect(searchDialog).toBeVisible();
+    await expect(searchDialog.getByRole("button", { name: /Creative Studio/ }).first()).toBeVisible();
+    await expect(searchDialog.getByRole("button", { name: /Daging Sapi Segar/ })).toBeVisible();
     await page.keyboard.press("Shift+Tab");
     const activeInsideModal = await searchDialog.evaluate((el) => el.contains(document.activeElement));
     expect(activeInsideModal).toBe(true);
     await page.keyboard.press("Escape");
 
-    // Pengaturan -> Theme presets + Dark mode
+    // Adaptive capability flags: disabling inventory/raw/production hides Pembelian & Persediaan submenus
     await page.getByRole("button", { name: "Pengaturan" }).click();
+    await page.getByLabel("Produksi / Racikan").uncheck();
+    await page.getByLabel("Pelacakan Persediaan").uncheck();
+    await page.getByLabel("Kelola Bahan Baku").uncheck();
+    await page.getByRole("button", { name: "Simpan Pengaturan Adaptif" }).click();
+    await expect(page.getByText(/Pengaturan kapabilitas adaptif berhasil disimpan/)).toBeVisible();
+    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
+    await expect(bizSub.getByRole("button", { name: "Pembelian" })).toHaveCount(0);
+    await expect(bizSub.getByRole("button", { name: "Persediaan" })).toHaveCount(0);
+
+    // Re-enable capabilities & test theme presets + dark mode
+    await page.getByRole("button", { name: "Pengaturan" }).click();
+    await page.getByLabel("Pelacakan Persediaan").check();
+    await page.getByRole("button", { name: "Simpan Pengaturan Adaptif" }).click();
+    await expect(page.getByText(/Pengaturan kapabilitas adaptif berhasil disimpan/)).toBeVisible();
     await page.getByRole("button", { name: /Warm Monochrome/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "warm-monochrome");
     await page.getByRole("button", { name: /Ocean Teal/ }).click();

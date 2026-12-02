@@ -377,7 +377,11 @@ class BaselineService:
     def _clear_rate_limit(self, conn: Any, key: str) -> None:
         conn.execute("DELETE FROM auth_rate_limits WHERE key = ?", (key,))
 
-    def register_user(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def register_user(
+        self,
+        payload: dict[str, Any],
+        post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Register a new user with 4 mandatory fields: full_name, npwp, email, password."""
         full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(payload)
         password_hash = _hash_password(password)
@@ -427,7 +431,7 @@ class BaselineService:
                 (token, user_id, email, expires_at, now),
             )
 
-            return {
+            result = {
                 "user_id": user_id,
                 "full_name": full_name,
                 "email": email,
@@ -436,6 +440,9 @@ class BaselineService:
                 "verification_token": token,
                 "created_at": now,
             }
+            if post_insert_hook is not None:
+                post_insert_hook(conn, result)
+            return result
 
     def verify_email(self, token: str) -> dict[str, Any]:
         """Verify email using single-use time-bound verification token."""
@@ -644,7 +651,12 @@ class BaselineService:
                 "workspaces": [_row_to_workspace(w) for w in workspaces],
             }
 
-    def complete_business_onboarding(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def complete_business_onboarding(
+        self,
+        user_id: str,
+        payload: dict[str, Any],
+        post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Onboard business workspace bound to user (One Account, One Business)."""
         b_name, b_category, b_type, country, currency = validate_business_onboarding_input(payload)
 
@@ -696,6 +708,8 @@ class BaselineService:
                 "is_demo": False,
                 "created_at": created_at,
             }
+            if post_insert_hook is not None:
+                post_insert_hook(conn, result)
             _record_audit(conn, workspace_id, user_id, "business.onboarded", "workspace", workspace_id, result)
             return result
 
@@ -1264,6 +1278,7 @@ class BaselineService:
         idempotency_key: str | None = None,
         actor: str = "synthetic_owner",
         actor_status: str | None = None,
+        post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
@@ -1384,6 +1399,8 @@ class BaselineService:
                 "occurred_at": occurred_at,
                 "recorded_at": recorded_at,
             }
+            if post_insert_hook is not None:
+                post_insert_hook(conn, result)
             _record_audit(conn, workspace_id, actor, "purchase.created", "purchase", purchase_id, result)
             self._save_idempotency(
                 conn, workspace_id, "create_purchase", idempotency_key, req_hash, 201, result, recorded_at

@@ -42,6 +42,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  ApiError,
   formatUserError,
   type AIReviewItem,
   type DailyReport,
@@ -113,9 +114,12 @@ export default function Studio({ destination }: { destination: "business" | "wor
   const { resolvedMode, setMode } = useTheme();
 
   const [session, setSession] = useState<SessionState>();
+  const [pendingOnboarding, setPendingOnboarding] = useState<{ actor_id: string; businessName: string } | null>(null);
   const [ready, setReady] = useState(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>();
   const [selected, setSelected] = useState("");
+  const [activeProfile, setActiveProfile] = useState<WorkspaceProfile | null>(null);
+  const [activeOfferings, setActiveOfferings] = useState<Offering[]>([]);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
@@ -230,9 +234,23 @@ export default function Studio({ destination }: { destination: "business" | "wor
       }
       setReady(true);
     } else {
-      api<{ item: { actor_id: string; full_name?: string } }>("auth/session")
+      api<{
+        item: {
+          actor_id: string;
+          has_workspace?: boolean;
+          pending_business_name?: string | null;
+          full_name?: string;
+        };
+      }>("auth/session")
         .then((res) => {
           if (!mounted) return;
+          if (res.item.has_workspace === false && res.item.actor_id.startsWith("usr_")) {
+            setPendingOnboarding({
+              actor_id: res.item.actor_id,
+              businessName: res.item.pending_business_name ?? "",
+            });
+            return;
+          }
           const hydrated: SessionState = {
             token: "",
             actor_id: res.item.actor_id,
@@ -303,7 +321,11 @@ export default function Studio({ destination }: { destination: "business" | "wor
     const previous = sessionStorage.getItem(scope);
     const pending = previous ? (JSON.parse(previous) as { serialized: string; key: string }) : undefined;
     if (pending && pending.serialized !== serialized) {
-      throw new Error("Hasil permintaan sebelumnya belum diketahui. Kirim ulang data sebelumnya untuk memeriksa hasilnya.");
+      throw new ApiError(
+        409,
+        "Hasil permintaan sebelumnya belum diketahui. Kirim ulang data sebelumnya untuk memeriksa hasilnya.",
+        "pending_idempotency_conflict",
+      );
     }
     const key = pending?.key ?? crypto.randomUUID();
     sessionStorage.setItem(scope, JSON.stringify({ serialized, key }));
@@ -354,13 +376,29 @@ export default function Studio({ destination }: { destination: "business" | "wor
   if (!session) {
     return (
       <AuthOnboardingModal
+        initialMode={pendingOnboarding ? "onboarding" : "login"}
+        initialActorId={pendingOnboarding?.actor_id ?? ""}
+        initialBusinessName={pendingOnboarding?.businessName ?? ""}
         onAuthenticated={(newSession) => {
+          setPendingOnboarding(null);
           setSession(newSession);
           setRevision((n) => n + 1);
         }}
       />
     );
   }
+
+  const showPembelianSub = activeProfile
+    ? activeProfile.has_inventory || activeProfile.has_raw_materials || activeProfile.has_production
+    : true;
+  const showPersediaanSub = activeProfile
+    ? activeProfile.has_inventory || activeProfile.has_raw_materials
+    : true;
+  const visibleBusinessSubmenus = BUSINESS_SUBMENUS.filter((sub) => {
+    if (sub.id === "pembelian") return showPembelianSub;
+    if (sub.id === "persediaan") return showPersediaanSub;
+    return true;
+  });
 
   const [crumbStudio, crumbSub] = getBreadcrumb();
   const displayName = session.full_name || session.actor_id;
@@ -462,7 +500,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
             </Link>
             {!isWorksheet && activeStudio === "business" && (
               <div className="sidebar-submenu" role="group" aria-label="Submenu Business Studio">
-                {BUSINESS_SUBMENUS.map((sub) => {
+                {visibleBusinessSubmenus.map((sub) => {
                   const Icon = sub.icon;
                   return (
                     <button
@@ -534,32 +572,31 @@ export default function Studio({ destination }: { destination: "business" | "wor
             )}
           </div>
 
-          {/* 3. Spreadsheet Studio (aria-label="Lembar kerja" preserved for E2E) */}
-          {worksheetAvailable && (
-            <div className="sidebar-group">
-              <Link
-                href="/worksheet"
-                aria-label="Lembar kerja"
-                aria-current={isWorksheet ? "page" : undefined}
-                title="Spreadsheet Studio"
-                className={`nav-link ${isWorksheet ? "active-studio" : ""}`}
-              >
-                <span className="nav-link-inner">
-                  <Sheet size={18} aria-hidden />
-                  <span className="sidebar-label">Spreadsheet Studio</span>
-                </span>
-                <ChevronRight size={15} className="nav-chevron" aria-hidden />
-              </Link>
-              {isWorksheet && (
-                <div className="sidebar-submenu" role="group" aria-label="Submenu Spreadsheet Studio">
-                  <Link href="/worksheet" className="submenu-link" aria-current="page">
-                    <FileSpreadsheet size={15} aria-hidden />
-                    <span>Lembar Kerja</span>
-                  </Link>
-                </div>
-              )}
-            </div>
-          )}
+          {/* 3. Spreadsheet Studio (aria-label="Lembar kerja" preserved for E2E, visible on all widths) */}
+          <div className="sidebar-group">
+            <Link
+              href="/worksheet"
+              aria-label="Lembar kerja"
+              aria-current={isWorksheet ? "page" : undefined}
+              title="Spreadsheet Studio"
+              className={`nav-link ${isWorksheet ? "active-studio" : ""}`}
+              onClick={() => setMobileOpen(false)}
+            >
+              <span className="nav-link-inner">
+                <Sheet size={18} aria-hidden />
+                <span className="sidebar-label">Spreadsheet Studio</span>
+              </span>
+              <ChevronRight size={15} className="nav-chevron" aria-hidden />
+            </Link>
+            {isWorksheet && (
+              <div className="sidebar-submenu" role="group" aria-label="Submenu Spreadsheet Studio">
+                <Link href="/worksheet" className="submenu-link" aria-current="page">
+                  <FileSpreadsheet size={15} aria-hidden />
+                  <span>Lembar Kerja</span>
+                </Link>
+              </div>
+            )}
+          </div>
 
           {/* 4. Creative Studio */}
           <div className="sidebar-group">
@@ -967,6 +1004,16 @@ export default function Studio({ destination }: { destination: "business" | "wor
                     setIntelSub(sub);
                   }
                 }}
+                onProfileSync={(p) => {
+                  setActiveProfile(p);
+                  if (p) {
+                    const allowBuy = p.has_inventory || p.has_raw_materials || p.has_production;
+                    const allowStock = p.has_inventory || p.has_raw_materials;
+                    if (businessSub === "pembelian" && !allowBuy) setBusinessSub("ringkasan");
+                    if (businessSub === "persediaan" && !allowStock) setBusinessSub("ringkasan");
+                  }
+                }}
+                onOfferingsSync={setActiveOfferings}
                 onWorkspaceCreated={() => setRevision((n) => n + 1)}
               />
             )
@@ -994,35 +1041,110 @@ export default function Studio({ destination }: { destination: "business" | "wor
               </button>
             </div>
             <div className="grid gap-1.5 max-h-72 overflow-y-auto">
-              {BUSINESS_SUBMENUS.filter((s) =>
-                s.label.toLowerCase().includes(searchQuery.toLowerCase()),
-              ).map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className="btn-secondary !justify-start text-xs"
-                  onClick={() => {
+              {[
+                ...visibleBusinessSubmenus.map((s) => ({
+                  key: `biz-${s.id}`,
+                  label: `Business Studio → ${s.label}`,
+                  run: () => {
                     setActiveStudio("business");
                     setBusinessSub(s.id);
-                    setSearchOpen(false);
-                  }}
-                >
-                  Business Studio &rarr; {s.label}
-                </button>
-              ))}
-              {(Object.keys(GLOSSARY) as GlossaryKey[])
-                .filter((k) => k.toLowerCase().includes(searchQuery.toLowerCase()))
-                .map((k) => (
+                  },
+                })),
+                ...INTEL_SUBMENUS.map((s) => ({
+                  key: `int-${s.id}`,
+                  label: `Intelligence Studio → ${s.label}`,
+                  run: () => {
+                    setActiveStudio("intelligence");
+                    setIntelSub(s.id);
+                  },
+                })),
+                ...CREATIVE_SUBMENUS.map((s) => ({
+                  key: `cre-${s.id}`,
+                  label: `Creative Studio → ${s.label}`,
+                  run: () => {
+                    setActiveStudio("creative");
+                    setCreativeSub(s.id);
+                  },
+                })),
+                ...COMMERCE_SUBMENUS.map((s) => ({
+                  key: `com-${s.id}`,
+                  label: `Commerce Studio → ${s.label}`,
+                  run: () => {
+                    setActiveStudio("commerce");
+                    setCommerceSub(s.id);
+                  },
+                })),
+                {
+                  key: "soc",
+                  label: "Social Studio → Persiapan Konten",
+                  run: () => setActiveStudio("social"),
+                },
+                {
+                  key: "wks",
+                  label: "Spreadsheet Studio → Lembar Kerja",
+                  run: () => {
+                    window.location.href = "/worksheet";
+                  },
+                },
+                {
+                  key: "set",
+                  label: "Pengaturan → Tema & Kapabilitas Usaha",
+                  run: () => setActiveStudio("settings"),
+                },
+                {
+                  key: "act-sale",
+                  label: "Aksi Cepat → Catat Penjualan",
+                  run: () => {
+                    setActiveStudio("business");
+                    setBusinessSub("penjualan");
+                  },
+                },
+                ...(showPembelianSub
+                  ? [
+                      {
+                        key: "act-buy",
+                        label: "Aksi Cepat → Catat Pembelian",
+                        run: () => {
+                          setActiveStudio("business");
+                          setBusinessSub("pembelian");
+                        },
+                      },
+                    ]
+                  : []),
+                {
+                  key: "act-add",
+                  label: "Aksi Cepat → Tambah Produk / Jasa",
+                  run: () => {
+                    setActiveStudio("business");
+                    setBusinessSub("produk");
+                  },
+                },
+                ...activeOfferings.map((o) => ({
+                  key: `off-${o.offering_id}`,
+                  label: `Katalog → ${o.name} (${idr(o.unit_price_idr)}/${o.unit})`,
+                  run: () => {
+                    setActiveStudio("business");
+                    setBusinessSub("produk");
+                  },
+                })),
+                ...(Object.keys(GLOSSARY) as GlossaryKey[]).map((k) => ({
+                  key: `glo-${k}`,
+                  label: `Glosarium → ${GLOSSARY[k].title}`,
+                  run: () => setHelpOpen(true),
+                })),
+              ]
+                .filter((item) => item.label.toLowerCase().includes(searchQuery.toLowerCase()))
+                .map((item) => (
                   <button
-                    key={k}
+                    key={item.key}
                     type="button"
                     className="btn-secondary !justify-start text-xs"
                     onClick={() => {
                       setSearchOpen(false);
-                      setHelpOpen(true);
+                      item.run();
                     }}
                   >
-                    Glosarium &rarr; {GLOSSARY[k].title}
+                    {item.label}
                   </button>
                 ))}
             </div>
@@ -1048,6 +1170,8 @@ function WorkspaceView({
   commerceSub,
   onNavigateSubmenu,
   onNavigateStudio,
+  onProfileSync,
+  onOfferingsSync,
   onWorkspaceCreated,
 }: {
   workspace: Workspace;
@@ -1062,6 +1186,8 @@ function WorkspaceView({
   commerceSub: "katalog" | "kanal";
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
   onNavigateStudio: (studio: StudioId, sub?: string) => void;
+  onProfileSync: (p: WorkspaceProfile | null) => void;
+  onOfferingsSync: (items: Offering[]) => void;
   onWorkspaceCreated: () => void;
 }) {
   const path = `workspaces/${workspace.workspace_id}`;
@@ -1108,7 +1234,10 @@ function WorkspaceView({
     primaryPromise
       .then(([catalog, daily]) => {
         if (!active) return;
-        if (catalog) setOfferings(catalog.items);
+        if (catalog) {
+          setOfferings(catalog.items);
+          onOfferingsSync(catalog.items);
+        }
         setReport(daily.report);
         setError("");
       })
@@ -1127,8 +1256,10 @@ function WorkspaceView({
       else warnings.push("arsip produk");
       if (batchRes.status === "fulfilled") setBatches(batchRes.value.items);
       else warnings.push("batch FEFO");
-      if (profRes.status === "fulfilled") setProfile(profRes.value.item);
-      else warnings.push("profil kapabilitas");
+      if (profRes.status === "fulfilled") {
+        setProfile(profRes.value.item);
+        onProfileSync(profRes.value.item);
+      } else warnings.push("profil kapabilitas");
       if (warnings.length) {
         setSecondaryError(`Sebagian data pendukung (${warnings.join(", ")}) gagal dimuat.`);
       }
@@ -1246,7 +1377,10 @@ function WorkspaceView({
         workspace={workspace}
         profile={profile}
         token={token}
-        onProfileUpdated={setProfile}
+        onProfileUpdated={(p) => {
+          setProfile(p);
+          onProfileSync(p);
+        }}
         onCreateWorkspace={async (data) => {
           await write("workspaces", {
             name: String(data.get("name") ?? ""),
@@ -1295,6 +1429,7 @@ function WorkspaceView({
       <PersediaanFefoSubmenuView
         offerings={offerings}
         batches={batches}
+        profile={profile}
         report={report}
       />
     );

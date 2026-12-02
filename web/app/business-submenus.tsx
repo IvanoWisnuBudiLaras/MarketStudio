@@ -387,6 +387,11 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
   } = props;
 
   const inventory = offerings.filter((o) => o.requires_stock_movement);
+  const tracksInventory = profile ? profile.has_inventory : true;
+  const tracksRawMaterials = Boolean(profile?.has_raw_materials);
+  const tracksProduction = Boolean(profile?.has_production);
+  const tracksExpiry = Boolean(profile?.has_expiry);
+  const canPurchase = tracksInventory || tracksRawMaterials || tracksProduction;
   const grossMargin =
     report && report.gross_profit_idr !== null && report.revenue_idr > 0
       ? new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 2 }).format(
@@ -616,21 +621,23 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                 <Plus size={18} className="text-[var(--brand)]" aria-hidden />
                 <span>Catat Penjualan</span>
               </button>
-              <button
-                type="button"
-                className="quick-action-tile"
-                onClick={() => onNavigateSubmenu("pembelian")}
-              >
-                <ShoppingCart size={18} className="text-[var(--brand)]" aria-hidden />
-                <span>Catat Pembelian</span>
-              </button>
+              {canPurchase && (
+                <button
+                  type="button"
+                  className="quick-action-tile"
+                  onClick={() => onNavigateSubmenu("pembelian")}
+                >
+                  <ShoppingCart size={18} className="text-[var(--brand)]" aria-hidden />
+                  <span>{tracksRawMaterials ? "Beli Bahan Baku" : "Catat Pembelian"}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="quick-action-tile"
                 onClick={() => onNavigateSubmenu("produk")}
               >
                 <PackagePlus size={18} className="text-[var(--brand)]" aria-hidden />
-                <span>Tambah Produk</span>
+                <span>{tracksProduction ? "Menu & Racikan" : "Tambah Produk"}</span>
               </button>
               <button
                 type="button"
@@ -732,64 +739,68 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
           )}
         </div>
 
-        <div className="col-span-4 bento-card">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div>
-              <h3 className="text-sm font-bold m-0">Kondisi Persediaan</h3>
-              <p className="text-[11px] text-[var(--text-muted)]">Prioritas stok &amp; FEFO</p>
+        {(tracksInventory || tracksRawMaterials) && (
+          <div className="col-span-4 bento-card">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm font-bold m-0">Kondisi Persediaan</h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {tracksExpiry ? "Prioritas stok & FEFO" : "Pantauan stok barang & bahan"}
+                </p>
+              </div>
+              <button type="button" className="link-btn text-xs font-semibold" onClick={() => onNavigateSubmenu("persediaan")}>
+                Lihat Semua &rarr;
+              </button>
             </div>
-            <button type="button" className="link-btn text-xs font-semibold" onClick={() => onNavigateSubmenu("persediaan")}>
-              Lihat Semua &rarr;
-            </button>
+            {!inventory.length ? (
+              <div className="state-box empty !py-6">
+                <p className="text-xs text-[var(--text-muted)]">
+                  Belum ada produk dengan pelacakan stok.
+                </p>
+              </div>
+            ) : (
+              <ul className="grid gap-2">
+                {inventory.slice(0, 5).map((item) => {
+                  const qtyNum = Number(item.qty_on_hand ?? 0);
+                  const expBatch = tracksExpiry
+                    ? batches.find(
+                        (b) => b.offering_id === item.offering_id && Number(b.qty_remaining) > 0 && b.expiry_status !== "no_expiry",
+                      )
+                    : undefined;
+                  let badgeLabel = "Aman";
+                  let badgeTone: "ok" | "warn" | "danger" = "ok";
+                  if (qtyNum <= 0) {
+                    badgeLabel = "Habis";
+                    badgeTone = "danger";
+                  } else if (expBatch?.expiry_status === "expired") {
+                    badgeLabel = "Kedaluwarsa";
+                    badgeTone = "danger";
+                  } else if (expBatch?.expiry_status === "expiring_soon") {
+                    badgeLabel = "Segera Exp";
+                    badgeTone = "warn";
+                  } else if (qtyNum <= 3) {
+                    badgeLabel = "Menipis";
+                    badgeTone = "warn";
+                  }
+                  return (
+                    <li
+                      key={item.offering_id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border)]"
+                    >
+                      <span className="text-xs font-semibold truncate">{item.name}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`status-pill ${badgeTone}`}>{badgeLabel}</span>
+                        <span className="text-xs font-bold tabular-nums">
+                          {qtyNum.toLocaleString("id-ID")} {item.unit}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
-          {!inventory.length ? (
-            <div className="state-box empty !py-6">
-              <p className="text-xs text-[var(--text-muted)]">
-                {profile?.business_model === "service"
-                  ? "Usaha jasa tidak mewajibkan pelacakan stok barang."
-                  : "Belum ada produk dengan pelacakan stok."}
-              </p>
-            </div>
-          ) : (
-            <ul className="grid gap-2">
-              {inventory.slice(0, 5).map((item) => {
-                const qtyNum = Number(item.qty_on_hand ?? 0);
-                const expBatch = batches.find(
-                  (b) => b.offering_id === item.offering_id && Number(b.qty_remaining) > 0 && b.expiry_status !== "no_expiry",
-                );
-                let badgeLabel = "Aman";
-                let badgeTone: "ok" | "warn" | "danger" = "ok";
-                if (qtyNum <= 0) {
-                  badgeLabel = "Habis";
-                  badgeTone = "danger";
-                } else if (expBatch?.expiry_status === "expired") {
-                  badgeLabel = "Kedaluwarsa";
-                  badgeTone = "danger";
-                } else if (expBatch?.expiry_status === "expiring_soon") {
-                  badgeLabel = "Segera Exp";
-                  badgeTone = "warn";
-                } else if (qtyNum <= 3) {
-                  badgeLabel = "Menipis";
-                  badgeTone = "warn";
-                }
-                return (
-                  <li
-                    key={item.offering_id}
-                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border)]"
-                  >
-                    <span className="text-xs font-semibold truncate">{item.name}</span>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className={`status-pill ${badgeTone}`}>{badgeLabel}</span>
-                      <span className="text-xs font-bold tabular-nums">
-                        {qtyNum.toLocaleString("id-ID")} {item.unit}
-                      </span>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+        )}
       </div>
 
       {/* Quick Operations Row (#transaksi preserved for direct entry & E2E continuity) */}
@@ -809,7 +820,16 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
             <Field label="Nama produk" name="name" />
             <label>
               Jenis penawaran
-              <select name="offering_type" defaultValue={profile?.business_model === "service" ? "service" : "goods"}>
+              <select
+                name="offering_type"
+                defaultValue={
+                  !tracksInventory && !tracksProduction
+                    ? "service"
+                    : tracksProduction
+                    ? "hybrid"
+                    : "goods"
+                }
+              >
                 <option value="goods">Barang (lacak stok)</option>
                 <option value="service">Jasa (tanpa stok)</option>
                 <option value="hybrid">Kombinasi barang &amp; jasa</option>
@@ -820,9 +840,9 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
           </ActionForm>
         </Panel>
 
-        {inventory.length > 0 && (
+        {canPurchase && inventory.length > 0 && (
           <Panel title="Pembelian tunai">
-            <TransactionForm kind="purchases" offerings={inventory} hasExpiry={profile?.has_expiry} save={save} />
+            <TransactionForm kind="purchases" offerings={inventory} hasExpiry={tracksExpiry} save={save} />
           </Panel>
         )}
 
@@ -960,7 +980,11 @@ export function ProdukSubmenuView({
     <div className="grid gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="m-0">Produk &amp; Jasa</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="m-0">Produk &amp; Jasa</h1>
+            {profile?.has_production && <span className="status-pill info">Mode Produksi / Racikan Aktif</span>}
+            {profile && !profile.has_inventory && <span className="status-pill neutral">Mode Tanpa Stok</span>}
+          </div>
           <p className="text-sm text-[var(--text-muted)] m-0 mt-1 flex items-center gap-1.5">
             Kelola katalog barang, jasa, harga jual, dan biaya satuan (costing WA). <HelpTip term="Costing" />
           </p>
@@ -1189,11 +1213,18 @@ export function PembelianSubmenuView({
 }) {
   const inventoryOfferings = offerings.filter((o) => o.requires_stock_movement);
   const purchases = report?.drill_down.purchases ?? [];
+  const tracksRaw = Boolean(profile?.has_raw_materials);
+  const tracksProd = Boolean(profile?.has_production);
+  const canPurchase = profile ? profile.has_inventory || tracksRaw || tracksProd : true;
 
   return (
     <div className="grid gap-5">
       <div>
-        <h1 className="m-0">Pembelian Stok &amp; Bahan</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="m-0">{tracksRaw ? "Pembelian Stok & Bahan Baku" : "Pembelian Stok"}</h1>
+          {tracksRaw && <span className="status-pill info">Bahan Baku Aktif</span>}
+          {tracksProd && <span className="status-pill info">Produksi Aktif</span>}
+        </div>
         <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
           Pembelian menambah aset persediaan dan mencatat kas keluar, belum dihitung sebagai HPP sampai terjual.{" "}
           <HelpTip term="HPP" />
@@ -1202,15 +1233,21 @@ export function PembelianSubmenuView({
 
       <div className="bento-grid-12">
         <div className="col-span-4">
-          <Panel title="Catat Pembelian Tunai">
-            {!inventoryOfferings.length ? (
+          <Panel title={tracksRaw ? "Catat Pembelian Bahan Baku / Stok" : "Catat Pembelian Tunai"}>
+            {!canPurchase ? (
+              <div className="state-box empty">
+                <p className="text-xs text-[var(--text-muted)]">
+                  Modul Persediaan &amp; Bahan Baku nonaktif untuk usaha ini. Aktifkan di Pengaturan bila ingin mencatat pembelian stok.
+                </p>
+              </div>
+            ) : !inventoryOfferings.length ? (
               <div className="state-box empty">
                 <p className="text-xs text-[var(--text-muted)]">
                   Belum ada item barang yang memerlukan stok. Tambahkan produk tipe &quot;Barang&quot; terlebih dahulu.
                 </p>
               </div>
             ) : (
-              <TransactionForm kind="purchases" offerings={inventoryOfferings} hasExpiry={profile?.has_expiry ?? true} save={save} />
+              <TransactionForm kind="purchases" offerings={inventoryOfferings} hasExpiry={Boolean(profile?.has_expiry)} save={save} />
             )}
           </Panel>
         </div>
@@ -1333,24 +1370,34 @@ export function PenjualanSubmenuView({
 export function PersediaanFefoSubmenuView({
   offerings,
   batches,
+  profile,
   report,
 }: {
   offerings: Offering[];
   batches: InventoryBatch[];
+  profile: WorkspaceProfile | null;
   report?: DailyReport;
 }) {
   const inventoryItems = offerings.filter((o) => o.requires_stock_movement);
-  const expiringCount = batches.filter(
-    (b) => Number(b.qty_remaining) > 0 && (b.expiry_status === "expired" || b.expiry_status === "expiring_soon"),
-  ).length;
+  const tracksExpiry = Boolean(profile?.has_expiry);
+  const expiringCount = tracksExpiry
+    ? batches.filter(
+        (b) => Number(b.qty_remaining) > 0 && (b.expiry_status === "expired" || b.expiry_status === "expiring_soon"),
+      ).length
+    : 0;
   const movements = report?.drill_down.stock_movements ?? [];
 
   return (
     <div className="grid gap-5">
       <div>
-        <h1 className="m-0">Persediaan (FEFO)</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="m-0">{tracksExpiry ? "Persediaan (FEFO)" : "Persediaan Stok"}</h1>
+          {profile?.has_raw_materials && <span className="status-pill info">Termasuk Bahan Baku</span>}
+        </div>
         <p className="text-sm text-[var(--text-muted)] m-0 mt-1 flex items-center gap-1.5">
-          Pemantauan batch fisik berdasarkan tanggal kedaluwarsa terdekat (FEFO) dan valuasi persediaan WA.{" "}
+          {tracksExpiry
+            ? "Pemantauan batch fisik berdasarkan tanggal kedaluwarsa terdekat (FEFO) dan valuasi persediaan WA."
+            : "Pemantauan jumlah stok batch masuk dan valuasi persediaan WA."}{" "}
           <HelpTip term="Persediaan" />
         </p>
       </div>
@@ -1365,12 +1412,16 @@ export function PersediaanFefoSubmenuView({
           <span className="kpi-value tabular-nums">{inventoryItems.length} item</span>
         </div>
         <div className="kpi-card">
-          <span className="text-xs text-[var(--text-muted)] font-medium">Perhatian Kedaluwarsa (≤7 Hari)</span>
-          <span className="kpi-value tabular-nums">{expiringCount} batch</span>
+          <span className="text-xs text-[var(--text-muted)] font-medium">
+            {tracksExpiry ? "Perhatian Kedaluwarsa (≤7 Hari)" : "Total Batch Tercatat"}
+          </span>
+          <span className="kpi-value tabular-nums">
+            {tracksExpiry ? `${expiringCount} batch` : `${batches.length} batch`}
+          </span>
         </div>
       </div>
 
-      <Panel title="Urutan Batch FEFO (Kedaluwarsa Terdekat)">
+      <Panel title={tracksExpiry ? "Urutan Batch FEFO (Kedaluwarsa Terdekat)" : "Daftar Batch Persediaan"}>
         {!batches.length ? (
           <div className="state-box empty">
             <p className="text-sm font-medium">Belum ada batch persediaan masuk.</p>

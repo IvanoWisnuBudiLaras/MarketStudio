@@ -166,6 +166,7 @@ class PostgresIntegrationTest(unittest.TestCase):
     """Full end-to-end verification against an isolated local PostgreSQL 17 database."""
 
     _DOMAIN_TABLES = (
+        "v3_pending_business_names",
         "v3_batch_expiry",
         "v3_workspace_profiles",
         "v3_worksheets",

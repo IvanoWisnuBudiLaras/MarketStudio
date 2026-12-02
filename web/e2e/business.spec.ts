@@ -242,7 +242,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     for (const width of [1440, 1280, 768, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(page.getByRole("link", { name: "Business Studio", exact: true })).toHaveAttribute("aria-current", "page");
-      await expect(page.getByRole("link", { name: "Lembar kerja", exact: true })).toHaveCount(width >= 1024 ? 1 : 0);
+      await expect(page.getByRole("link", { name: "Lembar kerja", exact: true })).toHaveCount(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await page.screenshot({ path: testInfo.outputPath(`business-${width}.png`), fullPage: true });
       await page.goto(`${origin}/worksheet`);
