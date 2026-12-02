@@ -121,6 +121,27 @@ export function HelpTip({ term }: { term: GlossaryKey }) {
   );
 }
 
+export function trapTabKey(e: KeyboardEvent, container: HTMLElement | null) {
+  if (e.key !== "Tab" || !container) return;
+  const focusables = Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey) {
+    if (document.activeElement === first || !container.contains(document.activeElement)) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (document.activeElement === last || !container.contains(document.activeElement)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 export function BantuanGlossaryDrawer({
   open,
   onClose,
@@ -130,6 +151,7 @@ export function BantuanGlossaryDrawer({
   onClose: () => void;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
+  const drawerRef = useRef<HTMLElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   function handleClose() {
@@ -144,7 +166,9 @@ export function BantuanGlossaryDrawer({
       if (e.key === "Escape") {
         onClose();
         triggerRef?.current?.focus();
+        return;
       }
+      trapTabKey(e, drawerRef.current);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -155,6 +179,7 @@ export function BantuanGlossaryDrawer({
   return (
     <div className="drawer-backdrop" onClick={handleClose}>
       <aside
+        ref={drawerRef}
         role="dialog"
         aria-modal="true"
         aria-label="Panduan Istilah Keuangan & Operasi UMKM"

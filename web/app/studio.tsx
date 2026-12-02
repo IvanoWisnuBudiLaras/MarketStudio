@@ -72,7 +72,7 @@ import {
   SocialStudioView,
   type StudioId,
 } from "./other-studios";
-import { BantuanGlossaryDrawer, GLOSSARY, type GlossaryKey } from "./glossary";
+import { BantuanGlossaryDrawer, GLOSSARY, trapTabKey, type GlossaryKey } from "./glossary";
 import { useTheme } from "./theme";
 
 const Worksheet = dynamic(() => import("./worksheet/editor"), {
@@ -135,8 +135,10 @@ export default function Studio({ destination }: { destination: "business" | "wor
   const [notifOpen, setNotifOpen] = useState(false);
 
   const helpTriggerRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
   const mobileCloseBtnRef = useRef<HTMLButtonElement>(null);
+  const searchModalRef = useRef<HTMLDivElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const notifWrapRef = useRef<HTMLDivElement>(null);
   const notifBtnRef = useRef<HTMLButtonElement>(null);
@@ -154,6 +156,16 @@ export default function Studio({ destination }: { destination: "business" | "wor
   useEffect(() => {
     if (mobileOpen) mobileCloseBtnRef.current?.focus();
   }, [mobileOpen]);
+
+  useEffect(() => {
+    if (!searchOpen && !mobileOpen) return;
+    const onTrapKey = (e: KeyboardEvent) => {
+      if (searchOpen) trapTabKey(e, searchModalRef.current);
+      else if (mobileOpen) trapTabKey(e, sidebarRef.current);
+    };
+    window.addEventListener("keydown", onTrapKey);
+    return () => window.removeEventListener("keydown", onTrapKey);
+  }, [searchOpen, mobileOpen]);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -360,7 +372,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
       </a>
       <div className="sidebar-backdrop" onClick={closeMobileDrawer} aria-hidden="true" />
 
-      <aside className="sidebar" aria-label="Navigasi utama">
+      <aside ref={sidebarRef} className="sidebar" aria-label="Navigasi utama">
         {/* Sidebar Header: Logo + Collapse */}
         <div className="sidebar-header">
           <div className="sidebar-brand">
@@ -965,7 +977,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
       {/* Quick Search Modal (Ctrl+K) */}
       {searchOpen && (
         <div className="modal-backdrop" onClick={closeSearchModal}>
-          <div role="dialog" aria-modal="true" aria-label="Pencarian cepat" className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div ref={searchModalRef} role="dialog" aria-modal="true" aria-label="Pencarian cepat" className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2 flex-1">
                 <Search size={17} className="text-[var(--text-muted)]" aria-hidden />
@@ -1296,7 +1308,7 @@ function WorkspaceView({
       {secondaryError && (
         <div role="status" className="px-4 py-2.5 rounded-xl bg-[var(--warning-bg)] border border-[var(--warning-border)] text-[var(--warning-text)] text-xs font-medium flex items-center justify-between gap-2">
           <span>{secondaryError}</span>
-          <button type="button" className="btn-secondary !min-h-[30px] !py-1 text-xs" onClick={() => setRevision((n) => n + 1)}>
+          <button type="button" className="btn-secondary !py-1 text-xs" onClick={() => setRevision((n) => n + 1)}>
             Coba lagi
           </button>
         </div>

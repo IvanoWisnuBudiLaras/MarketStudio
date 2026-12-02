@@ -169,9 +169,13 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: /Panduan Istilah/ })).toHaveCount(0);
 
-    // Quick Search (Ctrl+K)
+    // Quick Search (Ctrl+K) + Tab focus trap
     await page.keyboard.press("Control+k");
-    await expect(page.getByRole("dialog", { name: "Pencarian cepat" })).toBeVisible();
+    const searchDialog = page.getByRole("dialog", { name: "Pencarian cepat" });
+    await expect(searchDialog).toBeVisible();
+    await page.keyboard.press("Shift+Tab");
+    const activeInsideModal = await searchDialog.evaluate((el) => el.contains(document.activeElement));
+    expect(activeInsideModal).toBe(true);
     await page.keyboard.press("Escape");
 
     // Pengaturan -> Theme presets + Dark mode
