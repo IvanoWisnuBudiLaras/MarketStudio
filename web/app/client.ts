@@ -199,6 +199,9 @@ export function formatUserError(err: unknown, fallback = "Terjadi kendala saat m
     return "Perangkat sedang offline. Periksa koneksi internet Anda lalu coba lagi.";
   }
   if (err instanceof ApiError) {
+    if (err.message && !/^(internal server error|bad gateway|service unavailable|gateway timeout|too many requests|unauthorized|forbidden|not found)$/i.test(err.message.trim())) {
+      return err.message;
+    }
     switch (err.status) {
       case 400:
         return "Permintaan tidak valid (400). Periksa kembali data yang dikirim.";
