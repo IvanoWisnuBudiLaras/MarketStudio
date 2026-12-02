@@ -220,12 +220,14 @@ class WorkbookPersistenceTest(unittest.TestCase):
         init_item = initial.json()["item"]
         self.assertEqual(init_item["revision"], 0)
         self.assertTrue(init_item["can_edit"])
-        self.assertEqual(init_item["linked_projections_status"], "deferred")
+        self.assertEqual(init_item["linked_projections_status"], "partial")
         self.assertEqual(
             [s["id"] for s in init_item["linked_sheets"]],
             ["ringkasan", "produk-jasa", "pembelian", "penjualan", "persediaan", "keuangan"],
         )
-        self.assertTrue(all(s["read_only"] and s["server_owned"] and not s["materialized"] for s in init_item["linked_sheets"]))
+        self.assertTrue(all(s["read_only"] and s["server_owned"] for s in init_item["linked_sheets"]))
+        self.assertTrue(init_item["linked_sheets"][0]["materialized"])
+        self.assertTrue(all(not s["materialized"] for s in init_item["linked_sheets"][1:]))
 
         before_ledger = self._ledger_counts(ws_id)
 
@@ -437,6 +439,182 @@ class WorkbookPersistenceTest(unittest.TestCase):
         self.assertEqual(wb_get.json()["item"]["revision"], 0)
         self.assertEqual(wb_get.json()["item"]["workbook"]["sheets"]["lembar-kustom"]["cellData"], {})
 
+    def test_ringkasan_linked_projection_empty_vs_transactions_refresh_and_no_ledger_mutation(self) -> None:
+        headers = self._headers_for("tenant_a")
+        ws_res = self.client.post(
+            "/v1/workspaces",
+            headers=headers,
+            json={"name": "Warung Makmur", "timezone": "Asia/Makassar"},
+        )
+        self.assertEqual(ws_res.status_code, 201, ws_res.text)
+        ws_id = ws_res.json()["item"]["workspace_id"]
+        wb_path = f"/v1/workspaces/{ws_id}/workbook"
+        report_path = f"/v1/workspaces/{ws_id}/reports/daily"
+
+        # 1. Brand-new workspace: Ringkasan reflects valid zero KPIs & workspace timezone
+        empty_wb = self.client.get(wb_path, headers=headers)
+        self.assertEqual(empty_wb.status_code, 200, empty_wb.text)
+        empty_item = empty_wb.json()["item"]
+        self.assertEqual(empty_item["linked_projections_status"], "partial")
+        ringkasan_empty = next(s for s in empty_item["linked_sheets"] if s["id"] == "ringkasan")
+        self.assertTrue(ringkasan_empty["materialized"])
+        self.assertTrue(ringkasan_empty["read_only"])
+        self.assertTrue(ringkasan_empty["server_owned"])
+        self.assertEqual(ringkasan_empty["period"]["timezone"], "Asia/Makassar")
+        self.assertEqual(ringkasan_empty["columns"], ["Metrik", "Periode", "Nilai", "Satuan", "Catatan"])
+        self.assertEqual(
+            [ringkasan_empty["cellData"]["0"][str(i)]["v"] for i in range(5)],
+            ["Metrik", "Periode", "Nilai", "Satuan", "Catatan"],
+        )
+        for row_idx, metric_name in (
+            ("1", "Omzet"),
+            ("2", "HPP"),
+            ("3", "Laba Kotor"),
+            ("4", "Kas Masuk"),
+            ("5", "Kas Keluar"),
+            ("6", "Arus Kas Bersih"),
+            ("7", "Nilai Persediaan Akhir"),
+        ):
+            self.assertEqual(ringkasan_empty["cellData"][row_idx]["0"]["v"], metric_name)
+            self.assertEqual(ringkasan_empty["cellData"][row_idx]["2"], {"v": 0, "t": 2})
+        self.assertEqual(ringkasan_empty["cellData"]["8"]["0"]["v"], "Status Pajak")
+        self.assertEqual(ringkasan_empty["cellData"]["8"]["2"], {"v": "not_assessed", "t": 1})
+
+        # GET /workbook must not persist a workbook row or mutate ledger
+        with db_transaction(self.db_path) as conn:
+            wb_rows = conn.execute(
+                "SELECT COUNT(*) AS c FROM v3_workbooks WHERE workspace_id = ?", (ws_id,)
+            ).fetchone()["c"]
+        self.assertEqual(int(wb_rows), 0)
+        self.assertTrue(all(v == 0 for v in self._ledger_counts(ws_id).values()))
+
+        # 2. Record goods offering + purchase + sale on explicit date, then refresh GET /workbook
+        tx_date = "2026-11-28"
+        off_res = self.client.post(
+            f"/v1/workspaces/{ws_id}/offerings",
+            headers=headers,
+            json={"name": "Beras Medium", "offering_type": "goods", "unit": "kg", "unit_price_idr": 14500},
+        )
+        self.assertEqual(off_res.status_code, 201, off_res.text)
+        offering_id = off_res.json()["item"]["offering_id"]
+
+        pur_res = self.client.post(
+            f"/v1/workspaces/{ws_id}/purchases",
+            headers=headers,
+            json={"offering_id": offering_id, "qty": "10", "total_cost_idr": 120000, "occurred_at": f"{tx_date}T09:00:00+08:00"},
+        )
+        self.assertEqual(pur_res.status_code, 201, pur_res.text)
+
+        sale_res = self.client.post(
+            f"/v1/workspaces/{ws_id}/sales",
+            headers=headers,
+            json={
+                "lines": [{"offering_id": offering_id, "qty": "2", "total_price_idr": 29000}],
+                "occurred_at": f"{tx_date}T10:00:00+08:00",
+            },
+        )
+        self.assertEqual(sale_res.status_code, 201, sale_res.text)
+
+        daily = self.client.get(f"{report_path}?date={tx_date}", headers=headers)
+        self.assertEqual(daily.status_code, 200, daily.text)
+        report = daily.json()["report"]
+
+        ledger_before_refresh = self._ledger_counts(ws_id)
+        refreshed = self.client.get(f"{wb_path}?date={tx_date}", headers=headers)
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        refreshed_item = refreshed.json()["item"]
+        self.assertEqual(refreshed_item["revision"], 0)
+        ringkasan = next(s for s in refreshed_item["linked_sheets"] if s["id"] == "ringkasan")
+        self.assertEqual(ringkasan["period"], report["period"])
+        self.assertEqual(ringkasan["cellData"]["1"]["2"], {"v": report["revenue_idr"], "t": 2})
+        self.assertEqual(ringkasan["cellData"]["2"]["2"], {"v": report["cogs_idr"], "t": 2})
+        self.assertEqual(ringkasan["cellData"]["3"]["2"], {"v": report["gross_profit_idr"], "t": 2})
+        self.assertEqual(ringkasan["cellData"]["4"]["2"], {"v": report["cash_in_idr"], "t": 2})
+        self.assertEqual(ringkasan["cellData"]["5"]["2"], {"v": report["cash_out_idr"], "t": 2})
+        self.assertEqual(ringkasan["cellData"]["6"]["2"], {"v": report["net_cash_flow_idr"], "t": 2})
+        self.assertEqual(
+            ringkasan["cellData"]["7"]["2"],
+            {"v": report["ending_inventory"]["total_value_idr"], "t": 2},
+        )
+        self.assertEqual(self._ledger_counts(ws_id), ledger_before_refresh)
+
+        # Invalid date matches reports/daily 422 contract
+        bad_date = self.client.get(f"{wb_path}?date=28-11-2026", headers=headers)
+        self.assertEqual(bad_date.status_code, 422)
+        self.assertEqual(bad_date.json()["code"], "invalid_date")
+
+        # Custom sheet CAS PUT continues to work without touching ledger
+        custom_save = self.client.put(
+            wb_path,
+            headers=headers,
+            json={
+                "workbook": {
+                    "sheetOrder": ["lembar-kustom"],
+                    "sheets": {
+                        "lembar-kustom": {
+                            "id": "lembar-kustom",
+                            "name": "Lembar Kustom",
+                            "cellData": {"0": {"0": {"f": "=Ringkasan!C2*1.1"}}},
+                        }
+                    },
+                },
+                "revision": 0,
+            },
+        )
+        self.assertEqual(custom_save.status_code, 200, custom_save.text)
+        self.assertEqual(custom_save.json()["item"], {"revision": 1})
+        self.assertEqual(self._ledger_counts(ws_id), ledger_before_refresh)
+
+    def test_ringkasan_valid_zero_vs_unavailable_and_tenant_isolation(self) -> None:
+        headers_a = self._headers_for("tenant_a")
+        headers_b = self._headers_for("tenant_b")
+        ws_a = self._create_workspace(headers_a, "Jasa Terbuka A")
+        ws_b = self._create_workspace(headers_b, "Kosong Nol B")
+        tx_date = "2026-11-29"
+
+        # Tenant A records a service sale without direct_cost_idr -> cogs_status=open, gross_profit=unavailable
+        svc_res = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={"name": "Konsultasi Desain", "offering_type": "service", "unit": "sesi", "unit_price_idr": 75000},
+        )
+        self.assertEqual(svc_res.status_code, 201, svc_res.text)
+        svc_id = svc_res.json()["item"]["offering_id"]
+
+        sale_res = self.client.post(
+            f"/v1/workspaces/{ws_a}/sales",
+            headers=headers_a,
+            json={
+                "lines": [{"offering_id": svc_id, "qty": "1", "total_price_idr": 75000}],
+                "occurred_at": f"{tx_date}T11:00:00+07:00",
+            },
+        )
+        self.assertEqual(sale_res.status_code, 201, sale_res.text)
+
+        wb_a = self.client.get(f"/v1/workspaces/{ws_a}/workbook?date={tx_date}", headers=headers_a)
+        self.assertEqual(wb_a.status_code, 200, wb_a.text)
+        ring_a = next(s for s in wb_a.json()["item"]["linked_sheets"] if s["id"] == "ringkasan")
+        # Omzet is numeric 75000; HPP & Laba Kotor are unavailable (not 0!)
+        self.assertEqual(ring_a["cellData"]["1"]["2"], {"v": 75000, "t": 2})
+        self.assertEqual(ring_a["cellData"]["2"]["2"], {"v": "Belum tersedia", "t": 1})
+        self.assertEqual(ring_a["cellData"]["3"]["2"], {"v": "Belum tersedia", "t": 1})
+        # Cash out & ending inventory are valid 0
+        self.assertEqual(ring_a["cellData"]["5"]["2"], {"v": 0, "t": 2})
+        self.assertEqual(ring_a["cellData"]["7"]["2"], {"v": 0, "t": 2})
+
+        # Tenant isolation: Tenant B cannot read Tenant A's workbook (404)
+        self.assertEqual(
+            self.client.get(f"/v1/workspaces/{ws_a}/workbook?date={tx_date}", headers=headers_b).status_code,
+            404,
+        )
+        # Tenant B's own Ringkasan has valid 0s, zero leakage from Tenant A
+        wb_b = self.client.get(f"/v1/workspaces/{ws_b}/workbook?date={tx_date}", headers=headers_b)
+        self.assertEqual(wb_b.status_code, 200, wb_b.text)
+        ring_b = next(s for s in wb_b.json()["item"]["linked_sheets"] if s["id"] == "ringkasan")
+        self.assertEqual(ring_b["cellData"]["1"]["2"], {"v": 0, "t": 2})
+        self.assertEqual(ring_b["cellData"]["2"]["2"], {"v": 0, "t": 2})
+        self.assertEqual(ring_b["cellData"]["3"]["2"], {"v": 0, "t": 2})
+
 
 @unittest.skipUnless(PG_TEST_URL, "Set MARKETSTUDIO_TEST_POSTGRES_URL to run live PostgreSQL 17 integration tests")
 class PostgresWorkbookRuntimeTest(unittest.TestCase):
@@ -525,11 +703,11 @@ class PostgresWorkbookRuntimeTest(unittest.TestCase):
             self._created_workspaces.append(ws_a)
             path_a = f"/v1/workspaces/{ws_a}/workbook"
 
-            # Initial load reflects PostgreSQL runtime & deferred linked projections
+            # Initial load reflects PostgreSQL runtime & partial linked projections (Ringkasan materialized)
             init_res = client.get(path_a, headers=headers_a)
             self.assertEqual(init_res.status_code, 200, init_res.text)
             self.assertEqual(init_res.json()["item"]["revision"], 0)
-            self.assertEqual(init_res.json()["item"]["linked_projections_status"], "deferred")
+            self.assertEqual(init_res.json()["item"]["linked_projections_status"], "partial")
 
             # Cross-tenant denial (404 on GET & PUT)
             self.assertEqual(client.get(path_a, headers=headers_b).status_code, 404)
