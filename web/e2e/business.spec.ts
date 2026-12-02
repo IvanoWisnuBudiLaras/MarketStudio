@@ -338,29 +338,18 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();
     await expect(page.getByRole("heading", { name: "Usaha Uji 4F" })).toBeVisible();
 
-    const wsId = await page.evaluate(async () => {
-      const stored = JSON.parse(sessionStorage.getItem("marketstudio.session")!);
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        ...(stored.token ? { Authorization: `Bearer ${stored.token}` } : {}),
-      };
-      const list = await (await fetch("/api/workspaces", { headers })).json();
-      const id = list.items[0].workspace_id;
-      const off = await (await fetch(`/api/workspaces/${id}/offerings`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ name: "Jasa Uji", offering_type: "service", unit: "sesi", selling_price_idr: 50000, requires_stock_movement: false }),
-      })).json();
-      await fetch(`/api/workspaces/${id}/sales`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ lines: [{ offering_id: off.item.offering_id, qty: 1, unit_price_idr: 50000 }] }),
-      });
-      return id;
-    });
-    expect(wsId).toBeTruthy();
+    await page.getByRole("button", { name: "Produk" }).first().click();
+    await page.getByLabel("Nama produk").fill("Jasa Uji");
+    await page.getByLabel("Harga jual (Rp)").fill("50000");
+    await page.getByRole("button", { name: "Simpan produk" }).click();
+    await expect(page.getByText("Jasa Uji").first()).toBeVisible();
 
-    await page.reload();
+    await page.getByRole("button", { name: "Penjualan" }).first().click();
+    await page.getByLabel("Jumlah").fill("1");
+    await page.getByRole("button", { name: "Catat penjualan" }).click();
+    await expect(page.getByText("Rp50.000").first()).toBeVisible();
+
+    await page.getByRole("button", { name: "Ringkasan" }).first().click();
     await expect(page.getByText("Rp50.000").first()).toBeVisible();
 
     const dateInput = page.locator('input[type="date"]').first();
