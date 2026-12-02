@@ -19,6 +19,7 @@ from app.db import init_db, is_postgres_dsn
 from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
+from app.workbook import ensure_workbook_table, register_workbook_routes
 
 
 class Item(BaseModel):
@@ -134,6 +135,7 @@ async def lifespan(app: FastAPI):
                     updated_at TEXT NOT NULL
                 )
             """)
+        ensure_workbook_table(service)
     app.state.service = service
     app.state.db_backend = backend
     app.state.identities = frozenset(identities)
@@ -1103,3 +1105,6 @@ def save_worksheet(request: Request, workspace_id: str, principal: str = Depends
             ON CONFLICT (workspace_id) DO UPDATE SET cells_json = excluded.cells_json, revision = excluded.revision
         """, (workspace_id, cells, revision))
     return reply(request, 200, item={"revision": revision})
+
+
+register_workbook_routes(app, actor, payload, reply, body_schema, Item)
