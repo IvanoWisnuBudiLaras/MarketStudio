@@ -349,7 +349,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
       const off = await (await fetch(`/api/workspaces/${id}/offerings`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ name: "Jasa Uji", kind: "service", unit: "sesi", price_idr: 50000, requires_stock_movement: false }),
+        body: JSON.stringify({ name: "Jasa Uji", offering_type: "service", unit: "sesi", price_idr: 50000, requires_stock_movement: false }),
       })).json();
       await fetch(`/api/workspaces/${id}/sales`, {
         method: "POST",
