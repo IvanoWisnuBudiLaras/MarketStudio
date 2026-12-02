@@ -340,13 +340,15 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await page.getByRole("button", { name: "Produk" }).first().click();
     await page.getByRole("textbox", { name: "Nama produk / layanan" }).fill("Jasa Uji");
-    await page.locator('input[name="selling_price_idr"]').fill("50000");
+    await page.getByLabel("Satuan", { exact: true }).fill("sesi");
+    await page.getByLabel("Harga jual per satuan (Rp)").fill("50000");
     await page.getByRole("button", { name: "Simpan produk" }).click();
     await expect(page.getByText("Jasa Uji").first()).toBeVisible();
 
     await page.getByRole("button", { name: "Penjualan" }).first().click();
-    await page.getByLabel("Jumlah").fill("1");
-    await page.getByRole("button", { name: "Catat penjualan" }).click();
+    const sale = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
+    await sale.getByLabel("Jumlah").fill("1");
+    await sale.getByRole("button", { name: "Catat penjualan" }).click();
     await expect(page.getByText("Rp50.000").first()).toBeVisible();
 
     await page.getByRole("button", { name: "Ringkasan" }).first().click();
