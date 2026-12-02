@@ -615,6 +615,63 @@ class WorkbookPersistenceTest(unittest.TestCase):
         self.assertEqual(ring_b["cellData"]["2"]["2"], {"v": 0, "t": 2})
         self.assertEqual(ring_b["cellData"]["3"]["2"], {"v": 0, "t": 2})
 
+    def test_ringkasan_mixed_units_inventory_excludes_summed_total_qty(self) -> None:
+        headers = self._headers_for("tenant_a")
+        ws_id = self._create_workspace(headers, "Toko Unit Campuran")
+        tx_date = "2026-11-30"
+
+        kg_off = self.client.post(
+            f"/v1/workspaces/{ws_id}/offerings",
+            headers=headers,
+            json={"name": "Gula Pasir", "offering_type": "goods", "unit": "kg", "unit_price_idr": 16000},
+        )
+        self.assertEqual(kg_off.status_code, 201, kg_off.text)
+        pcs_off = self.client.post(
+            f"/v1/workspaces/{ws_id}/offerings",
+            headers=headers,
+            json={"name": "Minyak Botol", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 20000},
+        )
+        self.assertEqual(pcs_off.status_code, 201, pcs_off.text)
+
+        self.assertEqual(
+            self.client.post(
+                f"/v1/workspaces/{ws_id}/purchases",
+                headers=headers,
+                json={
+                    "offering_id": kg_off.json()["item"]["offering_id"],
+                    "qty": "2",
+                    "total_cost_idr": 24000,
+                    "occurred_at": f"{tx_date}T09:00:00+07:00",
+                },
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/v1/workspaces/{ws_id}/purchases",
+                headers=headers,
+                json={
+                    "offering_id": pcs_off.json()["item"]["offering_id"],
+                    "qty": "3",
+                    "total_cost_idr": 45000,
+                    "occurred_at": f"{tx_date}T09:05:00+07:00",
+                },
+            ).status_code,
+            201,
+        )
+
+        wb_res = self.client.get(f"/v1/workspaces/{ws_id}/workbook?date={tx_date}", headers=headers)
+        self.assertEqual(wb_res.status_code, 200, wb_res.text)
+        ring = next(s for s in wb_res.json()["item"]["linked_sheets"] if s["id"] == "ringkasan")
+        inv_row = ring["cellData"]["7"]
+        self.assertEqual(inv_row["0"]["v"], "Nilai Persediaan Akhir")
+        self.assertEqual(inv_row["2"], {"v": 69000, "t": 2})
+        self.assertNotIn("Total kuantitas", inv_row["4"]["v"])
+        self.assertNotIn("5", inv_row["4"]["v"])
+        for cell in inv_row.values():
+            self.assertNotEqual(cell["v"], 5)
+            self.assertNotEqual(cell["v"], "5")
+
 
 @unittest.skipUnless(PG_TEST_URL, "Set MARKETSTUDIO_TEST_POSTGRES_URL to run live PostgreSQL 17 integration tests")
 class PostgresWorkbookRuntimeTest(unittest.TestCase):

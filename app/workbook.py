@@ -123,27 +123,26 @@ def build_ringkasan_projection(report: dict[str, Any]) -> dict[str, Any]:
     period = dict(report["period"])
     period_label = f"{period['date']} ({period['timezone']})"
 
-    cogs_idr = report.get("cogs_idr")
-    cogs_status = report.get("cogs_status", "assessed")
-    gross_profit_idr = report.get("gross_profit_idr")
-    gross_profit_status = report.get("gross_profit_status", "assessed")
-    ending_inventory = report.get("ending_inventory") or {}
-    ending_value = int(ending_inventory.get("total_value_idr", 0))
-    ending_qty = str(ending_inventory.get("total_qty", "0"))
+    cogs_idr = report["cogs_idr"]
+    cogs_status = report["cogs_status"]
+    gross_profit_idr = report["gross_profit_idr"]
+    gross_profit_status = report["gross_profit_status"]
+    ending_value = int(report["ending_inventory"]["total_value_idr"])
+    currency = report["currency"]
 
     rows: list[tuple[str, str, dict[str, Any], str, str]] = [
         (
             "Omzet",
             period_label,
             _number_cell(int(report["revenue_idr"])),
-            report.get("currency", "IDR"),
+            currency,
             "Pendapatan penjualan periode laporan",
         ),
         (
             "HPP",
             period_label,
             _number_cell(int(cogs_idr)) if cogs_idr is not None else _text_cell("Belum tersedia"),
-            report.get("currency", "IDR"),
+            currency,
             "Status: assessed"
             if cogs_status == "assessed"
             else f"Status: {cogs_status} (ada penjualan dengan HPP terbuka)",
@@ -154,7 +153,7 @@ def build_ringkasan_projection(report: dict[str, Any]) -> dict[str, Any]:
             _number_cell(int(gross_profit_idr))
             if gross_profit_idr is not None
             else _text_cell("Belum tersedia"),
-            report.get("currency", "IDR"),
+            currency,
             "Status: assessed (Omzet - HPP)"
             if gross_profit_status == "assessed"
             else f"Status: {gross_profit_status} (HPP belum dinilai penuh)",
@@ -163,29 +162,29 @@ def build_ringkasan_projection(report: dict[str, Any]) -> dict[str, Any]:
             "Kas Masuk",
             period_label,
             _number_cell(int(report["cash_in_idr"])),
-            report.get("currency", "IDR"),
+            currency,
             "Total arus kas masuk periode laporan",
         ),
         (
             "Kas Keluar",
             period_label,
             _number_cell(int(report["cash_out_idr"])),
-            report.get("currency", "IDR"),
+            currency,
             "Total arus kas keluar periode laporan",
         ),
         (
             "Arus Kas Bersih",
             period_label,
             _number_cell(int(report["net_cash_flow_idr"])),
-            report.get("currency", "IDR"),
+            currency,
             "Kas Masuk - Kas Keluar",
         ),
         (
             "Nilai Persediaan Akhir",
             period_label,
             _number_cell(ending_value),
-            report.get("currency", "IDR"),
-            f"Total kuantitas akhir: {ending_qty}",
+            currency,
+            "Nilai persediaan akhir periode laporan",
         ),
         (
             "Status Pajak",
