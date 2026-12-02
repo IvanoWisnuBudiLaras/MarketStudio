@@ -8,24 +8,24 @@
 
 :root,
 [data-theme-preset="ocean-teal"] {
-  --sidebar-bg: #0B2240;
-  --sidebar-bg-elevated: rgba(255, 255, 255, 0.08);
-  --sidebar-border: rgba(255, 255, 255, 0.12);
-  --sidebar-text: #E2E8F0;
-  --sidebar-muted: #94A3B8;
-  --sidebar-active-bg: #155EEF;
-  --sidebar-submenu-bg: rgba(14, 165, 233, 0.14);
-  --sidebar-submenu-active-bg: #E0F7FA;
-  --sidebar-submenu-active-text: #0B3A53;
+  --sidebar-bg: #071B2B;
+  --sidebar-bg-elevated: rgba(185, 228, 232, 0.12);
+  --sidebar-border: rgba(185, 228, 232, 0.16);
+  --sidebar-text: #F8FAFC;
+  --sidebar-muted: #B9E4E8;
+  --sidebar-active-bg: #167D8D;
+  --sidebar-submenu-bg: rgba(22, 125, 141, 0.22);
+  --sidebar-submenu-active-bg: #B9E4E8;
+  --sidebar-submenu-active-text: #071B2B;
 
-  --navy: #142B52;
-  --brand: #2563EB;
-  --brand-hover: #1D4ED8;
-  --brand-soft: #EFF6FF;
-  --teal-accent: #0D9488;
+  --navy: #071B2B;
+  --brand: #167D8D;
+  --brand-hover: #11626F;
+  --brand-soft: #B9E4E8;
+  --teal-accent: #167D8D;
   --cash-out-bar: #F87171;
 
-  --background: #F4F7FB;
+  --background: #EEEEEE;
   --surface: #FFFFFF;
   --surface-elevated: #F8FAFC;
   --text-primary: #172033;
@@ -292,7 +292,7 @@ button.icon-btn:hover:not(:disabled) {
   grid-template-columns: repeat(12, minmax(0, 1fr));
 }
 .bento-grid-12 > * { min-width: 0; }
-.studio-main { display: grid; gap: 20px; width: 100%; max-width: 1400px; margin-inline: auto; padding: 22px 24px 48px; min-width: 0; }
+.studio-main { display: grid; gap: 20px; width: 100%; max-width: 1400px; margin-inline: auto; padding: 28px 32px 48px; min-width: 0; }
 .studio-main > * { min-width: 0; }
 .col-span-12 { grid-column: span 12 / span 12; }
 .col-span-8 { grid-column: span 8 / span 8; }
@@ -935,7 +935,7 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
 
 @media (min-width: 1024px) {
   .mobile-menu-btn { display: none !important; }
-  .app-shell { display: grid; grid-template-columns: 256px minmax(0, 1fr); }
+  .app-shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); }
   .app-shell[data-collapsed="true"] { grid-template-columns: 68px minmax(0, 1fr); }
   .sidebar { position: sticky; top: 0; align-self: start; height: 100dvh; }
   [data-collapsed="true"] .sidebar { padding-inline: 8px; }

@@ -9,14 +9,14 @@ export const THEME_PRESETS: { id: ThemePreset; label: string; desc: string; swat
   {
     id: "ocean-teal",
     label: "Ocean Teal",
-    desc: "Navy profesional dengan aksen biru laut & teal yang tenang.",
-    swatches: ["#0B2240", "#0284C7", "#0D9488"],
+    desc: "Navy, teal, aqua, dan netral yang tenang.",
+    swatches: ["#071B2B", "#167D8D", "#B9E4E8"],
   },
   {
     id: "warm-monochrome",
     label: "Warm Monochrome",
     desc: "Monokrom hangat bergaya editorial dengan kontras tinggi.",
-    swatches: ["#1C1917", "#44403C", "#78716C"],
+    swatches: ["#242424", "#525252", "#D6D3CD"],
   },
   {
     id: "pastel-playful",
