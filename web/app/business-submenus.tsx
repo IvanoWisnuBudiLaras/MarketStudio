@@ -1406,7 +1406,9 @@ export function PersediaanFefoSubmenuView({
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)] font-medium">Total Nilai Persediaan</span>
-          <span className="kpi-value tabular-nums">{idr(report?.ending_inventory.total_value_idr ?? 0)}</span>
+          <span className="kpi-value tabular-nums">
+            {report ? idr(report.ending_inventory.total_value_idr) : "Belum tersedia"}
+          </span>
         </div>
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)] font-medium">Produk Berstok Aktif</span>
@@ -1539,7 +1541,9 @@ export function KeuanganSubmenuView({ report }: { report?: DailyReport }) {
       <div className="grid gap-4 sm:grid-cols-4">
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Omzet <HelpTip term="Omzet" /></span>
-          <span className="kpi-value tabular-nums">{idr(report?.revenue_idr ?? 0)}</span>
+          <span className="kpi-value tabular-nums">
+            {report ? idr(report.revenue_idr) : "Belum tersedia"}
+          </span>
         </div>
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Laba Kotor <HelpTip term="Laba" /></span>
