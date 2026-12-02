@@ -1,0 +1,463 @@
+"""Native Univer workbook persistence slice (custom sheets, CAS, workspace auth, bounded JSON)."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from fastapi import Depends, FastAPI, Request
+
+from app.domain import DomainError
+
+MAX_CUSTOM_SHEETS = 20
+MAX_ROWS = 500
+MAX_COLUMNS = 52
+MAX_TOTAL_CELLS = 10_000
+MAX_CELL_TEXT_LEN = 4096
+MAX_STYLES = 256
+MAX_STYLE_BYTES = 1024
+MAX_WORKBOOK_JSON_BYTES = 524_288
+
+DEFAULT_WORKBOOK_ID = "marketstudio-spreadsheet"
+DEFAULT_WORKBOOK_NAME = "Data Usaha"
+DEFAULT_CUSTOM_SHEET_ID = "lembar-kustom"
+DEFAULT_CUSTOM_SHEET_NAME = "Lembar Kustom"
+
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
+_WORKBOOK_KEYS = frozenset({"id", "name", "sheetOrder", "sheets", "styles"})
+_SHEET_KEYS = frozenset({"id", "name", "rowCount", "columnCount", "tabColor", "cellData"})
+_CELL_KEYS = frozenset({"v", "t", "f", "s"})
+
+LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "ringkasan",
+        "name": "Ringkasan",
+        "kind": "linked",
+        "read_only": True,
+        "server_owned": True,
+        "materialized": False,
+        "columns": ["Metrik", "Periode", "Nilai", "Satuan", "Catatan"],
+    },
+    {
+        "id": "produk-jasa",
+        "name": "Produk & Jasa",
+        "kind": "linked",
+        "read_only": True,
+        "server_owned": True,
+        "materialized": False,
+        "columns": ["Kode", "Nama", "Jenis", "Satuan", "HPP", "Harga Jual", "Status"],
+    },
+    {
+        "id": "pembelian",
+        "name": "Pembelian",
+        "kind": "linked",
+        "read_only": True,
+        "server_owned": True,
+        "materialized": False,
+        "columns": ["Tanggal", "Kode", "Produk / Bahan", "Jumlah", "Satuan", "Total Biaya", "Status"],
+    },
+    {
+        "id": "penjualan",
+        "name": "Penjualan",
+        "kind": "linked",
+        "read_only": True,
+        "server_owned": True,
+        "materialized": False,
+        "columns": ["Tanggal", "Kode", "Produk / Jasa", "Jumlah", "Omzet", "HPP", "Pajak"],
+    },
+    {
+        "id": "persediaan",
+        "name": "Persediaan",
+        "kind": "linked",
+        "read_only": True,
+        "server_owned": True,
+        "materialized": False,
+        "columns": ["Kode", "Produk", "Batch", "Kedaluwarsa", "Sisa", "Satuan", "Nilai Stok"],
+    },
+    {
+        "id": "keuangan",
+        "name": "Keuangan",
+        "kind": "linked",
+        "read_only": True,
+        "server_owned": True,
+        "materialized": False,
+        "columns": ["Tanggal", "Arah", "Kategori", "Referensi", "Nominal", "Saldo"],
+    },
+)
+
+LINKED_SHEET_IDS = frozenset(item["id"] for item in LINKED_SHEET_DEFS)
+LINKED_SHEET_NAMES_LOWER = frozenset(item["name"].lower() for item in LINKED_SHEET_DEFS)
+
+
+def ensure_workbook_table(service: Any) -> None:
+    """Idempotently ensure v3_workbooks exists on local SQLite V3 startup."""
+    with service._tx(immediate=True) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS v3_workbooks (
+                workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+                workbook_json TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+
+def build_linked_sheets_metadata() -> list[dict[str, Any]]:
+    """Return fresh server-owned read-only descriptors for linked business sheets."""
+    return [
+        {**item, "columns": list(item["columns"])}
+        for item in LINKED_SHEET_DEFS
+    ]
+
+
+def default_workbook_payload() -> dict[str, Any]:
+    """Return the initial empty custom workbook structure for a workspace."""
+    return {
+        "id": DEFAULT_WORKBOOK_ID,
+        "name": DEFAULT_WORKBOOK_NAME,
+        "sheetOrder": [DEFAULT_CUSTOM_SHEET_ID],
+        "sheets": {
+            DEFAULT_CUSTOM_SHEET_ID: {
+                "id": DEFAULT_CUSTOM_SHEET_ID,
+                "name": DEFAULT_CUSTOM_SHEET_NAME,
+                "rowCount": 100,
+                "columnCount": 26,
+                "cellData": {},
+            }
+        },
+        "styles": {},
+    }
+
+
+def _invalid_workbook(detail: str = "Isi workbook tidak valid.") -> DomainError:
+    return DomainError(422, "invalid_workbook", detail)
+
+
+def _is_canonical_index(value: str, limit: int) -> bool:
+    return (
+        isinstance(value, str)
+        and value.isascii()
+        and value.isdecimal()
+        and len(value) <= 4
+        and str(int(value)) == value
+        and 0 <= int(value) < limit
+    )
+
+
+def _validate_bounded_style_value(style_obj: Any, depth: int = 0) -> None:
+    if depth > 2:
+        raise _invalid_workbook("Format style cell terlalu dalam.")
+    if isinstance(style_obj, dict):
+        if len(style_obj) > 16:
+            raise _invalid_workbook("Format style cell melebihi batas properti.")
+        for k, v in style_obj.items():
+            if not isinstance(k, str) or not (1 <= len(k) <= 32):
+                raise _invalid_workbook("Kunci style cell tidak valid.")
+            _validate_bounded_style_value(v, depth + 1)
+        return
+    if isinstance(style_obj, str):
+        if len(style_obj) > 128:
+            raise _invalid_workbook("Nilai teks style cell terlalu panjang.")
+        return
+    if type(style_obj) is bool or type(style_obj) is int:
+        return
+    if type(style_obj) is float and math.isfinite(style_obj):
+        return
+    raise _invalid_workbook("Tipe nilai style cell tidak didukung.")
+
+
+def _validate_styles(raw_styles: Any) -> dict[str, Any]:
+    if raw_styles is None:
+        return {}
+    if not isinstance(raw_styles, dict) or len(raw_styles) > MAX_STYLES:
+        raise _invalid_workbook("Daftar styles workbook melebihi batas atau tidak valid.")
+    normalized: dict[str, Any] = {}
+    for key, val in raw_styles.items():
+        if not isinstance(key, str) or not _ID_RE.match(key) or not isinstance(val, dict):
+            raise _invalid_workbook("Entri style workbook tidak valid.")
+        _validate_bounded_style_value(val, 0)
+        encoded = json.dumps(val, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > MAX_STYLE_BYTES:
+            raise _invalid_workbook("Ukuran style workbook melebihi batas.")
+        normalized[key] = val
+    return normalized
+
+
+def _validate_cell(cell: Any) -> dict[str, Any]:
+    if not isinstance(cell, dict) or not cell or (cell.keys() - _CELL_KEYS):
+        raise _invalid_workbook("Struktur cell workbook tidak valid.")
+    if cell.keys().isdisjoint({"v", "f", "s"}):
+        raise _invalid_workbook("Cell wajib memiliki nilai, rumus, atau style.")
+
+    out: dict[str, Any] = {}
+    if "v" in cell:
+        val = cell["v"]
+        if not (
+            type(val) is bool
+            or (isinstance(val, str) and len(val) <= MAX_CELL_TEXT_LEN)
+            or (type(val) is int and abs(val) <= 2**53 - 1)
+            or (type(val) is float and math.isfinite(val))
+        ):
+            raise _invalid_workbook("Nilai cell tidak valid.")
+        out["v"] = val
+
+    if "t" in cell:
+        kind = cell["t"]
+        if type(kind) is not int or kind not in {1, 2, 3, 4}:
+            raise _invalid_workbook("Tipe cell tidak valid.")
+        out["t"] = kind
+
+    if "f" in cell:
+        formula = cell["f"]
+        if not isinstance(formula, str) or not formula.startswith("=") or len(formula) > MAX_CELL_TEXT_LEN:
+            raise _invalid_workbook("Rumus cell harus diawali '=' dan tidak melebihi batas panjang.")
+        out["f"] = formula
+
+    if "s" in cell:
+        style = cell["s"]
+        if isinstance(style, str):
+            if not _ID_RE.match(style):
+                raise _invalid_workbook("Referensi style cell tidak valid.")
+            out["s"] = style
+        elif isinstance(style, dict):
+            _validate_bounded_style_value(style, 0)
+            encoded = json.dumps(style, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+            if len(encoded.encode("utf-8")) > MAX_STYLE_BYTES:
+                raise _invalid_workbook("Style inline cell melebihi batas ukuran.")
+            out["s"] = style
+        else:
+            raise _invalid_workbook("Properti style cell tidak valid.")
+
+    return out
+
+
+def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any], str]:
+    """Validate native Univer custom-sheets workbook save payload and return (revision, normalized, canonical_json)."""
+    if not isinstance(data, dict) or set(data) != {"workbook", "revision"}:
+        raise _invalid_workbook("Payload wajib memuat 'workbook' dan 'revision'.")
+
+    revision = data.get("revision")
+    if type(revision) is not int or revision < 0:
+        raise _invalid_workbook("Revision wajib berupa bilangan bulat >= 0.")
+
+    wb = data.get("workbook")
+    if not isinstance(wb, dict) or (wb.keys() - _WORKBOOK_KEYS):
+        raise _invalid_workbook("Struktur workbook tidak valid.")
+
+    wb_id = wb.get("id", DEFAULT_WORKBOOK_ID)
+    if not isinstance(wb_id, str) or not _ID_RE.match(wb_id):
+        raise _invalid_workbook("ID workbook tidak valid.")
+
+    raw_name = wb.get("name", DEFAULT_WORKBOOK_NAME)
+    if not isinstance(raw_name, str) or not raw_name.strip() or len(raw_name.strip()) > 120 or any(c in raw_name for c in "\r\n\0"):
+        raise _invalid_workbook("Nama workbook tidak valid (1..120 karakter).")
+    wb_name = raw_name.strip()
+
+    sheet_order = wb.get("sheetOrder")
+    sheets = wb.get("sheets")
+    if not isinstance(sheet_order, list) or not isinstance(sheets, dict):
+        raise _invalid_workbook("Workbook wajib memiliki 'sheetOrder' dan 'sheets'.")
+    if len(sheet_order) > MAX_CUSTOM_SHEETS or len(sheets) > MAX_CUSTOM_SHEETS:
+        raise _invalid_workbook(f"Jumlah lembar kustom maksimal {MAX_CUSTOM_SHEETS}.")
+    if any(not isinstance(sid, str) or not _ID_RE.match(sid) for sid in sheet_order):
+        raise _invalid_workbook("ID sheet pada sheetOrder tidak valid.")
+    if len(set(sheet_order)) != len(sheet_order) or set(sheet_order) != set(sheets.keys()):
+        raise _invalid_workbook("sheetOrder dan sheets harus cocok tanpa duplikasi.")
+
+    for sid in sheet_order:
+        if sid.lower() in LINKED_SHEET_IDS:
+            raise DomainError(
+                422,
+                "linked_sheet_read_only",
+                "Sheet bisnis terhubung dikelola server dan bersifat baca-saja; hanya lembar kustom yang dapat disimpan.",
+                {"workbook": f"Sheet '{sid}' bersifat baca-saja."},
+            )
+
+    styles = _validate_styles(wb.get("styles"))
+    seen_names: set[str] = set()
+    normalized_sheets: dict[str, dict[str, Any]] = {}
+    total_cells = 0
+
+    for sid in sheet_order:
+        raw_sheet = sheets[sid]
+        if not isinstance(raw_sheet, dict) or (raw_sheet.keys() - _SHEET_KEYS):
+            raise _invalid_workbook(f"Struktur sheet '{sid}' tidak valid.")
+        if "id" in raw_sheet and raw_sheet["id"] != sid:
+            raise _invalid_workbook(f"ID sheet '{sid}' tidak konsisten.")
+
+        raw_sname = raw_sheet.get("name")
+        if (
+            not isinstance(raw_sname, str)
+            or not raw_sname.strip()
+            or len(raw_sname.strip()) > 80
+            or any(c in raw_sname for c in "\r\n\0")
+        ):
+            raise _invalid_workbook(f"Nama sheet '{sid}' tidak valid (1..80 karakter).")
+        sname = raw_sname.strip()
+        sname_lower = sname.lower()
+        if sname_lower in LINKED_SHEET_NAMES_LOWER:
+            raise DomainError(
+                422,
+                "linked_sheet_read_only",
+                "Nama sheet terhubung dicadangkan untuk data Business Studio baca-saja.",
+                {"workbook": f"Nama sheet '{sname}' dicadangkan."},
+            )
+        if sname_lower in seen_names:
+            raise _invalid_workbook(f"Nama sheet '{sname}' duplikat.")
+        seen_names.add(sname_lower)
+
+        row_count = raw_sheet.get("rowCount", 100)
+        col_count = raw_sheet.get("columnCount", 26)
+        if type(row_count) is not int or not (1 <= row_count <= MAX_ROWS):
+            raise _invalid_workbook(f"rowCount sheet '{sid}' harus 1..{MAX_ROWS}.")
+        if type(col_count) is not int or not (1 <= col_count <= MAX_COLUMNS):
+            raise _invalid_workbook(f"columnCount sheet '{sid}' harus 1..{MAX_COLUMNS}.")
+
+        tab_color = raw_sheet.get("tabColor")
+        if tab_color is not None and (not isinstance(tab_color, str) or not _HEX_COLOR_RE.match(tab_color)):
+            raise _invalid_workbook(f"tabColor sheet '{sid}' harus berupa hex color.")
+
+        raw_cells = raw_sheet.get("cellData", {})
+        if not isinstance(raw_cells, dict):
+            raise _invalid_workbook(f"cellData sheet '{sid}' harus berupa object.")
+
+        normalized_cells: dict[str, dict[str, dict[str, Any]]] = {}
+        for r_key, row_obj in raw_cells.items():
+            if not _is_canonical_index(r_key, row_count) or not isinstance(row_obj, dict):
+                raise _invalid_workbook(f"Indeks baris pada sheet '{sid}' tidak valid.")
+            if not row_obj:
+                continue
+            norm_row: dict[str, dict[str, Any]] = {}
+            for c_key, cell_obj in row_obj.items():
+                if not _is_canonical_index(c_key, col_count):
+                    raise _invalid_workbook(f"Indeks kolom pada sheet '{sid}' tidak valid.")
+                total_cells += 1
+                if total_cells > MAX_TOTAL_CELLS:
+                    raise _invalid_workbook(f"Total cell terisi melebihi batas {MAX_TOTAL_CELLS}.")
+                norm_row[c_key] = _validate_cell(cell_obj)
+            if norm_row:
+                normalized_cells[r_key] = norm_row
+
+        sheet_entry: dict[str, Any] = {
+            "id": sid,
+            "name": sname,
+            "rowCount": row_count,
+            "columnCount": col_count,
+            "cellData": normalized_cells,
+        }
+        if tab_color is not None:
+            sheet_entry["tabColor"] = tab_color
+        normalized_sheets[sid] = sheet_entry
+
+    normalized_wb: dict[str, Any] = {
+        "id": wb_id,
+        "name": wb_name,
+        "sheetOrder": list(sheet_order),
+        "sheets": normalized_sheets,
+        "styles": styles,
+    }
+
+    try:
+        encoded = json.dumps(normalized_wb, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        raw_bytes = encoded.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _invalid_workbook("Encoding UTF-8 workbook tidak valid.") from exc
+
+    if len(raw_bytes) > MAX_WORKBOOK_JSON_BYTES:
+        raise DomainError(
+            422,
+            "workbook_too_large",
+            f"Ukuran workbook melebihi batas maksimum {MAX_WORKBOOK_JSON_BYTES} byte.",
+        )
+
+    return revision, normalized_wb, encoded
+
+
+def register_workbook_routes(
+    app: FastAPI,
+    actor_dep: Callable[..., str],
+    payload_dep: Callable[..., Any],
+    reply_fn: Callable[..., Any],
+    body_schema_fn: Callable[..., dict[str, Any]],
+    item_model: Any,
+) -> None:
+    """Register GET/PUT /v1/workspaces/{workspace_id}/workbook on the FastAPI V3 app."""
+
+    @app.get("/v1/workspaces/{workspace_id}/workbook", response_model=item_model)
+    def load_workbook(request: Request, workspace_id: str, principal: str = Depends(actor_dep)):
+        service = request.app.state.service
+        with service._tx() as conn:
+            role = service._assert_workspace_access(conn, workspace_id, principal)
+            row = conn.execute(
+                "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+        workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
+        revision = int(row["revision"]) if row else 0
+        return reply_fn(
+            request,
+            200,
+            item={
+                "workbook": workbook_data,
+                "linked_sheets": build_linked_sheets_metadata(),
+                "linked_projections_status": "deferred",
+                "revision": revision,
+                "can_edit": role == "owner",
+            },
+        )
+
+    @app.put(
+        "/v1/workspaces/{workspace_id}/workbook",
+        response_model=item_model,
+        openapi_extra=body_schema_fn("workbook", "revision"),
+    )
+    def save_workbook(
+        request: Request,
+        workspace_id: str,
+        principal: str = Depends(actor_dep),
+        data: dict = Depends(payload_dep),
+    ):
+        service = request.app.state.service
+        with service._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"workbook:{workspace_id}")
+            role = service._assert_workspace_access(conn, workspace_id, principal)
+            if role != "owner":
+                raise DomainError(
+                    403,
+                    "forbidden",
+                    "Hanya pemilik ruang kerja yang dapat menyimpan workbook.",
+                )
+            expected_revision, _, encoded = validate_workbook_payload(data)
+            row = conn.execute(
+                "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+            current_revision = int(row["revision"]) if row else 0
+            if row and row["workbook_json"] == encoded and expected_revision in (current_revision, current_revision - 1):
+                return reply_fn(request, 200, item={"revision": current_revision})
+            if current_revision != expected_revision:
+                raise DomainError(
+                    409,
+                    "workbook_conflict",
+                    "Workbook telah berubah. Muat ulang sebelum menyimpan perubahan Anda.",
+                )
+            new_revision = current_revision + 1
+            now_utc = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                """
+                INSERT INTO v3_workbooks (workspace_id, workbook_json, revision, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (workspace_id) DO UPDATE SET
+                    workbook_json = excluded.workbook_json,
+                    revision = excluded.revision,
+                    updated_at = excluded.updated_at
+                """,
+                (workspace_id, encoded, new_revision, now_utc),
+            )
+        return reply_fn(request, 200, item={"revision": new_revision})

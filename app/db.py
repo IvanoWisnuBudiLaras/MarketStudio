@@ -356,6 +356,13 @@ CREATE TABLE IF NOT EXISTS v3_worksheets (
     revision INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS v3_workbooks (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    workbook_json TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS v3_workspace_profiles (
     workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
     sector TEXT NOT NULL DEFAULT 'F&B / Perdagangan',
