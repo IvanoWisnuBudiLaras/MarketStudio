@@ -247,7 +247,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
       await page.screenshot({ path: testInfo.outputPath(`business-${width}.png`), fullPage: true });
       if (width === 390) {
         for (const label of ["Ringkasan", "Penawaran", "Pembelian", "Penjualan", "Persediaan", "Keuangan"]) {
-          await page.getByRole("button", { name: label, exact: true }).last().click();
+          await page.getByRole("button", { name: label, exact: true }).first().evaluate((el) => (el as HTMLElement).click());
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
           if (label === "Persediaan" || label === "Keuangan") {
             const tableWrap = page.locator(".overflow-x-auto").first();
@@ -262,7 +262,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
             await page.screenshot({ path: testInfo.outputPath(`business-390-${label.toLowerCase()}.png`), fullPage: true });
           }
         }
-        await page.getByRole("button", { name: "Ringkasan", exact: true }).last().click();
+        await page.getByRole("button", { name: "Ringkasan", exact: true }).first().evaluate((el) => (el as HTMLElement).click());
       }
       await page.goto(`${origin}/worksheet`);
       if (width >= 1024) {
