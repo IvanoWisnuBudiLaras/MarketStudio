@@ -1506,31 +1506,20 @@ class BaselineService:
                         (str(new_qty), new_val_idr, workspace_id, line.offering_id),
                     )
 
-                    # Keep inventory_batches.qty_remaining synchronized with inventory_pools (FEFO on SQLite when v3_batch_expiry exists)
-                    if self.backend == "sqlite":
-                        batches = conn.execute(
-                            """
-                            SELECT b.batch_id, b.qty_remaining
-                            FROM inventory_batches b
-                            LEFT JOIN v3_batch_expiry e ON e.batch_id = b.batch_id
-                            WHERE b.workspace_id = ? AND b.offering_id = ? AND CAST(b.qty_remaining AS NUMERIC) > 0
-                            ORDER BY CASE WHEN e.expires_at IS NULL THEN 1 ELSE 0 END ASC,
-                                     e.expires_at ASC,
-                                     b.occurred_at ASC,
-                                     b.batch_id ASC
-                            """,
-                            (workspace_id, line.offering_id),
-                        ).fetchall()
-                    else:
-                        batches = conn.execute(
-                            """
-                            SELECT batch_id, qty_remaining
-                            FROM inventory_batches
-                            WHERE workspace_id = ? AND offering_id = ? AND CAST(qty_remaining AS NUMERIC) > 0
-                            ORDER BY occurred_at ASC, batch_id ASC
-                            """,
-                            (workspace_id, line.offering_id),
-                        ).fetchall()
+                    # Keep inventory_batches.qty_remaining synchronized with inventory_pools (FEFO via v3_batch_expiry)
+                    batches = conn.execute(
+                        """
+                        SELECT b.batch_id, b.qty_remaining
+                        FROM inventory_batches b
+                        LEFT JOIN v3_batch_expiry e ON e.batch_id = b.batch_id
+                        WHERE b.workspace_id = ? AND b.offering_id = ? AND CAST(b.qty_remaining AS NUMERIC) > 0
+                        ORDER BY CASE WHEN e.expires_at IS NULL THEN 1 ELSE 0 END ASC,
+                                 e.expires_at ASC,
+                                 b.occurred_at ASC,
+                                 b.batch_id ASC
+                        """,
+                        (workspace_id, line.offering_id),
+                    ).fetchall()
                     rem_deduct = line.qty
                     for b in batches:
                         if rem_deduct <= 0:

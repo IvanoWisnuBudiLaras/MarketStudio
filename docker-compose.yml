@@ -1,21 +1,49 @@
 services:
+  postgres:
+    container_name: ${MARKETSTUDIO_PG_CONTAINER:-marketstudio-postgres}
+    image: postgres:17-alpine
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-marketstudio}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-marketstudio_dev_pw}
+      - POSTGRES_DB=${POSTGRES_DB:-marketstudio}
+    volumes:
+      - marketstudio-pg-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${MARKETSTUDIO_PG_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-marketstudio} -d ${POSTGRES_DB:-marketstudio}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   backend:
-    container_name: marketstudio-backend
-    image: marketstudio-backend:v3
+    container_name: ${MARKETSTUDIO_BACKEND_CONTAINER:-marketstudio-backend}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    image: marketstudio-backend:v3-pg
     environment:
       - MARKETSTUDIO_ENV=development
-      - MARKETSTUDIO_V3_SQLITE=/data/business.sqlite3
+      - MARKETSTUDIO_DB_BACKEND=postgres
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-marketstudio}:${POSTGRES_PASSWORD:-marketstudio_dev_pw}@postgres:5432/${POSTGRES_DB:-marketstudio}
+      - DIRECT_DATABASE_URL=postgresql://${POSTGRES_USER:-marketstudio}:${POSTGRES_PASSWORD:-marketstudio_dev_pw}@postgres:5432/${POSTGRES_DB:-marketstudio}
+      - MARKETSTUDIO_PG_SSLMODE=${MARKETSTUDIO_PG_SSLMODE:-disable}
+      - MARKETSTUDIO_AUTO_MIGRATE=1
       - MARKETSTUDIO_V3_IDENTITIES=/data/identities.json
       - PYTHONPATH=/app
     volumes:
       - .:/app:ro
       - marketstudio-v3-data:/data
     ports:
-      - "127.0.0.1:8101:8101"
+      - "127.0.0.1:${MARKETSTUDIO_API_PORT:-8101}:8101"
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   frontend:
-    container_name: marketstudio-frontend
+    container_name: ${MARKETSTUDIO_FRONTEND_CONTAINER:-marketstudio-frontend}
     image: node:24-alpine
     working_dir: /app
     environment:
@@ -26,12 +54,13 @@ services:
     volumes:
       - ./web:/app
     ports:
-      - "127.0.0.1:3101:3101"
-      - "127.0.0.1:8765:3101"
+      - "127.0.0.1:${MARKETSTUDIO_WEB_PORT:-3101}:3101"
+      - "127.0.0.1:${MARKETSTUDIO_PREVIEW_PORT:-8765}:3101"
     depends_on:
       - backend
     command: ["npm", "start", "--", "-H", "0.0.0.0", "-p", "3101"]
     restart: unless-stopped
 
 volumes:
+  marketstudio-pg-data:
   marketstudio-v3-data:

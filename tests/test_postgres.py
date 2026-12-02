@@ -140,10 +140,11 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
+        self.assertEqual(specs[4].name, "auth_and_v3_tables")
         for spec in specs:
             self.assertTrue(spec.up_path.is_file())
             self.assertTrue(spec.down_path.is_file())
@@ -165,6 +166,14 @@ class PostgresIntegrationTest(unittest.TestCase):
     """Full end-to-end verification against an isolated local PostgreSQL 17 database."""
 
     _DOMAIN_TABLES = (
+        "v3_batch_expiry",
+        "v3_workspace_profiles",
+        "v3_worksheets",
+        "auth_rate_limits",
+        "password_reset_tokens",
+        "email_verification_tokens",
+        "tax_identities",
+        "users",
         "pricing_decisions",
         "audit_events",
         "idempotency_keys",
@@ -252,10 +261,10 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -269,7 +278,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -280,7 +289,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
@@ -330,15 +339,15 @@ class PostgresIntegrationTest(unittest.TestCase):
             with self.assertRaises(MigrationError):
                 apply_migrations(self.pg_url, migrations_dir=tmp_migs)
 
-        # 4. Step rollback (0002) disables RLS cleanly, then re-apply 0002..0004
-        rolled_one = rollback_migrations(self.pg_url, steps=3)
-        self.assertEqual(rolled_one, ["0004", "0003", "0002"])
+        # 4. Step rollback (0002) disables RLS cleanly, then re-apply 0002..0005
+        rolled_one = rollback_migrations(self.pg_url, steps=4)
+        self.assertEqual(rolled_one, ["0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg
