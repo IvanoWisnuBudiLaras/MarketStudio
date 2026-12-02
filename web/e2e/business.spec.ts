@@ -375,11 +375,11 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await page.getByRole("button", { name: "Keuangan" }).first().click();
     await expect(page.getByText("Belum tersedia").first()).toBeVisible();
-    await expect(page.getByText("Rp0")).toHaveCount(0);
+    await expect(page.getByText(/Rp\s?0/)).toHaveCount(0);
 
     failDaily = false;
     await page.getByRole("button", { name: "Coba lagi" }).first().click();
-    await expect(page.getByText("Rp0").first()).toBeVisible();
+    await expect(page.getByText(/Rp\s?0/).first()).toBeVisible();
     await expect(page.getByText("Belum ada pergerakan kas pada tanggal ini.")).toBeVisible();
 
     await page.getByRole("button", { name: "Ringkasan" }).first().click();
