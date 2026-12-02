@@ -300,29 +300,30 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
 
 test("daily report 503 shows unavailable and retry recovers valid zero and populated report", async ({ page }, testInfo) => {
   const dir = mkdtempSync(join(tmpdir(), "marketstudio-e2e-4f-"));
-  const db = join(dir, "test.db");
-  const secret = randomBytes(24).toString("hex");
+  const db = join(dir, "business.sqlite3");
+  const identities = join(dir, "identities.json");
+  const secret = randomBytes(32).toString("hex");
+  writeFileSync(identities, JSON.stringify({ "owner-4f": secret }), { mode: 0o600 });
   const apiPort = await freePort();
   const webPort = await freePort();
   const origin = `http://127.0.0.1:${webPort}`;
   const env = {
     ...process.env,
-    MARKETSTUDIO_ENV: "development",
-    MARKETSTUDIO_DB_PATH: db,
-    MARKETSTUDIO_DEV_LOGIN: "1",
-    MARKETSTUDIO_DEV_LOGIN_SECRET: secret,
-    PYTHONPATH: root,
+    MARKETSTUDIO_ENV: "test",
+    MARKETSTUDIO_V3_SQLITE: db,
+    MARKETSTUDIO_V3_IDENTITIES: identities,
+    MARKETSTUDIO_V3_API_PORT: String(apiPort),
   };
   let backend: ChildProcess | undefined;
-  const web = spawn("npm", ["run", "start", "--", "-H", "127.0.0.1", "-p", String(webPort)], {
-    env: { ...env, MARKETSTUDIO_V3_API_HOST: "127.0.0.1", MARKETSTUDIO_V3_API_PORT: String(apiPort) },
-    stdio: "pipe",
+  const web = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)], {
+    env,
+    stdio: "inherit",
   });
   try {
-    backend = spawn(python, ["-m", "uvicorn", "src.v3.api:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
+    backend = spawn(python, ["-m", "uvicorn", "app.v3:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
       cwd: root,
       env,
-      stdio: "pipe",
+      stdio: ["ignore", "inherit", "inherit"],
     });
     await expect.poll(async () => (await fetch(`http://127.0.0.1:${apiPort}/health`).catch(() => null))?.status, {
       timeout: 30_000,
