@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
+import { ErrorState } from "./error-state";
 import {
   ArrowLeft,
   ArrowRight,
@@ -903,12 +904,11 @@ export default function Studio({ destination }: { destination: "business" | "wor
 
         <main id="konten" tabIndex={-1} className="studio-main">
           {error && (
-            <div className="state-box error" role="alert">
-              <p className="text-sm font-medium">{error}</p>
-              <button type="button" className="btn-secondary" onClick={() => setRevision((n) => n + 1)}>
-                Muat ulang ruang kerja
-              </button>
-            </div>
+            <ErrorState
+              error={error}
+              onRetry={() => setRevision((n) => n + 1)}
+              retryLabel="Muat ulang ruang kerja"
+            />
           )}
 
           {/* Create workspace panel preserved on empty or Ringkasan */}

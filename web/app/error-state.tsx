@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, RefreshCw, WifiOff } from "lucide-react";
+import { AlertTriangle, Clock, LogIn, RefreshCw, SearchCheck, WifiOff } from "lucide-react";
 import { ApiError, formatUserError } from "./client";
 
 interface ErrorStateProps {
@@ -8,6 +8,9 @@ interface ErrorStateProps {
   title?: string;
   referenceId?: string;
   onRetry?: () => void;
+  onReauth?: () => void;
+  onCheckStatus?: () => void;
+  onFocusInvalid?: () => void;
   retryLabel?: string;
   isWriteOperation?: boolean;
   className?: string;
@@ -18,13 +21,20 @@ export function ErrorState({
   title,
   referenceId,
   onRetry,
+  onReauth,
+  onCheckStatus,
+  onFocusInvalid,
   retryLabel = "Coba Lagi",
   isWriteOperation = false,
   className = "",
 }: ErrorStateProps) {
   const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-  const status = error instanceof ApiError ? error.status : undefined;
+  const apiErr = error instanceof ApiError ? error : undefined;
+  const status = apiErr?.status;
+  const retryAfter = apiErr?.retryAfterSeconds ?? null;
+  const resolvedRefId = referenceId ?? apiErr?.referenceId;
   const message = formatUserError(error);
+
   const resolvedTitle =
     title ||
     (isOffline
@@ -33,9 +43,15 @@ export function ErrorState({
         ? "Sesi Tidak Valid"
         : status === 403
           ? "Akses Ditolak"
-          : status === 504
-            ? "Status Operasi Belum Pasti"
-            : "Terjadi Kendala");
+          : status === 422
+            ? "Validasi Gagal"
+            : status === 429
+              ? "Terlalu Banyak Permintaan"
+              : status === 503
+                ? "Layanan Sementara Tidak Tersedia"
+                : status === 504
+                  ? "Status Operasi Belum Pasti"
+                  : "Terjadi Kendala");
 
   return (
     <div
@@ -56,11 +72,46 @@ export function ErrorState({
             ) : null}
           </div>
           <p className="text-sm leading-relaxed opacity-90">{message}</p>
-          {referenceId ? (
-            <p className="font-mono text-xs opacity-75">Ref ID: {referenceId}</p>
+          {(status === 429 || status === 503) && retryAfter !== null ? (
+            <p className="inline-flex items-center gap-1.5 text-xs font-medium text-red-800 dark:text-red-200">
+              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+              Silakan tunggu sekitar {retryAfter} detik sebelum mencoba kembali.
+            </p>
           ) : null}
-          {onRetry && !isWriteOperation ? (
-            <div className="pt-2">
+          {resolvedRefId ? (
+            <p className="font-mono text-xs opacity-75">Ref ID: {resolvedRefId}</p>
+          ) : null}
+          <div className="flex flex-wrap gap-2 pt-2">
+            {status === 401 ? (
+              <button
+                type="button"
+                onClick={onReauth ?? (() => window.location.reload())}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-800 transition hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 dark:border-red-800 dark:bg-red-950 dark:text-red-100 dark:hover:bg-red-900/60"
+              >
+                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                Masuk Kembali
+              </button>
+            ) : null}
+            {status === 422 && onFocusInvalid ? (
+              <button
+                type="button"
+                onClick={onFocusInvalid}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-800 transition hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 dark:border-red-800 dark:bg-red-950 dark:text-red-100 dark:hover:bg-red-900/60"
+              >
+                Periksa Isian
+              </button>
+            ) : null}
+            {status === 504 && onCheckStatus ? (
+              <button
+                type="button"
+                onClick={onCheckStatus}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-800 transition hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 dark:border-red-800 dark:bg-red-950 dark:text-red-100 dark:hover:bg-red-900/60"
+              >
+                <SearchCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Cek Status Transaksi
+              </button>
+            ) : null}
+            {onRetry && !isWriteOperation && status !== 401 ? (
               <button
                 type="button"
                 onClick={onRetry}
@@ -69,8 +120,8 @@ export function ErrorState({
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 {retryLabel}
               </button>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

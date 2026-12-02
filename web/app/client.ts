@@ -187,6 +187,8 @@ export class ApiError extends Error {
     message: string,
     readonly code: string = "api_error",
     readonly fieldErrors: Record<string, string> = {},
+    readonly retryAfterSeconds: number | null = null,
+    readonly referenceId?: string,
   ) {
     super(message);
   }
@@ -259,19 +261,29 @@ export async function api<T>(
     cache: "no-store",
     body: body ? JSON.stringify(body) : undefined,
   });
+  const retryAfterHeader = response.headers.get("Retry-After");
+  const parsedRetryAfter = retryAfterHeader && /^\d+$/.test(retryAfterHeader.trim()) ? Number(retryAfterHeader.trim()) : null;
+  const referenceId = response.headers.get("X-Request-Id") ?? response.headers.get("X-Reference-Id") ?? undefined;
   let data: { code?: string; message?: string; field_errors?: Record<string, string> } = {};
   try {
     data = await response.json();
   } catch {
     if (!response.ok) {
-      throw new ApiError(response.status, formatUserError(new ApiError(response.status, "")), "http_error");
+      throw new ApiError(
+        response.status,
+        formatUserError(new ApiError(response.status, "")),
+        "http_error",
+        {},
+        parsedRetryAfter,
+        referenceId,
+      );
     }
   }
   if (!response.ok) {
     const fieldErrors = data.field_errors ?? {};
     const details = Object.values(fieldErrors).join(" ");
     const msg = [data.message, details].filter(Boolean).join(" ") || formatUserError(new ApiError(response.status, ""));
-    throw new ApiError(response.status, msg, data.code ?? "api_error", fieldErrors);
+    throw new ApiError(response.status, msg, data.code ?? "api_error", fieldErrors, parsedRetryAfter, referenceId);
   }
   return data as T;
 }
