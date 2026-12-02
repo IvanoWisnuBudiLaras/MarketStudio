@@ -121,6 +121,9 @@ export function SalesTrendChart({
     val: Math.round(minVal + span * t),
     y: padT + plotH - t * plotH,
   }));
+  const labelStep = series.length <= 8 ? 1 : series.length <= 16 ? 2 : 5;
+  const showXLabel = (idx: number) =>
+    idx === 0 || idx === series.length - 1 || (idx % labelStep === 0 && series.length - 1 - idx >= Math.ceil(labelStep / 2));
 
   return (
     <div className="bento-card chart-card">
@@ -224,9 +227,11 @@ export function SalesTrendChart({
                     tabIndex={0}
                     aria-label={`${shortDate(c.point.date)}: ${idrFull(c.val)}`}
                   />
-                  <text x={c.x} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
-                    {shortDate(c.point.date)}
-                  </text>
+                  {showXLabel(i) && (
+                    <text x={c.x} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
+                      {shortDate(c.point.date)}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -296,6 +301,9 @@ export function CashflowBarChart({
     val: Math.round(maxVal * t),
     y: padT + plotH - t * plotH,
   }));
+  const labelStep = series.length <= 8 ? 1 : series.length <= 16 ? 2 : 5;
+  const showXLabel = (idx: number) =>
+    idx === 0 || idx === series.length - 1 || (idx % labelStep === 0 && series.length - 1 - idx >= Math.ceil(labelStep / 2));
 
   return (
     <div className="bento-card chart-card">
@@ -378,9 +386,11 @@ export function CashflowBarChart({
                     fill="var(--cash-out-bar)"
                     opacity={hoverIdx === i ? 1 : 0.85}
                   />
-                  <text x={cx} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
-                    {shortDate(p.date)}
-                  </text>
+                  {showXLabel(i) && (
+                    <text x={cx} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
+                      {shortDate(p.date)}
+                    </text>
+                  )}
                 </g>
               );
             })}

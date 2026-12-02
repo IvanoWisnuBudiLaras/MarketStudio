@@ -23,10 +23,24 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   }
 
   const headers = new Headers();
-  for (const name of ["authorization", "x-session-token", "idempotency-key", "content-type", "cookie"]) {
+  for (const name of [
+    "authorization",
+    "x-session-token",
+    "idempotency-key",
+    "content-type",
+    "cookie",
+    "origin",
+    "referer",
+    "sec-fetch-site",
+  ]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
+  const reqHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  if (reqHost) headers.set("x-forwarded-host", reqHost);
+  const reqProto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
+  if (reqProto) headers.set("x-forwarded-proto", reqProto);
+  headers.set("x-marketstudio-client", "browser");
 
   let body: Uint8Array<ArrayBuffer> | undefined;
   if (method !== "GET" && request.body) {

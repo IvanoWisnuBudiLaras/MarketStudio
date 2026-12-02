@@ -12,10 +12,13 @@ import {
   KeyRound,
   Lock,
   Mail,
+  Moon,
   ShieldCheck,
+  Sun,
   User,
 } from "lucide-react";
 import { api, formatUserError } from "./client";
+import { useTheme } from "./theme";
 
 export type AuthMode =
   | "login"
@@ -35,6 +38,7 @@ export function AuthOnboardingModal({
   initialMode = "login",
   onAuthenticated,
 }: AuthOnboardingProps) {
+  const { resolvedMode, setMode: setThemeMode } = useTheme();
   const running = useRef(false);
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [busy, setBusy] = useState(false);
@@ -57,7 +61,6 @@ export function AuthOnboardingModal({
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
 
-  const [authToken, setAuthToken] = useState("");
   const [currentActorId, setCurrentActorId] = useState("");
   const [businessName, setBusinessName] = useState("");
   const [businessCategory, setBusinessCategory] = useState("F&B / Perdagangan");
@@ -72,14 +75,10 @@ export function AuthOnboardingModal({
     setSuccess("");
   }
 
-  function persistSession(data: { token: string; actor_id: string; full_name?: string }) {
-    const serialized = JSON.stringify(data);
-    sessionStorage.setItem("marketstudio.session", serialized);
-    if (rememberMe) {
-      localStorage.setItem("marketstudio.session", serialized);
-    } else {
-      localStorage.removeItem("marketstudio.session");
-    }
+  function persistSession(data: { actor_id: string; full_name?: string }) {
+    const safeMeta = JSON.stringify({ actor_id: data.actor_id, full_name: data.full_name });
+    sessionStorage.setItem("marketstudio.session", safeMeta);
+    localStorage.removeItem("marketstudio.session");
   }
 
   async function handleLogin(e: FormEvent) {
@@ -91,7 +90,6 @@ export function AuthOnboardingModal({
     try {
       const res = await api<{
         item: {
-          token: string;
           actor_id: string;
           full_name: string;
           workspace: { workspace_id: string; name: string } | null;
@@ -100,12 +98,11 @@ export function AuthOnboardingModal({
 
       const item = res.item;
       if (!item.workspace) {
-        setAuthToken(item.token);
         setCurrentActorId(item.actor_id);
         setMode("onboarding");
         setSuccess("Login berhasil. Lengkapi profil usaha Anda.");
       } else {
-        const sessionData = { token: item.token, actor_id: item.actor_id, full_name: item.full_name };
+        const sessionData = { token: "", actor_id: item.actor_id, full_name: item.full_name };
         persistSession(sessionData);
         onAuthenticated(sessionData);
       }
@@ -124,13 +121,14 @@ export function AuthOnboardingModal({
     resetFeedback();
     setBusy(true);
     try {
-      const res = await api<{ item: { token: string; actor_id: string } }>(
+      const res = await api<{ item: { actor_id: string } }>(
         "sessions",
         "",
         { actor_id: legacyActor, passcode: legacyPasscode, set_cookie: true }
       );
-      persistSession(res.item);
-      onAuthenticated(res.item);
+      const sessionData = { token: "", actor_id: res.item.actor_id };
+      persistSession(sessionData);
+      onAuthenticated(sessionData);
     } catch (err) {
       setError(formatUserError(err, "Identitas atau kode akses tidak valid."));
     } finally {
@@ -176,10 +174,9 @@ export function AuthOnboardingModal({
     setBusy(true);
     try {
       const res = await api<{
-        item: { verified: boolean; user_id: string; email: string; full_name: string; session_token: string };
+        item: { verified: boolean; user_id: string; email: string; full_name: string };
       }>("auth/verify-email", "", { token: verificationToken });
 
-      setAuthToken(res.item.session_token);
       setCurrentActorId(res.item.user_id);
       setSuccess("Email terverifikasi! Silakan lengkapi profil usaha adaptif Anda.");
       setMode("onboarding");
@@ -247,7 +244,7 @@ export function AuthOnboardingModal({
     try {
       const res = await api<{
         item: { workspace_id: string; name: string; business_type: string };
-      }>("auth/onboarding", authToken, {
+      }>("auth/onboarding", "", {
         business_name: businessName,
         business_category: businessCategory,
         sector: businessCategory,
@@ -261,7 +258,7 @@ export function AuthOnboardingModal({
         currency: "IDR",
       });
 
-      const sessionData = { token: authToken, actor_id: currentActorId, full_name: fullName || undefined };
+      const sessionData = { token: "", actor_id: currentActorId, full_name: fullName || undefined };
       persistSession(sessionData);
       sessionStorage.setItem(`marketstudio.workspace:${currentActorId}`, res.item.workspace_id);
       onAuthenticated(sessionData);
@@ -274,7 +271,7 @@ export function AuthOnboardingModal({
   }
 
   return (
-    <div className="relative min-h-screen w-full flex flex-col lg:flex-row overflow-hidden bg-gradient-to-br from-[#F4F8FF] via-[#F9FBFF] to-[#EEF4FF] text-[#172033]">
+    <div className="relative min-h-screen w-full flex flex-col lg:flex-row overflow-hidden bg-[var(--background)] text-[var(--text-primary)]">
       {/* PANEL KIRI: BRAND SHOWCASE & DASHBOARD MOCKUP */}
       <section
         aria-label="MarketStudio Showcase"
@@ -429,16 +426,25 @@ export function AuthOnboardingModal({
         </svg>
 
         {/* Kurva Pemisah Vertikal Melengkung */}
-        <svg aria-hidden="true" className="pointer-events-none absolute top-0 right-[-1px] h-full w-20 xl:w-28 z-30 text-[#F4F8FF]" viewBox="0 0 110 900" fill="none" preserveAspectRatio="none">
+        <svg aria-hidden="true" className="pointer-events-none absolute top-0 right-[-1px] h-full w-20 xl:w-28 z-30 text-[var(--background)]" viewBox="0 0 110 900" fill="none" preserveAspectRatio="none">
           <path d="M110 0 L52 0 C-8 250, -8 650, 18 900 L110 900 Z" fill="currentColor" />
         </svg>
       </section>
 
       {/* PANEL KANAN: AUTHENTICATION FORM (Tanpa Outer Card) */}
-      <main className="relative flex-1 min-h-screen flex items-center justify-center px-6 py-10 sm:px-10 overflow-hidden bg-[#F4F8FF]">
+      <main className="relative flex-1 min-h-screen flex items-center justify-center px-6 py-10 sm:px-10 overflow-hidden bg-[var(--background)]">
+        <button
+          type="button"
+          className="icon-btn absolute top-4 right-4 z-20"
+          aria-label={resolvedMode === "dark" ? "Ganti ke mode terang" : "Ganti ke mode gelap"}
+          title={resolvedMode === "dark" ? "Mode Terang" : "Mode Gelap"}
+          onClick={() => setThemeMode(resolvedMode === "dark" ? "light" : "dark")}
+        >
+          {resolvedMode === "dark" ? <Sun size={17} aria-hidden /> : <Moon size={17} aria-hidden />}
+        </button>
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-          <div className="absolute -top-20 -right-16 w-72 h-72 rounded-full bg-gradient-to-br from-[#DCE9FF] to-[#EBF2FF] opacity-80 blur-2xl" />
-          <div className="absolute -bottom-24 -right-12 w-80 h-80 rounded-full bg-gradient-to-tr from-[#D4E4FF] to-[#EEF5FF] opacity-85 blur-2xl" />
+          <div className="absolute -top-20 -right-16 w-72 h-72 rounded-full bg-[var(--brand-soft)] opacity-60 blur-2xl" />
+          <div className="absolute -bottom-24 -right-12 w-80 h-80 rounded-full bg-[var(--brand-soft)] opacity-50 blur-2xl" />
         </div>
 
         <div className="relative z-10 w-full max-w-[420px] mx-auto">
@@ -454,7 +460,7 @@ export function AuthOnboardingModal({
               />
             </div>
 
-            <h2 className="text-[28px] sm:text-[32px] font-semibold text-[#172033] tracking-tight leading-tight">
+            <h2 className="text-[28px] sm:text-[32px] font-semibold text-[var(--text-primary)] tracking-tight leading-tight">
               {mode === "login" && "Masuk ke MarketStudio"}
               {mode === "legacy-login" && "Akses Pengembang"}
               {mode === "register" && "Daftar Akun Baru"}
@@ -463,7 +469,7 @@ export function AuthOnboardingModal({
               {mode === "reset-password" && "Atur Ulang Kata Sandi"}
               {mode === "onboarding" && "Onboarding Profil Usaha"}
             </h2>
-            <p className="mt-2 text-[14.5px] text-[#526077] leading-relaxed max-w-[340px]">
+            <p className="mt-2 text-[14.5px] text-[var(--text-muted)] leading-relaxed max-w-[340px]">
               {mode === "login" && "Kelola bisnismu, atur harga, dan jalankan promosi dengan lebih mudah."}
               {mode === "legacy-login" && "Masuk menggunakan identitas lokal atau test principal."}
               {mode === "register" && "Satu akun untuk seluruh studio dan identitas usaha Anda."}

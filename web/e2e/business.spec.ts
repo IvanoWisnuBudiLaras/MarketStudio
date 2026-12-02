@@ -266,17 +266,17 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
       await login(other, "outsider-test", outsider);
       await expect(other.getByRole("button", { name: "Buat ruang kerja" })).toBeVisible();
       const result = await other.evaluate(async id => {
-        const { token } = JSON.parse(sessionStorage.getItem("marketstudio.session")!);
-        const headers = { Authorization: `Bearer ${token}` };
-        const report = await fetch(`/api/workspaces/${id}/reports/daily`, { headers });
-        const write = await fetch(`/api/workspaces/${id}/sales`, { method: "POST", headers, body: "{}" });
-        const blocked = await fetch("/api/workspaces/demo", { method: "POST", headers, body: "{}" });
-        const worksheet = await fetch(`/api/workspaces/${id}/worksheet`, { headers });
+        const stored = JSON.parse(sessionStorage.getItem("marketstudio.session")!);
+        const headers: Record<string, string> = stored.token ? { Authorization: `Bearer ${stored.token}` } : {};
+        const report = await fetch(`/api/workspaces/${id}/reports/daily`, { headers, credentials: "same-origin" });
+        const write = await fetch(`/api/workspaces/${id}/sales`, { method: "POST", headers, body: "{}", credentials: "same-origin" });
+        const blocked = await fetch("/api/workspaces/demo", { method: "POST", headers, body: "{}", credentials: "same-origin" });
+        const worksheet = await fetch(`/api/workspaces/${id}/worksheet`, { headers, credentials: "same-origin" });
         const worksheetSave = await fetch(`/api/workspaces/${id}/worksheet`, {
-          method: "PUT", headers, body: JSON.stringify({ cells: {}, revision: 1 }),
+          method: "PUT", headers, body: JSON.stringify({ cells: {}, revision: 1 }), credentials: "same-origin",
         });
-        const aiReview = await fetch(`/api/workspaces/${id}/reports/daily/ai-review`, { method: "POST", headers, body: "{}" });
-        const aiConfig = await fetch(`/api/workspaces/${id}/ai-review/config`, { headers });
+        const aiReview = await fetch(`/api/workspaces/${id}/reports/daily/ai-review`, { method: "POST", headers, body: "{}", credentials: "same-origin" });
+        const aiConfig = await fetch(`/api/workspaces/${id}/ai-review/config`, { headers, credentials: "same-origin" });
         return {
           worksheet: worksheet.status, worksheetSave: worksheetSave.status, status: report.status,
           cache: report.headers.get("cache-control"), body: await report.json(), write: write.status,

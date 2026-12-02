@@ -349,6 +349,31 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
     blocked_until TEXT,
     PRIMARY KEY (key)
 );
+
+CREATE TABLE IF NOT EXISTS v3_worksheets (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id),
+    cells_json TEXT NOT NULL,
+    revision INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS v3_workspace_profiles (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    sector TEXT NOT NULL DEFAULT 'F&B / Perdagangan',
+    business_model TEXT NOT NULL DEFAULT 'hybrid',
+    has_production INTEGER NOT NULL DEFAULT 0,
+    has_inventory INTEGER NOT NULL DEFAULT 1,
+    has_raw_materials INTEGER NOT NULL DEFAULT 0,
+    has_expiry INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS v3_batch_expiry (
+    batch_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 """
 
 

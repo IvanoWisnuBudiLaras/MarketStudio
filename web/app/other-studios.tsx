@@ -535,10 +535,15 @@ export function CommerceStudioView({
     setBusy(true);
     setError("");
     try {
-      const res = await api<{ item: { version_id: string } }>(`${path}/catalog/preview`, token, {
+      const res = await api<{
+        item: { draft: { version_id: string } | null; public_path: string | null };
+      }>(`${path}/catalog/preview`, token, {
         offering_ids: selectedIds,
       });
-      setCatalog((prev) => ({ draft: { version_id: res.item.version_id }, public_path: prev?.public_path ?? null }));
+      setCatalog({
+        draft: res.item.draft ? { version_id: res.item.draft.version_id } : null,
+        public_path: res.item.public_path ?? null,
+      });
     } catch (err) {
       setError(formatUserError(err));
     } finally {
