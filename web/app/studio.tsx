@@ -1216,9 +1216,11 @@ function WorkspaceView({
     setAiReview(undefined);
     setReviewError("");
     setSecondaryError("");
+    setError("");
+    setReport(undefined);
     setLoadingReport(true);
 
-    const primaryPromise = Promise.all([
+    const primaryPromise = Promise.allSettled([
       isWorksheet ? Promise.resolve(undefined) : api<{ items: Offering[] }>(`${path}/offerings?status=active`, token),
       api<{ report: DailyReport }>(`${path}/reports/daily?date=${encodeURIComponent(date)}`, token),
     ]);
@@ -1232,17 +1234,23 @@ function WorkspaceView({
         ]);
 
     primaryPromise
-      .then(([catalog, daily]) => {
+      .then(([catalogRes, dailyRes]) => {
         if (!active) return;
-        if (catalog) {
-          setOfferings(catalog.items);
-          onOfferingsSync(catalog.items);
+        if (catalogRes.status === "fulfilled" && catalogRes.value) {
+          setOfferings(catalogRes.value.items);
+          onOfferingsSync(catalogRes.value.items);
+        } else if (catalogRes.status === "rejected") {
+          setSecondaryError((prev) =>
+            prev ? `${prev} Katalog produk gagal dimuat.` : "Katalog produk gagal dimuat.",
+          );
         }
-        setReport(daily.report);
-        setError("");
-      })
-      .catch((failure) => {
-        if (active) setError(formatUserError(failure, "Data usaha gagal dimuat."));
+        if (dailyRes.status === "fulfilled") {
+          setReport(dailyRes.value.report);
+          setError("");
+        } else {
+          setReport(undefined);
+          setError(formatUserError(dailyRes.reason, "Laporan harian gagal dimuat."));
+        }
       })
       .finally(() => {
         if (active) setLoadingReport(false);
@@ -1273,6 +1281,8 @@ function WorkspaceView({
   useEffect(() => {
     if (isWorksheet) return;
     let active = true;
+    setRangeReport(undefined);
+    setRangeError("");
     setLoadingRange(true);
     api<{ item: RangeReport }>(
       `${path}/reports/range?end_date=${encodeURIComponent(date)}&days=${rangeDays}`,
@@ -1284,7 +1294,10 @@ function WorkspaceView({
         setRangeError("");
       })
       .catch((failure) => {
-        if (active) setRangeError(formatUserError(failure, "Grafik periode gagal dimuat."));
+        if (active) {
+          setRangeReport(undefined);
+          setRangeError(formatUserError(failure, "Grafik periode gagal dimuat."));
+        }
       })
       .finally(() => {
         if (active) setLoadingRange(false);
@@ -1411,6 +1424,9 @@ function WorkspaceView({
         offerings={offerings}
         profile={profile}
         report={report}
+        loadingReport={loadingReport}
+        reportError={error}
+        onRetryReport={() => setRevision((n) => n + 1)}
         save={save}
       />
     );
@@ -1420,6 +1436,9 @@ function WorkspaceView({
       <PenjualanSubmenuView
         offerings={offerings}
         report={report}
+        loadingReport={loadingReport}
+        reportError={error}
+        onRetryReport={() => setRevision((n) => n + 1)}
         save={save}
       />
     );
@@ -1431,11 +1450,21 @@ function WorkspaceView({
         batches={batches}
         profile={profile}
         report={report}
+        loadingReport={loadingReport}
+        reportError={error}
+        onRetryReport={() => setRevision((n) => n + 1)}
       />
     );
   }
   if (businessSub === "keuangan") {
-    return <KeuanganSubmenuView report={report} />;
+    return (
+      <KeuanganSubmenuView
+        report={report}
+        loadingReport={loadingReport}
+        reportError={error}
+        onRetryReport={() => setRevision((n) => n + 1)}
+      />
+    );
   }
 
   return (
