@@ -1,21 +1,29 @@
 # MarketStudio Design System
-Direction approved: Modern Minimalist × Enterprise Commerce (A+B), satu accent #2563EB, navy, putih dan coffee dark, customizable. Token berikut selain accent adalah proposal. Logo raster terakhir di assets/branding/logo-reference.png; jangan mengklaim SVG master.
+Direction approved: Modern Minimalist × Enterprise Commerce (A+B), satu accent #2563EB, navy, putih dan coffee dark, customizable. Logo raster terakhir di assets/branding/logo-reference.png; jangan mengklaim SVG master.
 
-## Brand dan tokens
-| Token | Light candidate | Dark candidate |
+## Brand, Themes & Tokens
+Tiga theme preset resmi tersedia (`ocean-teal` sebagai default, `warm-monochrome`, `pastel-playful`) dengan tiga color mode (`light`, `dark` / Coffee Dark, `system` mengikuti `prefers-color-scheme`), disimpan lokal di `localStorage` (`marketstudio.theme.preset` & `marketstudio.theme.mode`) dan diterapkan via atribut `data-theme-preset` serta `data-theme-mode` pada `<html>`.
+
+| Token | Ocean Teal (Light) | Coffee Dark |
 |---|---|---|
-| accent | #2563EB | #2563EB (uji contrast) |
-| brand navy | #142B52 | #142B52 |
-| canvas | #F7F8FA | #141210 |
-| surface | #FFFFFF | #1C1917 |
-| surface elevated | #EFF6FF | #292524 |
-| text | #172033 | #F5F5F4 |
-| border | #E2E6EC | perlu contrast test |
+| `--brand` | `#2563EB` | `#3B82F6` |
+| `--sidebar-bg` | `#0B2240` | `#08182E` |
+| `--background` | `#F4F7FB` | `#141210` |
+| `--surface` | `#FFFFFF` | `#1C1917` |
+| `--surface-elevated` | `#F8FAFC` | `#292524` |
+| `--text-primary` | `#172033` | `#F5F5F4` |
+| `--border` | `#DCE4EF` | `#3F3A36` |
 
-Primitive → semantic → component tokens. Semantic success/warning/error tidak berubah mengikuti accent. Theme system/light/coffee dark; custom accent divalidasi contrast dan fallback. Preferensi lokal untuk fast startup, sync server opsional. Geist Sans/Mono kandidat; base 14, section 18, heading 24, display 32, tabular nums. Spacing 4px grid; radius 8px; desktop button 36px, touch target 44px kandidat. Jangan menyatakan WCAG compliant tanpa audit.
+### Semantic Rules & Typography
+- **No Purple AI:** Seluruh permukaan, badge, dan ikon AI Business Review (`--ai-bg`, `--ai-border`, `--ai-accent`, `--ai-badge-bg`) menggunakan spektrum Ocean Blue / Cyan / Teal (`#0284C7` / `#0EA5E9`), dilarang menggunakan ungu.
+- **No Auto-Green Financials:** Angka utama keuangan (Omzet, Laba Kotor, Margin, Arus Kas, HPP) wajib menggunakan tinta netral `--text-primary` dan `font-variant-numeric: tabular-nums`. Warna hijau/merah hanya dipakai untuk badge delta atau status stok eksplisit.
+- **Typography & Grid:** Skala tipografi berbasis `14px` body (`clamp(1.4rem, 3vw, 1.85rem)` H1, `1.05rem` H2) dengan `tabular-nums` pada seluruh angka moneter, persentase, dan tabel. Layout Bento memakai **12-column responsive grid** (`.bento-grid-12`, `.col-span-3/4/6/8/12`) dengan breakpoint `1440px`, `1024px`, `768px`, dan `390px`.
 
-## Layout dan interaction
-Desktop rail 64, sidebar 240, header 56, AI panel 360, content padding 24 kandidat. Mobile gunakan responsive navigation dan panel yang tidak menutup task utama. Studio dibedakan icon/nama, bukan warna berbeda. Empty state memberi next action; loading skeleton tidak menyatakan data aktual; error menampilkan recovery; destructive action confirmation; save state jelas. Financial card membedakan actual/estimate/simulation, period, unit dan drill-down. Chart tidak hanya mengandalkan warna; table punya header dan keyboard navigation. Form memiliki label, inline validation, focus visible dan error summary bila perlu.
+## Layout, Contextual Navigation & Interaction
+Desktop rail `68px`, sidebar `256px`, header sticky `60px`, content max-width `1400px`. Pada layar `<1024px`, navigasi tampil sebagai slide-over drawer dengan backdrop, tombol tutup eksplisit, dan `Escape` yang mengembalikan fokus ke pemicu.
+- **Contextual Nested Navigation:** Sidebar menampilkan `Beranda` + enam studio (`Business Studio`, `Intelligence Studio`, `Spreadsheet Studio`, `Creative Studio`, `Commerce Studio`, `Social Studio`), dan **hanya studio yang sedang aktif** menampilkan daftar submenunya (misalnya 6 submenu Business Studio: `Ringkasan`, `Produk & Jasa`, `Pembelian`, `Penjualan`, `Persediaan`, `Keuangan`). Bagian bawah sidebar berisi `Pengaturan`, `Bantuan` (Glosarium istilah bisnis), kartu switcher `Usaha Aktif`, dan kartu `Profil` pengguna.
+- **States & Error Handling:** Empty state memberi tindakan lanjutan, loading state memakai skeleton shimmer (`aria-busy="true"`), dan penanganan error terpadu (`formatUserError`) mencakup HTTP `400–504`, kondisi offline (`navigator.onLine`), serta fallback AI deterministik.
+- **Contextual Help:** Istilah `HPP`, `BEP`, `Margin`, `Omzet`, `Laba`, `Arus kas`, `Costing`, dan `Persediaan` (FEFO) dilengkapi popover bantuan (`HelpTip`) dan laci Glosarium di `Bantuan`.
 
 ## Component contract
 Button: default/hover/focus/disabled/loading; loading mencegah duplicate submit. Input: label, helper, error, required, keyboard. Table: sort/filter/pagination, empty/error, accessible row action. Dialog: focus trap, escape, return focus; destructive confirmation. Toast bukan satu-satunya bukti transaksi. AI panel: source, limitations, regenerate, copy, approve; tidak mengubah data tanpa action eksplisit. Publish status per channel, demo badge jelas.

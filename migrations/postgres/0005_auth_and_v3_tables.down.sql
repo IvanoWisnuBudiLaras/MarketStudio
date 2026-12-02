@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS v3_pending_business_names CASCADE;
+DROP TABLE IF EXISTS v3_batch_expiry CASCADE;
+DROP TABLE IF EXISTS v3_workspace_profiles CASCADE;
+DROP TABLE IF EXISTS v3_worksheets CASCADE;
+DROP TABLE IF EXISTS auth_rate_limits CASCADE;
+DROP TABLE IF EXISTS password_reset_tokens CASCADE;
+DROP TABLE IF EXISTS email_verification_tokens CASCADE;
+DROP TABLE IF EXISTS tax_identities CASCADE;
+DROP TABLE IF EXISTS users CASCADE;

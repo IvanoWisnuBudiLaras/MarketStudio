@@ -3,18 +3,20 @@ import json
 import math
 import os
 from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
-from app.db import init_db
-from app.domain import DomainError
+from app.db import init_db, is_postgres_dsn
+from app.domain import DomainError, is_transaction_write_permitted
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
 
 
@@ -44,9 +46,26 @@ def local_settings():
     if os.environ.get("MARKETSTUDIO_ENV") not in {"development", "test"}:
         raise RuntimeError("V3 requires explicit local mode until production authentication is available.")
     for key in os.environ:
-        if key.startswith("MARKETSTUDIO_") and any(flag in key for flag in ("STUB", "BOOTSTRAP", "DATABASE_URL")):
+        if key.startswith("MARKETSTUDIO_") and any(flag in key for flag in ("STUB", "BOOTSTRAP")):
             raise RuntimeError(f"Unsupported V3 setting: {key}")
-    db = Path(os.environ["MARKETSTUDIO_V3_SQLITE"]).expanduser().resolve()
+
+    raw_backend = (os.environ.get("MARKETSTUDIO_DB_BACKEND") or "sqlite").strip().lower()
+    if raw_backend == "postgresql":
+        raw_backend = "postgres"
+    if raw_backend not in {"sqlite", "postgres"}:
+        raise RuntimeError(f"Unsupported MARKETSTUDIO_DB_BACKEND: {raw_backend}")
+
+    if raw_backend == "sqlite" and "MARKETSTUDIO_DATABASE_URL" in os.environ:
+        raise RuntimeError("Unsupported V3 setting: MARKETSTUDIO_DATABASE_URL")
+
+    if raw_backend == "postgres":
+        pg_url = (os.environ.get("DATABASE_URL") or os.environ.get("MARKETSTUDIO_DATABASE_URL") or "").strip()
+        if not is_postgres_dsn(pg_url):
+            raise RuntimeError("Configure valid DATABASE_URL when MARKETSTUDIO_DB_BACKEND=postgres.")
+        db_target: str | Path = pg_url
+    else:
+        db_target = Path(os.environ["MARKETSTUDIO_V3_SQLITE"]).expanduser().resolve()
+
     config_file = Path(os.environ["MARKETSTUDIO_V3_IDENTITIES"]).expanduser()
     try:
         if config_file.stat().st_mode & 0o077:
@@ -61,23 +80,61 @@ def local_settings():
             raise ValueError
     except (ValueError, OSError):
         raise RuntimeError("Configure private local identities with unique non-synthetic credentials.") from None
-    return db, identities
+    return raw_backend, db_target, identities
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db, identities = local_settings()
-    service = BaselineService(str(db), backend="sqlite", session_principals=identities)
-    init_db(service.db_config)
-    with service._tx(immediate=True) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS v3_worksheets (
-                workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id),
-                cells_json TEXT NOT NULL,
-                revision INTEGER NOT NULL
-            )
-        """)
+    backend, db_target, identities = local_settings()
+    if backend == "postgres":
+        service = BaselineService(
+            database_url=str(db_target),
+            backend="postgres",
+            session_principals=identities,
+        )
+        init_db(service.db_config, auto_migrate=True)
+    else:
+        service = BaselineService(str(db_target), backend="sqlite", session_principals=identities)
+        init_db(service.db_config)
+    if backend == "sqlite":
+        with service._tx(immediate=True) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v3_worksheets (
+                    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id),
+                    cells_json TEXT NOT NULL,
+                    revision INTEGER NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v3_workspace_profiles (
+                    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+                    sector TEXT NOT NULL DEFAULT 'F&B / Perdagangan',
+                    business_model TEXT NOT NULL DEFAULT 'hybrid',
+                    has_production INTEGER NOT NULL DEFAULT 0,
+                    has_inventory INTEGER NOT NULL DEFAULT 1,
+                    has_raw_materials INTEGER NOT NULL DEFAULT 0,
+                    has_expiry INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v3_batch_expiry (
+                    batch_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+                    expires_at TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v3_pending_business_names (
+                    user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+                    business_name TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
     app.state.service = service
+    app.state.db_backend = backend
     app.state.identities = frozenset(identities)
     try:
         yield
@@ -144,15 +201,83 @@ async def payload(request: Request):
     return data
 
 
-def actor(request: Request):
+SESSION_COOKIE = "ms_session"
+
+
+def _is_https(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
+
+
+def _is_browser_client(request: Request) -> bool:
+    return (request.headers.get("x-marketstudio-client") or "").strip().lower() == "browser"
+
+
+def _verify_cookie_csrf(request: Request) -> None:
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    expected_host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.netloc
+    ).split(",")[0].strip().lower()
+    origin = (request.headers.get("origin") or "").strip()
+    referer = (request.headers.get("referer") or "").strip()
+    sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+
+    candidate_url = origin or referer
+    if candidate_url:
+        parsed_host = urlsplit(candidate_url).netloc.lower()
+        if not parsed_host or parsed_host != expected_host:
+            raise DomainError(403, "csrf_origin_mismatch", "Permintaan ditolak: Origin tidak sesuai dengan host.")
+        return
+    if sec_fetch in {"same-origin", "none"}:
+        return
+    raise DomainError(403, "csrf_origin_mismatch", "Permintaan mutasi cookie wajib menyertakan header Origin yang sah.")
+
+
+def _extract_token(request: Request) -> tuple[str | None, bool]:
     auth = request.headers.get("authorization", "")
-    token = auth[7:].strip() if auth.startswith("Bearer ") else request.headers.get("x-session-token")
+    if auth.startswith("Bearer "):
+        tok = auth[7:].strip()
+        if tok:
+            return tok, False
+    header_tok = request.headers.get("x-session-token")
+    if header_tok and header_tok.strip():
+        return header_tok.strip(), False
+    cookie_tok = request.cookies.get(SESSION_COOKIE)
+    return (cookie_tok.strip(), True) if cookie_tok and cookie_tok.strip() else (None, False)
+
+
+def actor(request: Request):
+    token, from_cookie = _extract_token(request)
+    if from_cookie:
+        _verify_cookie_csrf(request)
     principal = request.app.state.service.resolve_session(token)
     # Principal is valid if it's in configured local dev identities or is a registered user
     if principal in request.app.state.identities or principal.startswith("usr_"):
         return principal
     raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
 
+
+def _set_session_cookie(request: Request, response: JSONResponse, token: str, remember_me: bool = True) -> JSONResponse:
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        secure=_is_https(request),
+        samesite="lax",
+        path="/",
+        max_age=2592000 if remember_me else None,
+    )
+    return response
+
+
+def _require_write_role(service: BaselineService, workspace_id: str, principal: str) -> None:
+    with service._tx() as conn:
+        role = service._assert_workspace_access(conn, workspace_id, principal)
+    if not is_transaction_write_permitted(role):
+        raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
 
 
 def reply(request: Request, status: int, **data):
@@ -167,40 +292,129 @@ def body_schema(*fields: str):
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok", "service": "marketstudio-v3", "db_backend": "sqlite"}
+def health(request: Request):
+    return {"status": "ok", "service": "marketstudio-v3", "db_backend": getattr(request.app.state, "db_backend", "sqlite")}
 
 
 @app.post("/v1/sessions", response_model=Item, status_code=201, openapi_extra=body_schema("actor_id", "passcode"))
 def create_session(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.create_session(data.get("actor_id", ""), data.get("passcode", ""))
-    return reply(request, 201, item=result)
+    token = result["token"]
+    use_cookie = bool(data.get("set_cookie")) or _is_browser_client(request)
+    body = {k: v for k, v in result.items() if k != "token"} if use_cookie else result
+    resp = reply(request, 201, item=body)
+    if use_cookie:
+        _set_session_cookie(request, resp, token, remember_me=True)
+    return resp
 
 
-@app.post("/v1/auth/register", response_model=Item, status_code=201, openapi_extra=body_schema("full_name", "npwp", "email", "password"))
+def _get_pending_business_name(service: BaselineService, user_id: str) -> str | None:
+    if not user_id.startswith("usr_"):
+        return None
+    with service._tx() as conn:
+        row = conn.execute(
+            "SELECT business_name FROM v3_pending_business_names WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    return str(row["business_name"]) if row else None
+
+
+@app.post("/v1/auth/register", response_model=Item, status_code=201, openapi_extra=body_schema("full_name", "business_name", "npwp", "email", "password"))
 def auth_register(request: Request, data: dict = Depends(payload)):
-    result = request.app.state.service.register_user(data)
+    raw_bname = data.get("business_name")
+    clean_bname: str | None = None
+    if raw_bname is not None:
+        if not isinstance(raw_bname, str):
+            raise DomainError(422, "validation_error", "Nama usaha harus berupa teks.", {"business_name": "Nama usaha harus berupa teks."})
+        stripped = raw_bname.strip()
+        if stripped:
+            if len(stripped) < 2 or len(stripped) > 100:
+                raise DomainError(422, "validation_error", "Nama usaha harus 2..100 karakter.", {"business_name": "Nama usaha harus 2..100 karakter."})
+            clean_bname = stripped
+
+    def save_pending_business(conn: Any, result: dict[str, Any]) -> None:
+        if not clean_bname:
+            return
+        now_utc = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO v3_pending_business_names (user_id, business_name, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (user_id) DO UPDATE SET business_name = excluded.business_name, updated_at = excluded.updated_at
+            """,
+            (result["user_id"], clean_bname, now_utc),
+        )
+        result["pending_business_name"] = clean_bname
+
+    result = request.app.state.service.register_user(data, post_insert_hook=save_pending_business)
     return reply(request, 201, item=result)
 
 
 @app.post("/v1/auth/verify-email", response_model=Item, status_code=200, openapi_extra=body_schema("token"))
 def auth_verify_email(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.verify_email(data.get("token", ""))
-    return reply(request, 200, item=result)
+    pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
+    if pending_bname:
+        result["pending_business_name"] = pending_bname
+    session_token = result["session_token"]
+    body = {k: v for k, v in result.items() if k != "session_token"} if _is_browser_client(request) else result
+    return _set_session_cookie(request, reply(request, 200, item=body), session_token, remember_me=True)
 
 
-@app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password"))
+@app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password", "remember_me"))
 def auth_login(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.login_user(data)
-    return reply(request, 200, item=result)
+    if result.get("workspace") is None:
+        pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
+        if pending_bname:
+            result["pending_business_name"] = pending_bname
+    token = result["token"]
+    remember = bool(data.get("remember_me", True))
+    body = {k: v for k, v in result.items() if k != "token"} if _is_browser_client(request) else result
+    return _set_session_cookie(request, reply(request, 200, item=body), token, remember_me=remember)
 
 
 @app.post("/v1/auth/logout", response_model=Item, status_code=200)
 def auth_logout(request: Request):
+    cookie_tok = (request.cookies.get(SESSION_COOKIE) or "").strip()
     auth = request.headers.get("authorization", "")
-    token = auth[7:].strip() if auth.startswith("Bearer ") else request.headers.get("x-session-token", "")
-    request.app.state.service.revoke_session(token)
-    return reply(request, 200, item={"message": "Sesi berhasil ditutup."})
+    header_tok = (request.headers.get("x-session-token") or "").strip()
+    if cookie_tok and not auth.startswith("Bearer ") and not header_tok:
+        _verify_cookie_csrf(request)
+    tokens = {
+        auth[7:].strip() if auth.startswith("Bearer ") else "",
+        header_tok,
+        cookie_tok,
+    }
+    for tok in tokens:
+        if tok:
+            request.app.state.service.revoke_session(tok)
+    response = reply(request, 200, item={"message": "Sesi berhasil ditutup."})
+    response.delete_cookie(key=SESSION_COOKIE, path="/", secure=_is_https(request), samesite="lax", httponly=True)
+    return response
+
+
+@app.get("/v1/auth/session", response_model=Item)
+def auth_session(request: Request, principal: str = Depends(actor)):
+    service = request.app.state.service
+    profile = None
+    if principal.startswith("usr_"):
+        try:
+            profile = service.get_current_user_profile(principal)
+        except DomainError:
+            profile = None
+    workspaces_list = service.list_workspaces(principal)
+    has_workspace = bool(workspaces_list)
+    pending_bname = None if has_workspace else _get_pending_business_name(service, principal)
+    return reply(request, 200, item={
+        "actor_id": principal,
+        "authenticated": True,
+        "has_workspace": has_workspace,
+        "pending_business_name": pending_bname,
+        "full_name": profile["full_name"] if profile else principal,
+        "email": profile["email"] if profile else None,
+        "npwp_masked": profile["tax_identity"]["npwp_masked"] if profile and profile.get("tax_identity") else None,
+    })
 
 
 @app.post("/v1/auth/forgot-password", response_model=Item, status_code=200, openapi_extra=body_schema("email"))
@@ -221,10 +435,138 @@ def auth_me(request: Request, principal: str = Depends(actor)):
     return reply(request, 200, item=result)
 
 
+def _validate_profile_flags(data: dict[str, Any], default_inv: bool) -> tuple[str, str, int, int, int, int]:
+    errors: dict[str, str] = {}
+    sector_raw = data.get("sector", data.get("business_category", "F&B / Perdagangan"))
+    if not isinstance(sector_raw, str) or not sector_raw.strip():
+        errors["sector"] = "Sektor usaha harus berupa teks yang valid."
+        sector = "F&B / Perdagangan"
+    else:
+        sector = sector_raw.strip()[:100]
+
+    model_raw = data.get("business_model", data.get("business_type", "hybrid"))
+    if not isinstance(model_raw, str):
+        errors["business_model"] = "Model operasional harus berupa teks ('goods', 'service', atau 'hybrid')."
+        business_model = "hybrid"
+    else:
+        clean = model_raw.strip().lower()
+        if clean.startswith("umkm_"):
+            clean = clean[5:]
+        if clean not in {"goods", "service", "hybrid"}:
+            errors["business_model"] = "Model operasional harus 'goods', 'service', atau 'hybrid'."
+            business_model = "hybrid"
+        else:
+            business_model = clean
+
+    def parse_bool_flag(key: str, default: bool) -> int:
+        if key not in data:
+            return 1 if default else 0
+        val = data[key]
+        if not isinstance(val, bool):
+            errors[key] = f"Field '{key}' harus bertipe boolean (true/false)."
+            return 0
+        return 1 if val else 0
+
+    has_production = parse_bool_flag("has_production", False)
+    has_inventory = parse_bool_flag("has_inventory", default_inv if business_model != "service" else False)
+    has_raw_materials = parse_bool_flag("has_raw_materials", False)
+    has_expiry = parse_bool_flag("has_expiry", False)
+
+    if errors:
+        raise DomainError(422, "validation_error", "Pengaturan kapabilitas adaptif tidak valid.", errors)
+    return sector, business_model, has_production, has_inventory, has_raw_materials, has_expiry
+
+
+def _save_workspace_profile_tx(conn: Any, workspace_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    sector, business_model, has_production, has_inventory, has_raw_materials, has_expiry = _validate_profile_flags(data, True)
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        INSERT INTO v3_workspace_profiles (
+            workspace_id, sector, business_model, has_production, has_inventory, has_raw_materials, has_expiry, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (workspace_id) DO UPDATE SET
+            sector = excluded.sector,
+            business_model = excluded.business_model,
+            has_production = excluded.has_production,
+            has_inventory = excluded.has_inventory,
+            has_raw_materials = excluded.has_raw_materials,
+            has_expiry = excluded.has_expiry,
+            updated_at = excluded.updated_at
+        """,
+        (workspace_id, sector, business_model, has_production, has_inventory, has_raw_materials, has_expiry, now),
+    )
+    return {
+        "workspace_id": workspace_id,
+        "sector": sector,
+        "business_model": business_model,
+        "has_production": bool(has_production),
+        "has_inventory": bool(has_inventory),
+        "has_raw_materials": bool(has_raw_materials),
+        "has_expiry": bool(has_expiry),
+        "updated_at": now,
+    }
+
+
 @app.post("/v1/auth/onboarding", response_model=Item, status_code=201, openapi_extra=body_schema("business_name", "business_category", "business_type", "country", "currency"))
 def auth_onboarding(request: Request, principal: str = Depends(actor), data: dict = Depends(payload)):
-    result = request.app.state.service.complete_business_onboarding(principal, data)
+    _validate_profile_flags(data, True)
+
+    def save_profile_atomic(conn: Any, result: dict[str, Any]) -> None:
+        profile = _save_workspace_profile_tx(conn, result["workspace_id"], data)
+        conn.execute("DELETE FROM v3_pending_business_names WHERE user_id = ?", (principal,))
+        result["capabilities"] = profile
+
+    result = request.app.state.service.complete_business_onboarding(
+        principal,
+        data,
+        post_insert_hook=save_profile_atomic,
+    )
     return reply(request, 201, item=result)
+
+
+@app.get("/v1/workspaces/{workspace_id}/profile", response_model=Item)
+def get_workspace_profile(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    service = request.app.state.service
+    with service._tx() as conn:
+        service._assert_workspace_access(conn, workspace_id, principal)
+        ws = conn.execute("SELECT workspace_id, business_type FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        row = conn.execute("SELECT * FROM v3_workspace_profiles WHERE workspace_id = ?", (workspace_id,)).fetchone()
+    if row:
+        item = {
+            "workspace_id": row["workspace_id"],
+            "sector": row["sector"],
+            "business_model": row["business_model"],
+            "has_production": bool(row["has_production"]),
+            "has_inventory": bool(row["has_inventory"]),
+            "has_raw_materials": bool(row["has_raw_materials"]),
+            "has_expiry": bool(row["has_expiry"]),
+            "updated_at": row["updated_at"],
+        }
+    else:
+        bt = (ws["business_type"] if ws else "umkm_hybrid").replace("umkm_", "")
+        item = {
+            "workspace_id": workspace_id,
+            "sector": "F&B / Perdagangan",
+            "business_model": bt if bt in {"goods", "service", "hybrid"} else "hybrid",
+            "has_production": False,
+            "has_inventory": bt != "service",
+            "has_raw_materials": False,
+            "has_expiry": False,
+            "updated_at": None,
+        }
+    return reply(request, 200, item=item)
+
+
+@app.put("/v1/workspaces/{workspace_id}/profile", response_model=Item)
+def update_workspace_profile(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    service = request.app.state.service
+    with service._tx(immediate=True) as conn:
+        role = service._assert_workspace_access(conn, workspace_id, principal)
+        if role != "owner":
+            raise DomainError(403, "forbidden", "Hanya pemilik usaha yang dapat mengubah pengaturan kapabilitas.")
+        item = _save_workspace_profile_tx(conn, workspace_id, data)
+    return reply(request, 200, item=item)
 
 
 
@@ -255,13 +597,46 @@ def write(request, operation, workspace_id, principal, data):
 @app.post("/v1/workspaces/{workspace_id}/offerings", response_model=Item, status_code=201,
           openapi_extra=body_schema("name", "offering_type", "unit", "unit_price_idr"))
 def create_offering(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
     return write(request, "create_offering", workspace_id, principal, data)
 
 
 @app.post("/v1/workspaces/{workspace_id}/purchases", response_model=Item, status_code=201,
-          openapi_extra=body_schema("offering_id", "qty", "total_cost_idr", "payment_method", "occurred_at"))
+          openapi_extra=body_schema("offering_id", "qty", "total_cost_idr", "payment_method", "occurred_at", "expires_at"))
 def create_purchase(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
-    return write(request, "create_purchase", workspace_id, principal, data)
+    service = request.app.state.service
+    _require_write_role(service, workspace_id, principal)
+    expires_raw = data.get("expires_at")
+    clean_expiry: str | None = None
+    if expires_raw is not None and str(expires_raw).strip() != "":
+        try:
+            clean_expiry = date.fromisoformat(str(expires_raw).strip()).isoformat()
+        except ValueError as exc:
+            raise DomainError(422, "validation_error", "Format tanggal kedaluwarsa harus YYYY-MM-DD.", {"expires_at": "Format tanggal kedaluwarsa harus YYYY-MM-DD."}) from exc
+
+    def save_expiry_atomic(conn: Any, result: dict[str, Any]) -> None:
+        if not clean_expiry or not result.get("batch_id"):
+            return
+        now_utc = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO v3_batch_expiry (batch_id, workspace_id, expires_at, notes, updated_at)
+            VALUES (?, ?, ?, '', ?)
+            ON CONFLICT (batch_id) DO UPDATE SET expires_at = excluded.expires_at, updated_at = excluded.updated_at
+            """,
+            (result["batch_id"], workspace_id, clean_expiry, now_utc),
+        )
+        result["expires_at"] = clean_expiry
+
+    status, result = service.create_purchase(
+        workspace_id,
+        principal,
+        data,
+        request.headers.get("idempotency-key"),
+        actor=principal,
+        post_insert_hook=save_expiry_atomic,
+    )
+    return reply(request, status, item=result)
 
 
 @app.post("/v1/workspaces/{workspace_id}/sales", response_model=Item, status_code=201,
@@ -270,11 +645,346 @@ def create_sale(request: Request, workspace_id: str, principal: str = Depends(ac
     return write(request, "create_sale", workspace_id, principal, data)
 
 
+@app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/pricing", response_model=Item, status_code=200)
+def save_offering_pricing(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
+    status, result = request.app.state.service.save_pricing_decision(
+        workspace_id, offering_id, principal, data, request.headers.get("idempotency-key"), actor=principal
+    )
+    return reply(request, status, item=result)
+
+
+@app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/archive", response_model=Item, status_code=200)
+def archive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
+    result = request.app.state.service.archive_offering(workspace_id, offering_id, principal, actor=principal)
+    return reply(request, 200, item=result)
+
+
+@app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/unarchive", response_model=Item, status_code=200)
+def unarchive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
+    result = request.app.state.service.unarchive_offering(workspace_id, offering_id, principal, actor=principal)
+    return reply(request, 200, item=result)
+
+
+@app.get("/v1/workspaces/{workspace_id}/inventory/batches", response_model=Items)
+def inventory_batches(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    service = request.app.state.service
+    with service._tx() as conn:
+        service._assert_workspace_access(conn, workspace_id, principal)
+        ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        ws_tz = ZoneInfo(ws_row["timezone"] if ws_row and ws_row["timezone"] else "Asia/Jakarta")
+        rows = conn.execute(
+            """
+            SELECT b.batch_id, b.workspace_id, b.offering_id, b.purchase_id,
+                   b.qty_initial, b.qty_remaining, b.total_cost_idr, b.occurred_at, b.recorded_at,
+                   o.name AS offering_name, o.unit AS unit,
+                   e.expires_at AS expires_at
+            FROM inventory_batches b
+            JOIN offerings o ON o.offering_id = b.offering_id
+            LEFT JOIN v3_batch_expiry e ON e.batch_id = b.batch_id
+            WHERE b.workspace_id = ?
+            ORDER BY CASE WHEN e.expires_at IS NULL THEN 1 ELSE 0 END ASC,
+                     e.expires_at ASC,
+                     b.occurred_at ASC,
+                     b.batch_id ASC
+            """,
+            (workspace_id,),
+        ).fetchall()
+    today = datetime.now(ws_tz).date()
+    items = []
+    for r in rows:
+        exp_str = r["expires_at"]
+        status = "no_expiry"
+        days_left = None
+        if exp_str:
+            try:
+                exp_date = date.fromisoformat(exp_str)
+                days_left = (exp_date - today).days
+                if days_left < 0:
+                    status = "expired"
+                elif days_left <= 7:
+                    status = "expiring_soon"
+                else:
+                    status = "ok"
+            except ValueError:
+                status = "no_expiry"
+        items.append({
+            "batch_id": r["batch_id"],
+            "offering_id": r["offering_id"],
+            "offering_name": r["offering_name"],
+            "unit": r["unit"],
+            "purchase_id": r["purchase_id"],
+            "qty_initial": r["qty_initial"],
+            "qty_remaining": r["qty_remaining"],
+            "total_cost_idr": r["total_cost_idr"],
+            "occurred_at": r["occurred_at"],
+            "expires_at": exp_str,
+            "days_to_expiry": days_left,
+            "expiry_status": status,
+        })
+    return reply(request, 200, items=items)
+
+
 @app.get("/v1/workspaces/{workspace_id}/reports/daily", response_model=Report)
 def daily_report(request: Request, workspace_id: str, principal: str = Depends(actor)):
-    date = parse_qs(request.url.query).get("date", [None])[0]
-    result = request.app.state.service.get_daily_report(workspace_id, principal, date_str=date)
+    date_param = parse_qs(request.url.query).get("date", [None])[0]
+    result = request.app.state.service.get_daily_report(workspace_id, principal, date_str=date_param)
     return reply(request, 200, report=result)
+
+
+@app.get("/v1/workspaces/{workspace_id}/reports/range", response_model=Item)
+def range_report(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    qs = parse_qs(request.url.query)
+    end_date_param = qs.get("end_date", [None])[0]
+    days_param = qs.get("days", ["7"])[0]
+    try:
+        days = int(days_param)
+        if not 1 <= days <= 31:
+            raise ValueError
+    except ValueError as exc:
+        raise DomainError(422, "validation_error", "Rentang hari harus 1..31.") from exc
+    service = request.app.state.service
+    if end_date_param:
+        try:
+            end_d = date.fromisoformat(end_date_param)
+        except ValueError as exc:
+            raise DomainError(422, "invalid_date", "Format tanggal harus YYYY-MM-DD.") from exc
+    else:
+        end_d = None
+
+    with service._tx() as conn:
+        service._assert_workspace_access(conn, workspace_id, principal)
+        ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        ws_tz = ZoneInfo(ws_row["timezone"] if ws_row and ws_row["timezone"] else "Asia/Jakarta")
+        if end_d is None:
+            end_d = datetime.now(ws_tz).date()
+        start_d = end_d - timedelta(days=days - 1)
+        start_local = datetime(start_d.year, start_d.month, start_d.day, tzinfo=ws_tz)
+        end_local = datetime(end_d.year, end_d.month, end_d.day, tzinfo=ws_tz) + timedelta(days=1)
+        start_utc = start_local.astimezone(timezone.utc).isoformat()
+        end_utc = end_local.astimezone(timezone.utc).isoformat()
+
+        sales_rows = conn.execute(
+            """
+            SELECT * FROM sales
+            WHERE workspace_id = ? AND occurred_at >= ? AND occurred_at < ?
+            ORDER BY occurred_at ASC
+            """,
+            (workspace_id, start_utc, end_utc),
+        ).fetchall()
+        line_rows = conn.execute(
+            """
+            SELECT l.*, o.name AS offering_name, o.unit AS unit
+            FROM sale_lines l
+            JOIN sales s ON s.sale_id = l.sale_id
+            LEFT JOIN offerings o ON o.offering_id = l.offering_id
+            WHERE l.workspace_id = ? AND s.occurred_at >= ? AND s.occurred_at < ?
+            ORDER BY l.line_id ASC
+            """,
+            (workspace_id, start_utc, end_utc),
+        ).fetchall()
+        purchase_rows = conn.execute(
+            """
+            SELECT p.*, o.name AS offering_name, o.unit AS unit
+            FROM purchases p
+            LEFT JOIN offerings o ON o.offering_id = p.offering_id
+            WHERE p.workspace_id = ? AND p.occurred_at >= ? AND p.occurred_at < ?
+            ORDER BY p.occurred_at ASC
+            """,
+            (workspace_id, start_utc, end_utc),
+        ).fetchall()
+        cash_rows = conn.execute(
+            """
+            SELECT * FROM cash_movements
+            WHERE workspace_id = ? AND occurred_at >= ? AND occurred_at < ?
+            ORDER BY occurred_at ASC
+            """,
+            (workspace_id, start_utc, end_utc),
+        ).fetchall()
+
+    def local_day(ts: str) -> str:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(ws_tz).date().isoformat()
+
+    buckets: dict[str, dict[str, Any]] = {}
+    for offset in range(days - 1, -1, -1):
+        d = (end_d - timedelta(days=offset)).isoformat()
+        buckets[d] = {
+            "date": d,
+            "revenue_idr": 0,
+            "cogs_sum": 0,
+            "has_open_cogs": False,
+            "cash_in_idr": 0,
+            "cash_out_idr": 0,
+            "sales_count": 0,
+            "purchases_count": 0,
+        }
+
+    lines_by_sale: dict[str, list[dict[str, Any]]] = {}
+    top_map: dict[str, dict[str, Any]] = {}
+    for lr in line_rows:
+        ld = dict(lr)
+        lines_by_sale.setdefault(ld["sale_id"], []).append(ld)
+        oid = ld["offering_id"]
+        if oid not in top_map:
+            top_map[oid] = {
+                "offering_id": oid,
+                "name": ld.get("offering_name") or oid,
+                "unit": ld.get("unit") or "pcs",
+                "qty_sold": 0.0,
+                "revenue_idr": 0,
+            }
+        top_map[oid]["qty_sold"] += float(ld.get("qty") or 0)
+        top_map[oid]["revenue_idr"] += int(ld.get("revenue_idr") or 0)
+
+    recent_tx: list[dict[str, Any]] = []
+    for s in sales_rows:
+        d = local_day(s["occurred_at"])
+        if d in buckets:
+            b = buckets[d]
+            b["revenue_idr"] += int(s["total_revenue_idr"])
+            b["sales_count"] += 1
+            if s["cogs_status"] == "open":
+                b["has_open_cogs"] = True
+            else:
+                b["cogs_sum"] += int(s["total_cogs_idr"] or 0)
+        s_lines = lines_by_sale.get(s["sale_id"], [])
+        lines_desc = ", ".join(
+            f"{ln.get('offering_name') or ln.get('offering_id')} ({ln.get('qty')} {ln.get('unit') or ''})".strip()
+            for ln in s_lines
+        )
+        recent_tx.append({
+            "id": s["sale_id"],
+            "kind": "sale",
+            "occurred_at": s["occurred_at"],
+            "description": lines_desc or "Penjualan",
+            "amount_idr": s["total_revenue_idr"],
+        })
+
+    for p in purchase_rows:
+        d = local_day(p["occurred_at"])
+        if d in buckets:
+            buckets[d]["purchases_count"] += 1
+        recent_tx.append({
+            "id": p["purchase_id"],
+            "kind": "purchase",
+            "occurred_at": p["occurred_at"],
+            "description": f"{p['offering_name'] or p['offering_id']} ({p['qty']} {p['unit'] or ''})".strip(),
+            "amount_idr": p["total_cost_idr"],
+        })
+
+    for c in cash_rows:
+        d = local_day(c["occurred_at"])
+        if d in buckets:
+            if c["direction"] == "in":
+                buckets[d]["cash_in_idr"] += int(c["amount_idr"])
+            else:
+                buckets[d]["cash_out_idr"] += int(c["amount_idr"])
+
+    daily_points = []
+    for b in buckets.values():
+        cogs_val = None if b["has_open_cogs"] else b["cogs_sum"]
+        gp_val = None if cogs_val is None else b["revenue_idr"] - cogs_val
+        daily_points.append({
+            "date": b["date"],
+            "revenue_idr": b["revenue_idr"],
+            "cogs_idr": cogs_val,
+            "gross_profit_idr": gp_val,
+            "cash_in_idr": b["cash_in_idr"],
+            "cash_out_idr": b["cash_out_idr"],
+            "net_cash_flow_idr": b["cash_in_idr"] - b["cash_out_idr"],
+            "sales_count": b["sales_count"],
+            "purchases_count": b["purchases_count"],
+        })
+
+    top_offerings = sorted(top_map.values(), key=lambda x: x["revenue_idr"], reverse=True)[:5]
+    recent_tx.sort(key=lambda x: x["occurred_at"], reverse=True)
+    return reply(request, 200, item={
+        "end_date": end_d.isoformat(),
+        "days": days,
+        "series": daily_points,
+        "top_offerings": top_offerings,
+        "recent_transactions": recent_tx[:10],
+    })
+
+
+@app.post("/v1/workspaces/{workspace_id}/simulations", response_model=Item, status_code=200)
+def simulate_price(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    result = request.app.state.service.simulate_price(workspace_id, principal, data)
+    return reply(request, 200, item=result)
+
+
+@app.get("/v1/workspaces/{workspace_id}/price-benchmarks/snapshots", response_model=Items)
+def benchmark_snapshots(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    items = request.app.state.service.list_benchmark_snapshots(workspace_id, principal)
+    return reply(request, 200, items=items)
+
+
+@app.post("/v1/workspaces/{workspace_id}/price-benchmarks/compare", response_model=Item, status_code=200)
+def benchmark_compare(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    result = request.app.state.service.compare_price_benchmark(workspace_id, principal, data)
+    return reply(request, 200, item=result)
+
+
+@app.get("/v1/workspaces/{workspace_id}/creative-assets", response_model=Items)
+def creative_assets(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    items = request.app.state.service.list_creative_assets(workspace_id, principal)
+    return reply(request, 200, items=items)
+
+
+@app.get("/v1/workspaces/{workspace_id}/creative-drafts", response_model=Items)
+def creative_drafts(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    items = request.app.state.service.list_poster_drafts(workspace_id, principal)
+    return reply(request, 200, items=items)
+
+
+@app.post("/v1/workspaces/{workspace_id}/creative-drafts", response_model=Item, status_code=201)
+def create_creative_draft(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
+    status, result = request.app.state.service.create_poster_draft(
+        workspace_id, principal, data, request.headers.get("idempotency-key"), actor=principal
+    )
+    return reply(request, status, item=result)
+
+
+@app.post("/v1/workspaces/{workspace_id}/creative-drafts/caption", response_model=Item, status_code=201)
+def create_caption_draft(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
+    status, result = request.app.state.service.create_caption_draft(
+        workspace_id, principal, data, request.headers.get("idempotency-key")
+    )
+    return reply(request, status, item=result)
+
+
+@app.post("/v1/workspaces/{workspace_id}/creative-drafts/{draft_id}/preview", response_model=Item, status_code=200)
+def preview_creative_draft(request: Request, workspace_id: str, draft_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    result = request.app.state.service.preview_poster_draft(workspace_id, draft_id, principal, data)
+    return reply(request, 200, item=result)
+
+
+@app.get("/v1/workspaces/{workspace_id}/catalog", response_model=Item)
+def get_catalog(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    result = request.app.state.service.get_catalog(workspace_id, principal)
+    return reply(request, 200, item=result)
+
+
+@app.post("/v1/workspaces/{workspace_id}/catalog/preview", response_model=Item, status_code=200)
+def preview_catalog(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    result = request.app.state.service.preview_catalog(workspace_id, principal, data)
+    return reply(request, 200, item=result)
+
+
+@app.post("/v1/workspaces/{workspace_id}/catalog/publish", response_model=Item, status_code=200)
+def publish_catalog(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    result = request.app.state.service.publish_catalog(workspace_id, principal, data.get("version_id"))
+    return reply(request, 200, item=result)
+
+
+@app.post("/v1/workspaces/{workspace_id}/catalog/unpublish", response_model=Item, status_code=200)
+def unpublish_catalog(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    result = request.app.state.service.unpublish_catalog(workspace_id, principal, data.get("token"))
+    return reply(request, 200, item=result)
 
 
 @app.post("/v1/workspaces/{workspace_id}/reports/daily/ai-review", response_model=Item, status_code=200,

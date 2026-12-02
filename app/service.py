@@ -377,7 +377,11 @@ class BaselineService:
     def _clear_rate_limit(self, conn: Any, key: str) -> None:
         conn.execute("DELETE FROM auth_rate_limits WHERE key = ?", (key,))
 
-    def register_user(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def register_user(
+        self,
+        payload: dict[str, Any],
+        post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Register a new user with 4 mandatory fields: full_name, npwp, email, password."""
         full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(payload)
         password_hash = _hash_password(password)
@@ -427,7 +431,7 @@ class BaselineService:
                 (token, user_id, email, expires_at, now),
             )
 
-            return {
+            result = {
                 "user_id": user_id,
                 "full_name": full_name,
                 "email": email,
@@ -436,6 +440,9 @@ class BaselineService:
                 "verification_token": token,
                 "created_at": now,
             }
+            if post_insert_hook is not None:
+                post_insert_hook(conn, result)
+            return result
 
     def verify_email(self, token: str) -> dict[str, Any]:
         """Verify email using single-use time-bound verification token."""
@@ -644,7 +651,12 @@ class BaselineService:
                 "workspaces": [_row_to_workspace(w) for w in workspaces],
             }
 
-    def complete_business_onboarding(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def complete_business_onboarding(
+        self,
+        user_id: str,
+        payload: dict[str, Any],
+        post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Onboard business workspace bound to user (One Account, One Business)."""
         b_name, b_category, b_type, country, currency = validate_business_onboarding_input(payload)
 
@@ -696,6 +708,8 @@ class BaselineService:
                 "is_demo": False,
                 "created_at": created_at,
             }
+            if post_insert_hook is not None:
+                post_insert_hook(conn, result)
             _record_audit(conn, workspace_id, user_id, "business.onboarded", "workspace", workspace_id, result)
             return result
 
@@ -1264,6 +1278,7 @@ class BaselineService:
         idempotency_key: str | None = None,
         actor: str = "synthetic_owner",
         actor_status: str | None = None,
+        post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
@@ -1384,6 +1399,8 @@ class BaselineService:
                 "occurred_at": occurred_at,
                 "recorded_at": recorded_at,
             }
+            if post_insert_hook is not None:
+                post_insert_hook(conn, result)
             _record_audit(conn, workspace_id, actor, "purchase.created", "purchase", purchase_id, result)
             self._save_idempotency(
                 conn, workspace_id, "create_purchase", idempotency_key, req_hash, 201, result, recorded_at
@@ -1506,13 +1523,17 @@ class BaselineService:
                         (str(new_qty), new_val_idr, workspace_id, line.offering_id),
                     )
 
-                    # Keep inventory_batches.qty_remaining synchronized with inventory_pools
+                    # Keep inventory_batches.qty_remaining synchronized with inventory_pools (FEFO via v3_batch_expiry)
                     batches = conn.execute(
                         """
-                        SELECT batch_id, qty_remaining
-                        FROM inventory_batches
-                        WHERE workspace_id = ? AND offering_id = ? AND CAST(qty_remaining AS NUMERIC) > 0
-                        ORDER BY occurred_at ASC, batch_id ASC
+                        SELECT b.batch_id, b.qty_remaining
+                        FROM inventory_batches b
+                        LEFT JOIN v3_batch_expiry e ON e.batch_id = b.batch_id
+                        WHERE b.workspace_id = ? AND b.offering_id = ? AND CAST(b.qty_remaining AS NUMERIC) > 0
+                        ORDER BY CASE WHEN e.expires_at IS NULL THEN 1 ELSE 0 END ASC,
+                                 e.expires_at ASC,
+                                 b.occurred_at ASC,
+                                 b.batch_id ASC
                         """,
                         (workspace_id, line.offering_id),
                     ).fetchall()

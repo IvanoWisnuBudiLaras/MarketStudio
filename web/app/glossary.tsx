@@ -1,0 +1,232 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { BookOpen, HelpCircle, X } from "lucide-react";
+
+export type GlossaryKey =
+  | "HPP"
+  | "BEP"
+  | "Margin"
+  | "Omzet"
+  | "Laba"
+  | "Arus kas"
+  | "Costing"
+  | "Persediaan";
+
+export const GLOSSARY: Record<
+  GlossaryKey,
+  { title: string; summary: string; formula: string; example: string }
+> = {
+  Omzet: {
+    title: "Omzet (Pendapatan Kotor Penjualan)",
+    summary:
+      "Total nilai penjualan barang atau jasa dalam periode tertentu sebelum dikurangi biaya modal (HPP) atau pengeluaran operasional.",
+    formula: "Omzet = Jumlah Terjual × Harga Jual Bersih",
+    example: "Menjual 10 porsi seharga Rp15.000 menghasilkan Omzet Rp150.000.",
+  },
+  HPP: {
+    title: "HPP (Harga Pokok Penjualan)",
+    summary:
+      "Biaya langsung dari barang atau bahan yang benar-benar terjual pada periode laporan. Pembelian stok yang belum laku belum dihitung sebagai HPP.",
+    formula: "HPP = Jumlah Terjual × Biaya Satuan (WA / Bahan)",
+    example: "Beli 10 kg beras Rp120.000 (Rp12.000/kg), terjual 2 kg -> HPP Rp24.000.",
+  },
+  Laba: {
+    title: "Laba Kotor (Gross Profit)",
+    summary:
+      "Selisih antara Omzet dan HPP. Menunjukkan keuntungan langsung dari penjualan sebelum biaya sewa, listrik, atau pemasaran. Berbeda dari arus kas!",
+    formula: "Laba Kotor = Omzet − HPP",
+    example: "Omzet Rp29.000 − HPP Rp24.000 = Laba Kotor Rp5.000.",
+  },
+  Margin: {
+    title: "Margin vs Markup",
+    summary:
+      "Margin adalah persentase laba terhadap harga jual/omzet. Markup adalah persentase laba terhadap biaya modal (HPP). Keduanya tidak sama.",
+    formula: "Margin (%) = (Laba Kotor / Omzet) × 100%",
+    example: "Modal Rp3.000, jual Rp4.200 -> Laba Rp1.200 -> Margin 28,57% (Markup 40%).",
+  },
+  "Arus kas": {
+    title: "Arus Kas Bersih (Net Cash Flow)",
+    summary:
+      "Selisih uang tunai masuk dari penjualan dan uang tunai keluar untuk pembelian stok/biaya. Arus kas negatif karena kulakan stok bukan berarti usaha rugi.",
+    formula: "Arus Kas Bersih = Kas Masuk − Kas Keluar",
+    example: "Kas masuk Rp29.000 − belanja stok Rp120.000 = Arus kas -Rp91.000.",
+  },
+  BEP: {
+    title: "BEP (Break-Even Point / Titik Impas)",
+    summary:
+      "Jumlah unit minimal yang harus terjual agar pendapatan tepat menutup biaya tetap dan biaya variabel (laba = Rp0).",
+    formula: "BEP Unit = Biaya Tetap ÷ (Harga Jual − Biaya Variabel/Unit)",
+    example: "Biaya tetap Rp500.000/bln, margin kontribusi Rp5.000/unit -> BEP 100 unit.",
+  },
+  Costing: {
+    title: "Costing (Penghitungan Biaya Satuan WA)",
+    summary:
+      "Metode Weighted Average (Rata-rata Tertimbang) membagi total nilai persediaan dengan total unit tersedia untuk menghitung biaya satuan yang adil.",
+    formula: "Biaya Satuan WA = Total Nilai Stok ÷ Total Kuantitas Stok",
+    example: "Sisa 5 kg @Rp10.000 + beli 5 kg @Rp14.000 -> Rata-rata Rp12.000/kg.",
+  },
+  Persediaan: {
+    title: "Persediaan FEFO (First-Expired, First-Out)",
+    summary:
+      "Pengelolaan stok fisik dengan memprioritaskan batch yang tanggal kedaluwarsanya paling dekat agar mencegah barang rusak/terbuang, terpisah dari valuasi biaya.",
+    formula: "Stok Akhir = Stok Awal + Pembelian − Penjualan − Susut/Penyesuaian",
+    example: "Batch susu kedaluwarsa 10 Des diprioritaskan keluar sebelum batch 25 Des.",
+  },
+};
+
+export function HelpTip({ term }: { term: GlossaryKey }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const entry = GLOSSARY[term];
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onClickOutside);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onClickOutside);
+    };
+  }, [open]);
+
+  return (
+    <span ref={wrapRef} className="help-tip-wrap">
+      <button
+        type="button"
+        className="help-tip-btn"
+        aria-label={`Penjelasan ${term}`}
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+      >
+        <HelpCircle size={14} aria-hidden />
+      </button>
+      {open && (
+        <span role="dialog" aria-label={entry.title} className="help-tip-popover">
+          <strong className="help-tip-title">{entry.title}</strong>
+          <span className="help-tip-body">{entry.summary}</span>
+          <code className="help-tip-formula">{entry.formula}</code>
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function trapTabKey(e: KeyboardEvent, container: HTMLElement | null) {
+  if (e.key !== "Tab" || !container) return;
+  const focusables = Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey) {
+    if (document.activeElement === first || !container.contains(document.activeElement)) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (document.activeElement === last || !container.contains(document.activeElement)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+export function BantuanGlossaryDrawer({
+  open,
+  onClose,
+  triggerRef,
+}: {
+  open: boolean;
+  onClose: () => void;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
+}) {
+  const drawerRef = useRef<HTMLElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+
+  function handleClose() {
+    onClose();
+    triggerRef?.current?.focus();
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    closeBtnRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+        triggerRef?.current?.focus();
+        return;
+      }
+      trapTabKey(e, drawerRef.current);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose, triggerRef]);
+
+  if (!open) return null;
+
+  return (
+    <div className="drawer-backdrop" onClick={handleClose}>
+      <aside
+        ref={drawerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Panduan Istilah Keuangan & Operasi UMKM"
+        className="help-drawer"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="help-drawer-header">
+          <div className="flex items-center gap-2.5">
+            <BookOpen size={20} className="text-[var(--brand)]" aria-hidden />
+            <div>
+              <h2 className="m-0 text-base font-bold">Pusat Bantuan &amp; Glosarium</h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                Penjelasan istilah bisnis di MarketStudio dalam Bahasa Indonesia sederhana.
+              </p>
+            </div>
+          </div>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="icon-btn"
+            aria-label="Tutup panduan bantuan"
+            onClick={() => {
+              onClose();
+              triggerRef?.current?.focus();
+            }}
+          >
+            <X size={18} aria-hidden />
+          </button>
+        </div>
+
+        <div className="help-drawer-body">
+          {(Object.keys(GLOSSARY) as GlossaryKey[]).map((key) => {
+            const item = GLOSSARY[key];
+            return (
+              <article key={key} className="glossary-card">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="glossary-badge">{key}</span>
+                  <h3 className="text-sm font-semibold m-0 flex-1">{item.title}</h3>
+                </div>
+                <p className="text-xs leading-relaxed text-[var(--text-secondary)] mb-2">{item.summary}</p>
+                <div className="glossary-formula">{item.formula}</div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-1.5">Contoh: {item.example}</p>
+              </article>
+            );
+          })}
+        </div>
+      </aside>
+    </div>
+  );
+}
