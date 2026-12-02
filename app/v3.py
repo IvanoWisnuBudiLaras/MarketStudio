@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
-from app.db import init_db
+from app.db import init_db, is_postgres_dsn
 from app.domain import DomainError, is_transaction_write_permitted
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
 
@@ -46,9 +46,26 @@ def local_settings():
     if os.environ.get("MARKETSTUDIO_ENV") not in {"development", "test"}:
         raise RuntimeError("V3 requires explicit local mode until production authentication is available.")
     for key in os.environ:
-        if key.startswith("MARKETSTUDIO_") and any(flag in key for flag in ("STUB", "BOOTSTRAP", "DATABASE_URL")):
+        if key.startswith("MARKETSTUDIO_") and any(flag in key for flag in ("STUB", "BOOTSTRAP")):
             raise RuntimeError(f"Unsupported V3 setting: {key}")
-    db = Path(os.environ["MARKETSTUDIO_V3_SQLITE"]).expanduser().resolve()
+
+    raw_backend = (os.environ.get("MARKETSTUDIO_DB_BACKEND") or "sqlite").strip().lower()
+    if raw_backend == "postgresql":
+        raw_backend = "postgres"
+    if raw_backend not in {"sqlite", "postgres"}:
+        raise RuntimeError(f"Unsupported MARKETSTUDIO_DB_BACKEND: {raw_backend}")
+
+    if raw_backend == "sqlite" and "MARKETSTUDIO_DATABASE_URL" in os.environ:
+        raise RuntimeError("Unsupported V3 setting: MARKETSTUDIO_DATABASE_URL")
+
+    if raw_backend == "postgres":
+        pg_url = (os.environ.get("DATABASE_URL") or os.environ.get("MARKETSTUDIO_DATABASE_URL") or "").strip()
+        if not is_postgres_dsn(pg_url):
+            raise RuntimeError("Configure valid DATABASE_URL when MARKETSTUDIO_DB_BACKEND=postgres.")
+        db_target: str | Path = pg_url
+    else:
+        db_target = Path(os.environ["MARKETSTUDIO_V3_SQLITE"]).expanduser().resolve()
+
     config_file = Path(os.environ["MARKETSTUDIO_V3_IDENTITIES"]).expanduser()
     try:
         if config_file.stat().st_mode & 0o077:
@@ -63,44 +80,54 @@ def local_settings():
             raise ValueError
     except (ValueError, OSError):
         raise RuntimeError("Configure private local identities with unique non-synthetic credentials.") from None
-    return db, identities
+    return raw_backend, db_target, identities
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db, identities = local_settings()
-    service = BaselineService(str(db), backend="sqlite", session_principals=identities)
-    init_db(service.db_config)
-    with service._tx(immediate=True) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS v3_worksheets (
-                workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id),
-                cells_json TEXT NOT NULL,
-                revision INTEGER NOT NULL
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS v3_workspace_profiles (
-                workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
-                sector TEXT NOT NULL DEFAULT 'F&B / Perdagangan',
-                business_model TEXT NOT NULL DEFAULT 'hybrid',
-                has_production INTEGER NOT NULL DEFAULT 0,
-                has_inventory INTEGER NOT NULL DEFAULT 1,
-                has_raw_materials INTEGER NOT NULL DEFAULT 0,
-                has_expiry INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS v3_batch_expiry (
-                batch_id TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
-                expires_at TEXT NOT NULL,
-                notes TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL
-            )
-        """)
+    backend, db_target, identities = local_settings()
+    if backend == "postgres":
+        service = BaselineService(
+            database_url=str(db_target),
+            backend="postgres",
+            session_principals=identities,
+        )
+        init_db(service.db_config, auto_migrate=True)
+    else:
+        service = BaselineService(str(db_target), backend="sqlite", session_principals=identities)
+        init_db(service.db_config)
+    if backend == "sqlite":
+        with service._tx(immediate=True) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v3_worksheets (
+                    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id),
+                    cells_json TEXT NOT NULL,
+                    revision INTEGER NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v3_workspace_profiles (
+                    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+                    sector TEXT NOT NULL DEFAULT 'F&B / Perdagangan',
+                    business_model TEXT NOT NULL DEFAULT 'hybrid',
+                    has_production INTEGER NOT NULL DEFAULT 0,
+                    has_inventory INTEGER NOT NULL DEFAULT 1,
+                    has_raw_materials INTEGER NOT NULL DEFAULT 0,
+                    has_expiry INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v3_batch_expiry (
+                    batch_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+                    expires_at TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                )
+            """)
     app.state.service = service
+    app.state.db_backend = backend
     app.state.identities = frozenset(identities)
     try:
         yield
@@ -258,8 +285,8 @@ def body_schema(*fields: str):
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok", "service": "marketstudio-v3", "db_backend": "sqlite"}
+def health(request: Request):
+    return {"status": "ok", "service": "marketstudio-v3", "db_backend": getattr(request.app.state, "db_backend", "sqlite")}
 
 
 @app.post("/v1/sessions", response_model=Item, status_code=201, openapi_extra=body_schema("actor_id", "passcode"))
