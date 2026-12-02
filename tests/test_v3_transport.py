@@ -326,4 +326,105 @@ class TransportParity(unittest.TestCase):
         self.assertEqual(self.new.post("/v1/auth/logout", headers=auth_header).status_code, 200)
         self.assertEqual(self.new.get("/v1/auth/session", headers=auth_header).status_code, 401)
 
+    def test_p0_9router_image_slice_v3_parity_and_isolation(self):
+        import base64
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from app.creative import encode_png_rgb
+
+        png_bytes = encode_png_rgb(8, 6, (bytes((37, 99, 235)) * 8) * 6)
+        png_b64 = base64.b64encode(png_bytes).decode("ascii")
+        seen_requests = []
+        mock_mode = ["valid"]
+
+        class _MockRouter(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                seen_requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
+                if mock_mode[0] == "http_429":
+                    payload = json.dumps({"error": "rate_limited"}).encode("utf-8")
+                    self.send_response(429)
+                elif mock_mode[0] == "remote_url":
+                    payload = json.dumps({"data": [{"url": "https://artifact.example.com/a.png"}]}).encode("utf-8")
+                    self.send_response(200)
+                else:
+                    payload = json.dumps({"data": [{"b64_json": png_b64}]}).encode("utf-8")
+                    self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        router = ThreadingHTTPServer(("127.0.0.1", 0), _MockRouter)
+        router_thread = threading.Thread(target=router.serve_forever, daemon=True)
+        router_thread.start()
+        self.addCleanup(router_thread.join)
+        self.addCleanup(router.server_close)
+        self.addCleanup(router.shutdown)
+
+        def headers_for(identity):
+            session = self.new.post("/v1/sessions", json={
+                "actor_id": identity, "passcode": self.credentials[identity],
+            }).json()["item"]
+            return {"X-Session-Token": session["token"]}
+
+        # Unauthenticated /v1/models/image -> 401
+        self.assertEqual(self.new.get("/v1/models/image").status_code, 401)
+        self.assertEqual(self.old.get("/v1/models/image").status_code, 401)
+
+        headers = headers_for("authorized")
+        other = headers_for("other")
+        models_new = self.new.get("/v1/models/image", headers=headers)
+        self.assertEqual(models_new.status_code, 200)
+        self.assertEqual(models_new.headers["cache-control"], "no-store")
+        self.assertEqual(
+            models_new.json()["data"],
+            [{"id": "ag/gemini-3.1-flash-image", "object": "model", "owned_by": "ag"}],
+        )
+
+        legacy_actor, legacy_password = next(iter(SYNTHETIC_PRINCIPALS.items()))
+        old_tok = self.old.post("/v1/sessions", json={"actor_id": legacy_actor, "passcode": legacy_password}).json()["item"]["token"]
+        models_old = self.old.get("/v1/models/image", headers={"X-Session-Token": old_tok})
+        self.assertEqual(models_old.status_code, 200)
+        self.assertEqual(models_old.json()["data"], models_new.json()["data"])
+
+        ws = self.new.post("/v1/workspaces", headers=headers, json={"name": "Warung Padi"}).json()["item"]
+        gen_path = f"/v1/workspaces/{ws['workspace_id']}/images/generations"
+
+        # 401 unauthenticated, 404 non-member, 403 viewer
+        self.assertEqual(self.new.post(gen_path, json={"prompt": "poster kopi"}).status_code, 401)
+        self.assertEqual(self.new.post(gen_path, headers=other, json={"prompt": "poster kopi"}).status_code, 404)
+        app.state.service.add_membership(ws["workspace_id"], "other", role="viewer")
+        self.assertEqual(self.new.post(gen_path, headers=other, json={"prompt": "poster kopi"}).status_code, 403)
+
+        router_url = f"http://127.0.0.1:{router.server_port}/v1/chat/completions"
+        with patch.dict(os.environ, {
+            "NINE_ROUTER_IMAGE_MODEL": "ag/gemini-3.1-flash-image",
+            "MARKETSTUDIO_9ROUTER_URL": router_url,
+            "MARKETSTUDIO_9ROUTER_API_KEY": "v3-secret-key",
+        }):
+            ok = self.new.post(gen_path, headers=headers, json={"prompt": "poster produk kopi", "model": "ag/gemini-3.1-flash-image"})
+            self.assertEqual(ok.status_code, 200, ok.text)
+            item = ok.json()["item"]
+            self.assertEqual(item["model"], "ag/gemini-3.1-flash-image")
+            self.assertEqual(item["mime_type"], "image/png")
+            self.assertTrue(item["ephemeral"])
+            self.assertFalse(item["persisted"])
+            self.assertEqual(len(seen_requests), 1)
+            self.assertEqual(seen_requests[0]["path"], "/v1/images/generations")
+            self.assertEqual(seen_requests[0]["body"]["model"], "ag/gemini-3.1-flash-image")
+
+            mock_mode[0] = "http_429"
+            rate_limited = self.new.post(gen_path, headers=headers, json={"prompt": "poster produk kopi"})
+            self.assertEqual(rate_limited.status_code, 429)
+            self.assertEqual(rate_limited.json()["code"], "image_provider_rate_limited")
+
+            mock_mode[0] = "remote_url"
+            rejected_url = self.new.post(gen_path, headers=headers, json={"prompt": "poster produk kopi"})
+            self.assertEqual(rejected_url.status_code, 502)
+            self.assertEqual(rejected_url.json()["code"], "image_output_unsupported")
+
 

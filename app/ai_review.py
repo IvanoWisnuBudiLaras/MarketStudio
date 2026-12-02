@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 STUB_MODES = frozenset(
     {
@@ -333,22 +334,62 @@ def _extract_json_text(text: str) -> str:
     return stripped
 
 
-def _resolve_9router_endpoint() -> tuple[str, bool]:
-    raw_url = (os.environ.get("MARKETSTUDIO_9ROUTER_URL") or DEFAULT_9ROUTER_URL).strip()
-    if not raw_url.endswith("/v1/chat/completions"):
-        if raw_url.endswith("/v1"):
-            raw_url += "/chat/completions"
-        elif raw_url.endswith("/"):
-            raw_url += "v1/chat/completions"
-        else:
-            raw_url += "/v1/chat/completions"
-    from urllib.parse import urlsplit
-    parsed = urlsplit(raw_url)
-    is_private_origin = (
+def get_9router_api_key() -> str:
+    """Return configured 9Router API key from shared env vars without exposing it."""
+    return (
+        os.environ.get("MARKETSTUDIO_9ROUTER_API_KEY")
+        or os.environ.get("NINE_ROUTER_API_KEY")
+        or ""
+    ).strip()
+
+
+def is_loopback_9router_url(raw_url: str) -> bool:
+    """Verify URL uses http(s) on loopback with no embedded credentials, query, or fragment."""
+    try:
+        parsed = urlsplit(raw_url)
+    except ValueError:
+        return False
+    return (
         parsed.scheme in ("http", "https")
         and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        and not parsed.username
+        and not parsed.password
+        and not parsed.query
+        and not parsed.fragment
     )
-    return raw_url, is_private_origin
+
+
+def resolve_9router_endpoint_url(
+    endpoint_suffix: str,
+    *,
+    raw_url: str | None = None,
+    default_base: str | None = None,
+) -> tuple[str, bool]:
+    """Resolve a 9Router endpoint URL from shared config and validate loopback origin."""
+    candidate = (
+        raw_url
+        if raw_url is not None
+        else (
+            os.environ.get("MARKETSTUDIO_9ROUTER_URL")
+            or os.environ.get("NINE_ROUTER_BASE_URL")
+            or os.environ.get("NINE_ROUTER_URL")
+            or default_base
+            or ""
+        )
+    ).strip()
+    if not candidate:
+        return "", False
+    base = candidate.rstrip("/")
+    for known in ("/v1/chat/completions", "/v1/images/generations", "/v1"):
+        if base.endswith(known):
+            base = base[: -len(known)]
+            break
+    target_url = f"{base}{endpoint_suffix}"
+    return target_url, is_loopback_9router_url(target_url)
+
+
+def _resolve_9router_endpoint() -> tuple[str, bool]:
+    return resolve_9router_endpoint_url("/v1/chat/completions", default_base=DEFAULT_9ROUTER_URL)
 
 
 def call_9router_json(
@@ -361,7 +402,7 @@ def call_9router_json(
     if not is_private:
         return None, "provider_error"
 
-    api_key = (os.environ.get("MARKETSTUDIO_9ROUTER_API_KEY") or "").strip()
+    api_key = get_9router_api_key()
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

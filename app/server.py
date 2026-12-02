@@ -19,7 +19,8 @@ from app.db import (
     init_db,
     resolve_db_config,
 )
-from app.domain import DomainError
+from app.domain import DomainError, is_transaction_write_permitted
+from app.image_9router import generate_9router_image, list_image_models
 from app.service import BaselineService
 
 WEB_INDEX_PATH = Path(__file__).resolve().parent / "web" / "index.html"
@@ -43,6 +44,7 @@ _RE_BENCHMARK_COMPARE = re.compile(r"^/v1/workspaces/([^/]+)/price-benchmarks/co
 _RE_REPORT_DAILY = re.compile(r"^/v1/workspaces/([^/]+)/reports/daily$")
 _RE_AI_REVIEW_CONFIG = re.compile(r"^/v1/workspaces/([^/]+)/ai-review/config$")
 _RE_AI_REVIEW_DAILY = re.compile(r"^/v1/workspaces/([^/]+)/reports/daily/ai-review$")
+_RE_IMAGES_GENERATIONS = re.compile(r"^/v1/workspaces/([^/]+)/images/generations$")
 _RE_CREATIVE_ASSETS = re.compile(r"^/v1/workspaces/([^/]+)/creative-assets$")
 _RE_CREATIVE_IMAGE = re.compile(r"^/v1/workspaces/([^/]+)/creative-images/(img_[0-9a-f]{32})/(generate|cancel)$")
 _RE_CREATIVE_DRAFTS = re.compile(r"^/v1/workspaces/([^/]+)/creative-drafts$")
@@ -79,7 +81,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
         if (_RE_CATALOG.fullmatch(path) or _RE_CATALOG_ACTION.fullmatch(path)
                 or _RE_CREATIVE_IMAGE.fullmatch(path) or _RE_CREATIVE_ASSETS.fullmatch(path)
                 or _RE_CREATIVE_DRAFT_DETAIL.fullmatch(path) or _RE_CREATIVE_DRAFTS.fullmatch(path)
-                or _RE_CREATIVE_DRAFT_PREVIEW.fullmatch(path)):
+                or _RE_CREATIVE_DRAFT_PREVIEW.fullmatch(path)
+                or _RE_IMAGES_GENERATIONS.fullmatch(path) or path == "/v1/models/image"):
             self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
@@ -203,6 +206,11 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 actor_id = self._require_actor()
                 items = self.service.list_workspaces(actor_id)
                 self._send_json(200, {"items": items, "request_id": request_id})
+                return
+
+            if path == "/v1/models/image":
+                self._require_actor()
+                self._send_json(200, {**list_image_models(), "request_id": request_id})
                 return
 
             m_list = _RE_OFFERINGS.match(path)
@@ -439,6 +447,19 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 ws_id = m_ai_rev.group(1)
                 body = self._read_json_body()
                 item = self.service.run_daily_ai_review(ws_id, actor_id=actor_id, payload=body)
+                self._send_json(200, {"item": item, "request_id": request_id})
+                return
+
+            m_img_gen = _RE_IMAGES_GENERATIONS.match(path)
+            if m_img_gen:
+                actor_id = self._require_actor()
+                ws_id = m_img_gen.group(1)
+                with self.service._tx() as conn:
+                    role = self.service._assert_workspace_access(conn, ws_id, actor_id)
+                if not is_transaction_write_permitted(role):
+                    raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
+                body = self._read_json_body()
+                item = generate_9router_image(body)
                 self._send_json(200, {"item": item, "request_id": request_id})
                 return
 

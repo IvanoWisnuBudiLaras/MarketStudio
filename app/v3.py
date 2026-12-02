@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException
 
 from app.db import init_db, is_postgres_dsn
 from app.domain import DomainError, is_transaction_write_permitted
+from app.image_9router import generate_9router_image, list_image_models
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
 
 
@@ -1001,6 +1002,28 @@ def ai_review_config(request: Request, workspace_id: str, principal: str = Depen
     result = request.app.state.service.get_ai_review_config(
         workspace_id, actor_id=principal
     )
+    return reply(request, 200, item=result)
+
+
+@app.get("/v1/models/image")
+def image_models(request: Request, principal: str = Depends(actor)):
+    return reply(request, 200, **list_image_models())
+
+
+@app.post(
+    "/v1/workspaces/{workspace_id}/images/generations",
+    response_model=Item,
+    status_code=200,
+    openapi_extra=body_schema("prompt", "model", "size", "n"),
+)
+def generate_workspace_image(
+    request: Request,
+    workspace_id: str,
+    principal: str = Depends(actor),
+    data: dict = Depends(payload),
+):
+    _require_write_role(request.app.state.service, workspace_id, principal)
+    result = generate_9router_image(data)
     return reply(request, 200, item=result)
 
 
