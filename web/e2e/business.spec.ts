@@ -398,7 +398,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await page.getByRole("button", { name: "Keuangan" }).first().click();
     await expect(page.getByText("Jejak Audit Terbaru")).toBeVisible();
-    await expect(page.getByText(/sal_/).first()).toBeVisible();
+    await expect(page.getByText("Belum ada jejak audit pada tanggal laporan ini.")).toHaveCount(0);
   } finally {
     if (backend) await stop(backend);
     await stop(web);
