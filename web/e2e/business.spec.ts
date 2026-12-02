@@ -297,3 +297,112 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("daily report 503 shows unavailable and retry recovers valid zero and populated report", async ({ page }, testInfo) => {
+  const dir = mkdtempSync(join(tmpdir(), "marketstudio-e2e-4f-"));
+  const db = join(dir, "business.sqlite3");
+  const identities = join(dir, "identities.json");
+  const secret = randomBytes(32).toString("hex");
+  writeFileSync(identities, JSON.stringify({ "owner-4f": secret }), { mode: 0o600 });
+  const apiPort = await freePort();
+  const webPort = await freePort();
+  const origin = `http://127.0.0.1:${webPort}`;
+  const env = {
+    ...process.env,
+    MARKETSTUDIO_ENV: "test",
+    MARKETSTUDIO_V3_SQLITE: db,
+    MARKETSTUDIO_V3_IDENTITIES: identities,
+    MARKETSTUDIO_V3_API_PORT: String(apiPort),
+  };
+  let backend: ChildProcess | undefined;
+  const web = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)], {
+    env,
+    stdio: "inherit",
+  });
+  try {
+    backend = spawn(python, ["-m", "uvicorn", "app.v3:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
+      cwd: root,
+      env,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${apiPort}/health`).catch(() => null))?.status, {
+      timeout: 30_000,
+    }).toBe(200);
+    await expect.poll(async () => (await fetch(`${origin}/`).catch(() => null))?.status, {
+      timeout: 30_000,
+    }).toBe(200);
+
+    await page.goto(origin);
+    await login(page, "owner-4f", secret);
+    await page.getByLabel("Nama usaha").fill("Usaha Uji 4F");
+    await page.getByRole("button", { name: "Buat ruang kerja" }).click();
+    await expect(page.getByRole("heading", { name: "Usaha Uji 4F" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Produk" }).first().click();
+    await page.getByRole("textbox", { name: "Nama produk / layanan" }).fill("Jasa Uji");
+    await page.getByLabel("Satuan", { exact: true }).fill("sesi");
+    await page.getByLabel("Harga jual per satuan (Rp)").fill("50000");
+    await page.getByRole("button", { name: "Simpan produk" }).click();
+    await expect(page.getByText("Jasa Uji").first()).toBeVisible();
+
+    await page.getByRole("button", { name: "Penjualan" }).first().click();
+    const sale = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
+    await sale.getByLabel("Jumlah").fill("1");
+    await sale.getByLabel("Total penjualan (Rp)").fill("50000");
+    await sale.getByRole("button", { name: "Catat penjualan" }).click();
+
+    await page.getByRole("button", { name: "Ringkasan" }).first().click();
+    await expect(page.getByText(/Rp\s?50\.000/).first()).toBeVisible();
+
+    const dateInput = page.locator('input[type="date"]').first();
+    const todayDate = await dateInput.inputValue();
+
+    let failDaily = true;
+    await page.route("**/reports/daily**", async (route) => {
+      if (failDaily) {
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ detail: "Service Unavailable" }),
+        });
+      } else {
+        await route.continue();
+      }
+    });
+
+    await dateInput.fill("2020-01-01");
+    await expect(page.getByRole("button", { name: "Muat ulang data usaha" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Persediaan" }).first().click();
+    await expect(page.getByText("Mutasi Stok Periode Ini")).toBeVisible();
+    await expect(page.getByText("Belum tersedia").first()).toBeVisible();
+    await expect(page.getByText("Belum ada mutasi stok pada tanggal laporan ini.")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Keuangan" }).first().click();
+    await expect(page.getByText("Jejak Audit Terbaru")).toBeVisible();
+    await expect(page.getByText("Belum tersedia").first()).toBeVisible();
+    await expect(page.getByText(/Rp\s?0/)).toHaveCount(0);
+
+    failDaily = false;
+    await page.getByRole("button", { name: "Coba lagi" }).first().click();
+    await expect(page.getByText(/Rp\s?0/).first()).toBeVisible();
+    await expect(page.getByText("Belum ada pergerakan kas pada tanggal ini.")).toBeVisible();
+    await expect(page.getByText("Belum ada jejak audit pada tanggal laporan ini.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Persediaan" }).first().click();
+    await expect(page.getByText("Belum ada mutasi stok pada tanggal laporan ini.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Ringkasan" }).first().click();
+    await page.locator('input[type="date"]').first().fill(todayDate);
+    await expect(page.getByText(/Rp\s?50\.000/).first()).toBeVisible();
+
+    await page.getByRole("button", { name: "Keuangan" }).first().click();
+    await expect(page.getByText("Jejak Audit Terbaru")).toBeVisible();
+    await expect(page.getByText("Belum ada jejak audit pada tanggal laporan ini.")).toHaveCount(0);
+  } finally {
+    if (backend) await stop(backend);
+    await stop(web);
+    rmSync(dir, { recursive: true, force: true });
+    void testInfo;
+  }
+});

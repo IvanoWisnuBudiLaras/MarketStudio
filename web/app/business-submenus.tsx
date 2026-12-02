@@ -1229,15 +1229,51 @@ export function ProdukSubmenuView({
   );
 }
 
+function ReportStatusBox({
+  loading,
+  error,
+  onRetry,
+  unavailableMessage = "Data laporan harian belum tersedia.",
+}: {
+  loading?: boolean;
+  error?: string;
+  onRetry?: () => void;
+  unavailableMessage?: string;
+}) {
+  if (loading) {
+    return (
+      <div className="state-box" aria-busy="true">
+        <p role="status" className="text-sm text-[var(--text-muted)]">Memuat laporan harian…</p>
+      </div>
+    );
+  }
+  return (
+    <div className={`state-box ${error ? "error" : "empty"}`} role={error ? "alert" : "status"}>
+      <p className="text-sm font-medium">{error || unavailableMessage}</p>
+      {onRetry && (
+        <button type="button" className="btn-secondary" onClick={onRetry}>
+          Coba lagi
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function PembelianSubmenuView({
   offerings,
   profile,
   report,
+  loadingReport,
+  reportError,
+  onRetryReport,
   save,
 }: {
   offerings: Offering[];
   profile: WorkspaceProfile | null;
   report?: DailyReport;
+  loadingReport?: boolean;
+  reportError?: string;
+  onRetryReport?: () => void;
   save: (endpoint: string, body: object) => Promise<void>;
 }) {
   const inventoryOfferings = offerings.filter((o) => o.requires_stock_movement);
@@ -1283,7 +1319,14 @@ export function PembelianSubmenuView({
 
         <div className="col-span-8">
           <Panel title={`Riwayat Pembelian (${report?.period.date ?? "Hari ini"})`}>
-            {!purchases.length ? (
+            {!report ? (
+              <ReportStatusBox
+                loading={loadingReport}
+                error={reportError}
+                onRetry={onRetryReport}
+                unavailableMessage="Riwayat pembelian belum tersedia karena laporan harian gagal dimuat."
+              />
+            ) : !purchases.length ? (
               <div className="state-box empty">
                 <p className="text-sm font-medium">Belum ada pembelian tercatat pada tanggal ini.</p>
               </div>
@@ -1321,10 +1364,16 @@ export function PembelianSubmenuView({
 export function PenjualanSubmenuView({
   offerings,
   report,
+  loadingReport,
+  reportError,
+  onRetryReport,
   save,
 }: {
   offerings: Offering[];
   report?: DailyReport;
+  loadingReport?: boolean;
+  reportError?: string;
+  onRetryReport?: () => void;
   save: (endpoint: string, body: object) => Promise<void>;
 }) {
   const sales = report?.drill_down.sales ?? [];
@@ -1356,7 +1405,14 @@ export function PenjualanSubmenuView({
 
         <div className="col-span-8">
           <Panel title={`Riwayat Penjualan (${report?.period.date ?? "Hari ini"})`}>
-            {!sales.length ? (
+            {!report ? (
+              <ReportStatusBox
+                loading={loadingReport}
+                error={reportError}
+                onRetry={onRetryReport}
+                unavailableMessage="Riwayat penjualan belum tersedia karena laporan harian gagal dimuat."
+              />
+            ) : !sales.length ? (
               <div className="state-box empty">
                 <p className="text-sm font-medium">Belum ada penjualan tercatat pada tanggal ini.</p>
               </div>
@@ -1401,11 +1457,17 @@ export function PersediaanFefoSubmenuView({
   batches,
   profile,
   report,
+  loadingReport,
+  reportError,
+  onRetryReport,
 }: {
   offerings: Offering[];
   batches: InventoryBatch[];
   profile: WorkspaceProfile | null;
   report?: DailyReport;
+  loadingReport?: boolean;
+  reportError?: string;
+  onRetryReport?: () => void;
 }) {
   const inventoryItems = offerings.filter((o) => o.requires_stock_movement);
   const tracksExpiry = Boolean(profile?.has_expiry);
@@ -1434,7 +1496,9 @@ export function PersediaanFefoSubmenuView({
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)] font-medium">Total Nilai Persediaan</span>
-          <span className="kpi-value tabular-nums">{idr(report?.ending_inventory.total_value_idr ?? 0)}</span>
+          <span className="kpi-value tabular-nums">
+            {report ? idr(report.ending_inventory.total_value_idr) : loadingReport ? "Memuat…" : "Belum tersedia"}
+          </span>
         </div>
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)] font-medium">Produk Berstok Aktif</span>
@@ -1503,7 +1567,9 @@ export function PersediaanFefoSubmenuView({
       </Panel>
 
       <Panel title="Mutasi Stok Periode Ini">
-        {!movements.length ? (
+        {loadingReport || reportError || !report ? (
+          <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
+        ) : !movements.length ? (
           <p className="text-xs text-[var(--text-muted)]">Belum ada mutasi stok pada tanggal laporan ini.</p>
         ) : (
           <div className="overflow-x-auto">
@@ -1542,7 +1608,17 @@ export function PersediaanFefoSubmenuView({
   );
 }
 
-export function KeuanganSubmenuView({ report }: { report?: DailyReport }) {
+export function KeuanganSubmenuView({
+  report,
+  loadingReport,
+  reportError,
+  onRetryReport,
+}: {
+  report?: DailyReport;
+  loadingReport?: boolean;
+  reportError?: string;
+  onRetryReport?: () => void;
+}) {
   const cashRows = report?.drill_down.cash_movements ?? [];
   const audits = report?.drill_down.audit_events ?? [];
 
@@ -1567,26 +1643,39 @@ export function KeuanganSubmenuView({ report }: { report?: DailyReport }) {
       <div className="grid gap-4 sm:grid-cols-4">
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Omzet <HelpTip term="Omzet" /></span>
-          <span className="kpi-value tabular-nums">{idr(report?.revenue_idr ?? 0)}</span>
+          <span className="kpi-value tabular-nums">
+            {report ? idr(report.revenue_idr) : loadingReport ? "Memuat…" : "Belum tersedia"}
+          </span>
         </div>
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Laba Kotor <HelpTip term="Laba" /></span>
-          <span className="kpi-value tabular-nums">{idr(report?.gross_profit_idr)}</span>
+          <span className="kpi-value tabular-nums">
+            {report ? idr(report.gross_profit_idr) : loadingReport ? "Memuat…" : "Belum tersedia"}
+          </span>
         </div>
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Kas Masuk / Keluar</span>
           <span className="text-sm font-bold tabular-nums mt-1">
-            +{idr(report?.cash_in_idr ?? 0)} / -{idr(report?.cash_out_idr ?? 0)}
+            {report ? `+${idr(report.cash_in_idr)} / -${idr(report.cash_out_idr)}` : loadingReport ? "Memuat…" : "Belum tersedia"}
           </span>
         </div>
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Arus Kas Bersih</span>
-          <span className="kpi-value tabular-nums">{idr(report?.net_cash_flow_idr ?? 0)}</span>
+          <span className="kpi-value tabular-nums">
+            {report ? idr(report.net_cash_flow_idr) : loadingReport ? "Memuat…" : "Belum tersedia"}
+          </span>
         </div>
       </div>
 
       <Panel title="Buku Kas Operasional (Cash Movements)">
-        {!cashRows.length ? (
+        {!report ? (
+          <ReportStatusBox
+            loading={loadingReport}
+            error={reportError}
+            onRetry={onRetryReport}
+            unavailableMessage="Data buku kas belum tersedia karena laporan harian gagal dimuat."
+          />
+        ) : !cashRows.length ? (
           <div className="state-box empty">
             <p className="text-sm font-medium">Belum ada pergerakan kas pada tanggal ini.</p>
           </div>
@@ -1625,8 +1714,12 @@ export function KeuanganSubmenuView({ report }: { report?: DailyReport }) {
         )}
       </Panel>
 
-      {audits.length > 0 && (
-        <Panel title="Jejak Audit Terbaru">
+      <Panel title="Jejak Audit Terbaru">
+        {loadingReport || reportError || !report ? (
+          <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
+        ) : !audits.length ? (
+          <p className="text-xs text-[var(--text-muted)]">Belum ada jejak audit pada tanggal laporan ini.</p>
+        ) : (
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
@@ -1647,8 +1740,8 @@ export function KeuanganSubmenuView({ report }: { report?: DailyReport }) {
               </tbody>
             </table>
           </div>
-        </Panel>
-      )}
+        )}
+      </Panel>
     </div>
   );
 }
