@@ -349,10 +349,10 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
     const sale = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
     await sale.getByLabel("Jumlah").fill("1");
     await sale.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(page.getByText("Rp50.000").first()).toBeVisible();
+    await expect(page.getByText(/Rp\s?50\.000/).first()).toBeVisible();
 
     await page.getByRole("button", { name: "Ringkasan" }).first().click();
-    await expect(page.getByText("Rp50.000").first()).toBeVisible();
+    await expect(page.getByText(/Rp\s?50\.000/).first()).toBeVisible();
 
     const dateInput = page.locator('input[type="date"]').first();
     const todayDate = await dateInput.inputValue();
@@ -372,7 +372,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await dateInput.fill("2020-01-01");
     await expect(page.getByRole("button", { name: "Muat ulang data usaha" })).toBeVisible();
-    await expect(page.getByText("Rp50.000")).toHaveCount(0);
+    await expect(page.getByText(/Rp\s?50\.000/)).toHaveCount(0);
 
     await page.getByRole("button", { name: "Keuangan" }).first().click();
     await expect(page.getByText("Belum tersedia").first()).toBeVisible();
@@ -385,7 +385,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await page.getByRole("button", { name: "Ringkasan" }).first().click();
     await page.locator('input[type="date"]').first().fill(todayDate);
-    await expect(page.getByText("Rp50.000").first()).toBeVisible();
+    await expect(page.getByText(/Rp\s?50\.000/).first()).toBeVisible();
   } finally {
     if (backend) await stop(backend);
     await stop(web);
