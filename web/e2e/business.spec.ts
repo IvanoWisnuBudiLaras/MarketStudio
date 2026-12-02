@@ -340,7 +340,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await page.getByRole("button", { name: "Produk" }).first().click();
     await page.getByRole("textbox", { name: "Nama produk / layanan" }).fill("Jasa Uji");
-    await page.getByLabel("Harga jual (Rp)").fill("50000");
+    await page.locator('input[name="selling_price_idr"]').fill("50000");
     await page.getByRole("button", { name: "Simpan produk" }).click();
     await expect(page.getByText("Jasa Uji").first()).toBeVisible();
 
