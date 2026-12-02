@@ -442,45 +442,19 @@ class WorkbookPersistenceTest(unittest.TestCase):
 class PostgresWorkbookRuntimeTest(unittest.TestCase):
     """Optional live PostgreSQL 17 runtime contract test for FastAPI workbook persistence."""
 
-    _DOMAIN_TABLES = (
-        "v3_pending_business_names",
-        "v3_batch_expiry",
-        "v3_workspace_profiles",
-        "v3_workbooks",
-        "v3_worksheets",
-        "auth_rate_limits",
-        "password_reset_tokens",
-        "email_verification_tokens",
-        "tax_identities",
-        "users",
-        "pricing_decisions",
-        "audit_events",
-        "idempotency_keys",
-        "cash_movements",
-        "sale_lines",
-        "sales",
-        "stock_movements",
-        "inventory_pools",
-        "inventory_batches",
-        "purchases",
-        "offerings",
-        "workspace_memberships",
-        "workspaces",
-        "sessions",
-    )
-
     def setUp(self) -> None:
         self.pg_url = PG_TEST_URL
         apply_migrations(self.pg_url)
-        with db_transaction(database_url=self.pg_url) as conn:
-            conn.execute(f"TRUNCATE TABLE {', '.join(self._DOMAIN_TABLES)}")
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
+        suffix = secrets.token_hex(6)
+        self.tenant_a = f"pg_wb_a_{suffix}"
+        self.tenant_b = f"pg_wb_b_{suffix}"
         self.credentials = {
-            "pg_tenant_a": secrets.token_urlsafe(32),
-            "pg_tenant_b": secrets.token_urlsafe(32),
+            self.tenant_a: secrets.token_urlsafe(32),
+            self.tenant_b: secrets.token_urlsafe(32),
         }
         identities = root / "identities.json"
         identities.touch(mode=0o600)
@@ -498,10 +472,20 @@ class PostgresWorkbookRuntimeTest(unittest.TestCase):
         for stray in ("MARKETSTUDIO_V3_SQLITE", "MARKETSTUDIO_DATABASE_URL"):
             os.environ.pop(stray, None)
 
-        self.client = self.enterContext(TestClient(app, raise_server_exceptions=False))
+        self._created_workspaces: list[str] = []
+        self.addCleanup(self._cleanup_test_rows)
 
-    def _headers_for(self, identity: str) -> dict[str, str]:
-        res = self.client.post(
+    def _cleanup_test_rows(self) -> None:
+        with db_transaction(database_url=self.pg_url) as conn:
+            for ws_id in self._created_workspaces:
+                conn.execute("DELETE FROM workspaces WHERE workspace_id = ?", (ws_id,))
+            conn.execute(
+                "DELETE FROM sessions WHERE actor_id IN (?, ?)",
+                (self.tenant_a, self.tenant_b),
+            )
+
+    def _headers_for(self, client: TestClient, identity: str) -> dict[str, str]:
+        res = client.post(
             "/v1/sessions",
             json={"actor_id": identity, "passcode": self.credentials[identity]},
         )
@@ -509,21 +493,6 @@ class PostgresWorkbookRuntimeTest(unittest.TestCase):
         return {"X-Session-Token": res.json()["item"]["token"]}
 
     def test_pg_fastapi_workbook_cas_isolation_restart_and_no_ledger_mutation(self) -> None:
-        headers_a = self._headers_for("pg_tenant_a")
-        headers_b = self._headers_for("pg_tenant_b")
-        ws_a = self.client.post("/v1/workspaces", headers=headers_a, json={"name": "PG Usaha A"}).json()["item"]["workspace_id"]
-        path_a = f"/v1/workspaces/{ws_a}/workbook"
-
-        # Initial load reflects PostgreSQL runtime & deferred linked projections
-        init_res = self.client.get(path_a, headers=headers_a)
-        self.assertEqual(init_res.status_code, 200, init_res.text)
-        self.assertEqual(init_res.json()["item"]["revision"], 0)
-        self.assertEqual(init_res.json()["item"]["linked_projections_status"], "deferred")
-
-        # Cross-tenant denial (404)
-        self.assertEqual(self.client.get(path_a, headers=headers_b).status_code, 404)
-
-        # Save multi-sheet custom workbook with cross-sheet formulas
         payload = {
             "workbook": {
                 "sheetOrder": ["lembar-kustom", "skenario-pg"],
@@ -542,45 +511,89 @@ class PostgresWorkbookRuntimeTest(unittest.TestCase):
             },
             "revision": 0,
         }
-        saved = self.client.put(path_a, headers=headers_a, json=payload)
-        self.assertEqual(saved.status_code, 200, saved.text)
-        self.assertEqual(saved.json()["item"], {"revision": 1})
 
-        # Idempotent replay & stale CAS rejection
-        self.assertEqual(self.client.put(path_a, headers=headers_a, json=payload).status_code, 200)
-        stale_payload = {
-            "workbook": {
-                "sheetOrder": ["lembar-kustom"],
-                "sheets": {"lembar-kustom": {"id": "lembar-kustom", "name": "Lembar Kustom", "cellData": {}}},
-            },
-            "revision": 0,
-        }
-        self.assertEqual(self.client.put(path_a, headers=headers_a, json=stale_payload).status_code, 409)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            headers_a = self._headers_for(client, self.tenant_a)
+            headers_b = self._headers_for(client, self.tenant_b)
+            ws_res = client.post(
+                "/v1/workspaces",
+                headers=headers_a,
+                json={"name": f"PG Usaha {self.tenant_a[-6:]}"},
+            )
+            self.assertEqual(ws_res.status_code, 201, ws_res.text)
+            ws_a = ws_res.json()["item"]["workspace_id"]
+            self._created_workspaces.append(ws_a)
+            path_a = f"/v1/workspaces/{ws_a}/workbook"
 
-        # Linked business sheet write rejected
-        linked_attempt = {
-            "workbook": {
-                "sheetOrder": ["penjualan"],
-                "sheets": {"penjualan": {"id": "penjualan", "name": "Penjualan", "cellData": {"0": {"0": {"v": 999}}}}},
-            },
-            "revision": 1,
-        }
-        self.assertEqual(self.client.put(path_a, headers=headers_a, json=linked_attempt).status_code, 422)
+            # Initial load reflects PostgreSQL runtime & deferred linked projections
+            init_res = client.get(path_a, headers=headers_a)
+            self.assertEqual(init_res.status_code, 200, init_res.text)
+            self.assertEqual(init_res.json()["item"]["revision"], 0)
+            self.assertEqual(init_res.json()["item"]["linked_projections_status"], "deferred")
 
-        # Non-owner member read-only (403 on PUT) then revoked (404)
-        app.state.service.add_membership(ws_a, "pg_tenant_b", role="member")
-        self.assertFalse(self.client.get(path_a, headers=headers_b).json()["item"]["can_edit"])
-        self.assertEqual(self.client.put(path_a, headers=headers_b, json=stale_payload).status_code, 403)
-        app.state.service.revoke_membership(ws_a, "pg_tenant_b")
-        self.assertEqual(self.client.get(path_a, headers=headers_b).status_code, 404)
+            # Cross-tenant denial (404 on GET & PUT)
+            self.assertEqual(client.get(path_a, headers=headers_b).status_code, 404)
+            self.assertEqual(client.put(path_a, headers=headers_b, json=payload).status_code, 404)
 
-        # Ledger remains empty
-        with db_transaction(database_url=self.pg_url) as conn:
-            for tbl in ("offerings", "purchases", "sales", "cash_movements"):
-                cnt = int(conn.execute(f"SELECT COUNT(*) AS c FROM {tbl} WHERE workspace_id = ?", (ws_a,)).fetchone()["c"])
-                self.assertEqual(cnt, 0)
+            # Save multi-sheet custom workbook with cross-sheet formulas
+            saved = client.put(path_a, headers=headers_a, json=payload)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json()["item"], {"revision": 1})
 
-        # Restart FastAPI app against same PostgreSQL 17 database and verify roundtrip
+            # Idempotent replay & stale CAS rejection
+            replay = client.put(path_a, headers=headers_a, json=payload)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json()["item"], {"revision": 1})
+
+            stale_payload = {
+                "workbook": {
+                    "sheetOrder": ["lembar-kustom"],
+                    "sheets": {"lembar-kustom": {"id": "lembar-kustom", "name": "Lembar Kustom", "cellData": {}}},
+                },
+                "revision": 0,
+            }
+            stale_res = client.put(path_a, headers=headers_a, json=stale_payload)
+            self.assertEqual(stale_res.status_code, 409, stale_res.text)
+            self.assertEqual(stale_res.json()["code"], "workbook_conflict")
+
+            # Linked business sheet write rejected
+            linked_attempt = {
+                "workbook": {
+                    "sheetOrder": ["penjualan"],
+                    "sheets": {"penjualan": {"id": "penjualan", "name": "Penjualan", "cellData": {"0": {"0": {"v": 999}}}}},
+                },
+                "revision": 1,
+            }
+            linked_res = client.put(path_a, headers=headers_a, json=linked_attempt)
+            self.assertEqual(linked_res.status_code, 422, linked_res.text)
+            self.assertEqual(linked_res.json()["code"], "linked_sheet_read_only")
+
+            # Non-owner member read-only (403 on PUT) then revoked (404)
+            app.state.service.add_membership(ws_a, self.tenant_b, role="member")
+            self.assertFalse(client.get(path_a, headers=headers_b).json()["item"]["can_edit"])
+            self.assertEqual(client.put(path_a, headers=headers_b, json=stale_payload).status_code, 403)
+            app.state.service.revoke_membership(ws_a, self.tenant_b)
+            self.assertEqual(client.get(path_a, headers=headers_b).status_code, 404)
+            self.assertEqual(client.put(path_a, headers=headers_b, json=stale_payload).status_code, 404)
+
+            # Ledger remains empty
+            with db_transaction(database_url=self.pg_url) as conn:
+                for tbl in (
+                    "offerings",
+                    "purchases",
+                    "sales",
+                    "sale_lines",
+                    "inventory_batches",
+                    "inventory_pools",
+                    "stock_movements",
+                    "cash_movements",
+                ):
+                    cnt = int(
+                        conn.execute(f"SELECT COUNT(*) AS c FROM {tbl} WHERE workspace_id = ?", (ws_a,)).fetchone()["c"]
+                    )
+                    self.assertEqual(cnt, 0)
+
+        # Cold restart FastAPI app against same PostgreSQL 17 database and verify roundtrip
         with TestClient(app, raise_server_exceptions=False) as fresh_client:
             reloaded = fresh_client.get(path_a, headers=headers_a)
             self.assertEqual(reloaded.status_code, 200, reloaded.text)
