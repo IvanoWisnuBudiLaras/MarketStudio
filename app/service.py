@@ -1474,6 +1474,13 @@ class BaselineService:
                 line_cost_status = "open"
 
                 if off["requires_stock_movement"]:
+                    if line.direct_cost_idr is not None:
+                        raise DomainError(
+                            422,
+                            "validation_error",
+                            "Biaya langsung aktual hanya didukung untuk penjualan jasa atau non-stok.",
+                            {"direct_cost_idr": "Biaya langsung aktual tidak berlaku untuk barang berstok."},
+                        )
                     max_mov = conn.execute(
                         "SELECT MAX(occurred_at) AS max_ts FROM stock_movements WHERE workspace_id = ? AND offering_id = ?",
                         (workspace_id, line.offering_id),
@@ -1572,9 +1579,15 @@ class BaselineService:
                         ),
                     )
                 else:
-                    # Service / uncosted line: no stock movement, cost explicitly open
-                    sale_cogs_status = "open"
-                    total_cogs_idr = None
+                    # Service / non-stock line: no stock movement, use actual direct_cost_idr if provided
+                    if line.direct_cost_idr is not None:
+                        line_cogs_idr = line.direct_cost_idr
+                        line_cost_status = "assessed"
+                        if total_cogs_idr is not None:
+                            total_cogs_idr += line_cogs_idr
+                    else:
+                        sale_cogs_status = "open"
+                        total_cogs_idr = None
 
                 line_id = f"lin_{uuid.uuid4().hex[:12]}"
                 line_results.append(
