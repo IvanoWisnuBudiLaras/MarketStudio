@@ -5,33 +5,24 @@ Branch PR: `IvanoWisnuBudiLaras/dovekie` (PR #91)
 
 ## P0 — Wajib Lulus
 
-- [x] **Baseline & Stack**: Next.js 16 / React 19 / TypeScript, Python FastAPI, PostgreSQL 17 via Docker (`http://127.0.0.1:3103` / `8103` / `5435`), autentikasi cookie HttpOnly.
+- [x] **Baseline & Stack**:
+  - Bukti: `docker-compose.yml`, `web/package.json` (Next.js 16.4.6, React 19.3.1, TypeScript 7.0.2), `app/` (FastAPI + PostgreSQL 17).
+  - Uji: Docker stack terisolasi (`http://127.0.0.1:3103` / `8103` / `5435`) merespons HTTP 200.
 - [x] **Design Tokens & Tema**:
-  - [x] Ocean Teal (`#071B2B`, `#167D8D`, `#B9E4E8`, `#EEEEEE`)
-  - [x] Warm Monochrome (`#242424`, `#525252`, `#D6D3CD`, `#F5F2EB`)
-  - [x] Pastel Playful (`#FFEFD2`, `#6AB0AF`, `#F5A89A`, `#FFF2A5`, `#FFFFFF`) dengan kontras WCAG AA (`#2F6F6E`) & panel AI Dark Mode non-biru
-  - [x] Light / Dark / System Mode dengan persistensi `localStorage`
+  - Ocean Teal (`#071B2B`, `#167D8D`, `#B9E4E8`, `#EEEEEE`): `web/app/style.css` (`[data-theme-preset="ocean-teal"]`), `web/app/theme.tsx`.
+  - Warm Monochrome (`#242424`, `#525252`, `#D6D3CD`, `#F5F2EB`): `web/app/style.css` (`[data-theme-preset="warm-monochrome"]`), `web/app/theme.tsx`.
+  - Pastel Playful (`#FFEFD2`, `#6AB0AF`, `#F5A89A`, `#FFF2A5`, `#FFFFFF`) dengan kontras WCAG AA (`--brand: #2F6F6E`, `--sidebar-active-bg: #2F6F6E`) & panel AI Dark Mode non-biru: `web/app/style.css` (`[data-theme-preset="pastel-playful"]`), `web/app/theme.tsx`.
+  - Light / Dark / System Mode dengan persistensi `localStorage`: `web/app/theme.tsx`.
 - [x] **Authentication & Onboarding**:
-  - [x] Split-screen login desktop (panel kiri biru + logo kucing resmi, panel kanan form tanpa outer card)
-  - [x] Registrasi dengan nama pengguna, nama usaha, NPWP wajib, email, password
-  - [x] Onboarding adaptif (sektor usaha, barang/jasa/keduanya, produksi/reseller, persediaan, bahan baku, kedaluwarsa)
+  - Bukti: `web/app/auth-onboarding.tsx` (split-screen login, registrasi dengan NPWP wajib, onboarding adaptif).
+  - Uji: GitHub CI `V3 production slice` (`e2e/auth.spec.ts`) PASS.
 - [x] **App Shell & Navigasi**:
-  - [x] Sidebar desktop `240px`, padding halaman desktop `32px`, satu sidebar utama dengan contextual nested navigation
-  - [x] Urutan 6 Studio: Business, Intelligence, Spreadsheet, Creative, Commerce, Social
-  - [x] Usaha Aktif di bagian bawah sidebar (tanpa multi-workspace switcher pada MVP)
-- [x] **Business Studio — Ringkasan & Operasional**:
-  - [x] Independent Bento Grid 12 kolom (4 KPI independen: Omzet, Laba kotor, Margin, Arus kas bersih periode)
-  - [x] Grafik tren omzet & laba kotor + arus kas masuk/keluar tanpa fallback `[0, 0]` atau `null -> 0`
-  - [x] Halaman operasional kanonis: Produk & Jasa, Pembelian, Penjualan, Persediaan (kondisional), Keuangan
+  - Bukti: `web/app/style.css` (`.app-shell` sidebar desktop `240px`, `.studio-main` padding desktop `32px`), `web/app/studio.tsx` (6 Studio, Usaha Aktif di bawah).
+  - Uji: Playwright lintas viewport (`1440`, `1280`, `1024`, `768`, `390` px) `overflow: false`, `Page errors: []`.
+- [x] **Data Visualization (Null-safe)**:
+  - Bukti: `web/app/charts.tsx` (baris 91-101, 180: tidak mengkoersi `gross_profit_idr: null` menjadi `0`), `web/app/business-submenus.tsx` (baris 401-404: tidak memakai fallback `[0, 0]`).
 - [x] **Unified Error Handling System**:
-  - [x] Pemetaan HTTP `400, 401, 403, 404, 405, 408, 409, 410, 413, 415, 422, 429, 500, 502, 503, 504` + offline/network
-  - [x] Mempertahankan pesan validasi spesifik Bahasa Indonesia dari backend (mis. `"Data penjualan tidak valid"`)
-  - [x] Komponen `ErrorState` terintegrasi di `studio.tsx` dengan `role="alert"`, `referenceId`, countdown `Retry-After`, serta recovery action (`401` Masuk Kembali, `422` Periksa Isian, `504` Cek Status Transaksi)
-- [x] **Responsivitas & Aksesibilitas**:
-  - [x] Uji Playwright lintas viewport `1440`, `1280`, `1024`, `768`, `390` px tanpa horizontal overflow (`overflow: false`) dan tanpa `pageerror`
-  - [x] `npm run typecheck` dan `npm run build` lulus
-
-## P1 & P2 — Lanjutan / Opsional
-
-- [x] **P1**: Konsistensi Studio lain (Intelligence, Spreadsheet/Univer, Creative, Commerce, Social) dengan status ketersediaan jujur
-- [x] **P2**: Kombinasi lengkap preset/mode (Ocean Teal, Warm Monochrome, Pastel Playful x Light/Dark/System)
+  - Bukti: `web/app/client.ts` (`ApiError` menyimpan `retryAfterSeconds` & `referenceId`; `formatUserError` memetakan `400..504` ke Bahasa Indonesia sambil mempertahankan pesan validasi backend), `web/app/error-state.tsx` (`ErrorState` dengan `role="alert"`, countdown `Retry-After`, recovery action `401`/`422`/`504`), `web/app/studio.tsx` (merender `<ErrorState />`).
+- [x] **Verifikasi Build & CI**:
+  - `npm run typecheck` & `npm run build` di `web/`: PASS.
+  - GitHub CI PR #91 (`V3 production slice`, `Build application and run test suite`, `Repository checks`): PASS.
