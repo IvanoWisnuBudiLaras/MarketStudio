@@ -1479,13 +1479,13 @@ export function PersediaanFefoSubmenuView({
   const movements = report?.drill_down.stock_movements ?? [];
 
   return (
-    <div className="grid gap-5">
+    <div className="grid gap-5 min-w-0">
       <div>
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="m-0">{tracksExpiry ? "Persediaan (FEFO)" : "Persediaan Stok"}</h1>
           {profile?.has_raw_materials && <span className="status-pill info">Termasuk Bahan Baku</span>}
         </div>
-        <p className="text-sm text-[var(--text-muted)] m-0 mt-1 flex items-center gap-1.5">
+        <p className="text-sm text-[var(--text-muted)] m-0 mt-1 flex flex-wrap items-center gap-1.5">
           {tracksExpiry
             ? "Pemantauan batch fisik berdasarkan tanggal kedaluwarsa terdekat (FEFO) dan valuasi persediaan WA."
             : "Pemantauan jumlah stok batch masuk dan valuasi persediaan WA."}{" "}
@@ -1623,7 +1623,7 @@ export function KeuanganSubmenuView({
   const audits = report?.drill_down.audit_events ?? [];
 
   return (
-    <div className="grid gap-5">
+    <div className="grid gap-5 min-w-0">
       <div>
         <h1 className="m-0">Keuangan &amp; Arus Kas</h1>
         <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
