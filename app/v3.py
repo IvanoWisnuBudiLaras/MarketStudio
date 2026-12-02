@@ -2,6 +2,8 @@
 import json
 import math
 import os
+import queue
+import threading
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -10,11 +12,19 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import anyio
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException
 
+from app.chat_9router import (
+    chat_9router_completion,
+    format_sse_event,
+    list_chat_models,
+    open_9router_chat_stream,
+)
 from app.db import init_db, is_postgres_dsn
 from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
@@ -1025,6 +1035,106 @@ def generate_workspace_image(
     _require_write_role(request.app.state.service, workspace_id, principal)
     result = generate_9router_image(data)
     return reply(request, 200, item=result)
+
+
+def _queue_get_poll(event_queue: queue.Queue[tuple[str, Any]]) -> tuple[str, Any]:
+    return event_queue.get(timeout=0.25)
+
+
+@app.get("/v1/models/chat")
+def chat_models(request: Request, principal: str = Depends(actor)):
+    return reply(request, 200, **list_chat_models())
+
+
+@app.post(
+    "/v1/workspaces/{workspace_id}/chat/completions",
+    status_code=200,
+    openapi_extra=body_schema("messages", "context", "model", "stream", "temperature", "max_tokens"),
+)
+async def workspace_chat_completions(
+    request: Request,
+    workspace_id: str,
+    principal: str = Depends(actor),
+    data: dict = Depends(payload),
+):
+    request_id = request.state.request_id
+    service = request.app.state.service
+    cancel_event = threading.Event()
+    if data.get("stream") is False:
+        result = await anyio.to_thread.run_sync(
+            lambda: chat_9router_completion(
+                service,
+                workspace_id,
+                principal,
+                data,
+                cancel_event=cancel_event,
+                request_id=request_id,
+            )
+        )
+        return reply(request, 200, item=result)
+
+    session = await anyio.to_thread.run_sync(
+        lambda: open_9router_chat_stream(
+            service,
+            workspace_id,
+            principal,
+            data,
+            cancel_event=cancel_event,
+            request_id=request_id,
+        )
+    )
+
+    async def event_stream():
+        event_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        def _producer() -> None:
+            try:
+                for ev_name, ev_data in session.iter_events():
+                    event_queue.put(("event", format_sse_event(ev_name, ev_data)))
+            except Exception:  # pragma: no cover - defensive guard
+                event_queue.put(
+                    (
+                        "event",
+                        format_sse_event(
+                            "error",
+                            {
+                                "code": "chat_provider_failed",
+                                "message": "Stream chat terhenti karena kesalahan internal.",
+                                "status_code": 500,
+                                "request_id": request_id,
+                            },
+                        ),
+                    )
+                )
+            finally:
+                event_queue.put(("end", None))
+
+        worker = threading.Thread(target=_producer, daemon=True)
+        worker.start()
+        try:
+            while True:
+                if await request.is_disconnected():
+                    session.abort()
+                    break
+                try:
+                    kind, item = await anyio.to_thread.run_sync(_queue_get_poll, event_queue)
+                except queue.Empty:
+                    continue
+                if kind == "event":
+                    yield item
+                else:
+                    break
+        finally:
+            session.close()
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(worker.join, 2.0)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        background=BackgroundTask(session.close),
+    )
 
 
 def validate_worksheet(data: dict) -> tuple[int, str]:
