@@ -32,7 +32,7 @@ import {
   type WorkspaceProfile,
 } from "./client";
 import { CashflowBarChart, MiniSparkline, SalesTrendChart } from "./charts";
-import { HelpTip } from "./glossary";
+import { HelpTip, trapTabKey } from "./glossary";
 import { Panel } from "./panel";
 
 export type BusinessSubmenu =
@@ -440,7 +440,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
               aria-label={`Tanggal (${workspace.timezone})`}
               value={date}
               onChange={(e) => e.target.value && onDateChange(e.target.value)}
-              className="!border-0 !p-0 !min-h-[30px] !w-auto text-xs bg-transparent"
+              className="!border-0 !p-0 !min-h-[44px] !w-auto text-xs bg-transparent"
             />
           </label>
         </div>
@@ -457,7 +457,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                 Periode {date} ({workspace.timezone}) · Status pajak:{" "}
                 <span className="status-pill neutral">Belum dinilai</span>
               </p>
-              <button type="button" className="btn-secondary !min-h-[32px] !py-1 !px-2.5 text-xs" onClick={onRetryReport}>
+              <button type="button" className="btn-secondary !py-1 !px-3 text-xs" onClick={onRetryReport}>
                 Muat ulang
               </button>
             </div>
@@ -890,6 +890,7 @@ export function ProdukSubmenuView({
   const [busyId, setBusyId] = useState("");
   const priceRunning = useRef(false);
   const archiveRunning = useRef(false);
+  const priceModalRef = useRef<HTMLDivElement>(null);
   const priceInputRef = useRef<HTMLInputElement>(null);
   const priceTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -901,7 +902,9 @@ export function ProdukSubmenuView({
         setEditingPrice(null);
         setPriceError("");
         priceTriggerRef.current?.focus();
+        return;
       }
+      trapTabKey(e, priceModalRef.current);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1083,7 +1086,7 @@ export function ProdukSubmenuView({
                             {!o.is_archived && (
                               <button
                                 type="button"
-                                className="btn-secondary !min-h-[34px] !px-2.5 text-xs"
+                                className="btn-secondary !px-3 text-xs"
                                 onClick={(e) => {
                                   priceTriggerRef.current = e.currentTarget;
                                   setPriceError("");
@@ -1096,7 +1099,7 @@ export function ProdukSubmenuView({
                             )}
                             <button
                               type="button"
-                              className="btn-secondary !min-h-[34px] !px-2.5 text-xs"
+                              className="btn-secondary !px-3 text-xs"
                               disabled={busyId === o.offering_id}
                               onClick={() => toggleArchive(o, !o.is_archived)}
                             >
@@ -1124,7 +1127,7 @@ export function ProdukSubmenuView({
             priceTriggerRef.current?.focus();
           }}
         >
-          <div role="dialog" aria-modal="true" aria-label={`Ubah harga ${editingPrice.name}`} className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div ref={priceModalRef} role="dialog" aria-modal="true" aria-label={`Ubah harga ${editingPrice.name}`} className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h2 className="m-0 mb-2">Ubah Harga — {editingPrice.name}</h2>
             <p className="text-xs text-[var(--text-muted)] mb-4">
               Perubahan harga hanya berlaku untuk transaksi baru; transaksi historis tidak berubah.

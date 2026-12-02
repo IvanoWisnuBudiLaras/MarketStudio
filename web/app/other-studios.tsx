@@ -101,10 +101,10 @@ export function IntelligenceStudioView({
     api<{ items: typeof snapshots }>(`${path}/price-benchmarks/snapshots`, token)
       .then((res) => {
         setSnapshots(res.items);
-        if (res.items[0] && !benchSnapId) setBenchSnapId(res.items[0].snapshot_id);
+        setBenchSnapId((prev) => prev || res.items[0]?.snapshot_id || "");
       })
       .catch((err) => setBenchError(formatUserError(err)));
-  }, [submenu, path, token, benchSnapId]);
+  }, [submenu, path, token]);
 
   async function runSimulation(e: FormEvent) {
     e.preventDefault();
@@ -347,21 +347,33 @@ export function CreativeStudioView({
   const [drafts, setDrafts] = useState<{ draft_id: string; title: string; headline: string; caption: string; status: string; version: number }[]>([]);
   const [previewUrl, setPreviewUrl] = useState("");
   const [previewBusyId, setPreviewBusyId] = useState("");
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [rev, setRev] = useState(0);
   const previewRunning = useRef(false);
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
     Promise.all([
       api<{ items: typeof assets }>(`${path}/creative-assets`, token),
       api<{ items: typeof drafts }>(`${path}/creative-drafts`, token),
     ])
       .then(([a, d]) => {
+        if (!active) return;
         setAssets(a.items);
         setDrafts(d.items);
         setError("");
       })
-      .catch((err) => setError(formatUserError(err)));
+      .catch((err) => {
+        if (active) setError(formatUserError(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [path, token, rev]);
 
   async function previewDraft(draftId: string) {
@@ -397,8 +409,21 @@ export function CreativeStudioView({
 
       {submenu === "aset" ? (
         <Panel title="Aset Visual Berlisensi">
-          {!assets.length ? (
-            <div className="state-box empty"><p className="text-xs">Belum ada aset tersedia.</p></div>
+          {loading ? (
+            <div className="grid gap-3 sm:grid-cols-3" aria-busy="true">
+              <div className="skeleton h-24 rounded-xl" />
+              <div className="skeleton h-24 rounded-xl" />
+              <div className="skeleton h-24 rounded-xl" />
+            </div>
+          ) : error ? (
+            <div className="state-box error">
+              <p className="text-sm">{error}</p>
+              <button type="button" className="btn-secondary" onClick={() => setRev((n) => n + 1)}>
+                Coba lagi
+              </button>
+            </div>
+          ) : !assets.length ? (
+            <div className="state-box empty"><p className="text-xs">Belum ada aset visual tersedia.</p></div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-3">
               {assets.map((a) => (
@@ -418,8 +443,19 @@ export function CreativeStudioView({
         <div className="bento-grid-12">
           <div className="col-span-5">
             <Panel title="Buat Draft Poster Promosi">
-              {!assets.length ? (
-                <p className="text-xs text-[var(--text-muted)]">Memuat aset visual…</p>
+              {loading ? (
+                <p role="status" className="text-xs text-[var(--text-muted)]">Memuat aset visual…</p>
+              ) : error ? (
+                <div className="state-box error">
+                  <p className="text-xs">{error}</p>
+                  <button type="button" className="btn-secondary" onClick={() => setRev((n) => n + 1)}>
+                    Muat ulang aset
+                  </button>
+                </div>
+              ) : !assets.length ? (
+                <div className="state-box empty">
+                  <p className="text-xs text-[var(--text-muted)]">Belum ada aset visual berlisensi yang tersedia.</p>
+                </div>
               ) : (
                 <ActionForm
                   label="Simpan Draft Poster"
@@ -473,7 +509,7 @@ export function CreativeStudioView({
                       </div>
                       <button
                         type="button"
-                        className="btn-secondary !min-h-[34px] text-xs"
+                        className="btn-secondary text-xs"
                         disabled={previewBusyId === d.draft_id}
                         onClick={() => previewDraft(d.draft_id)}
                       >
@@ -655,13 +691,32 @@ export function CommerceStudioView({
 
 export function SocialStudioView({ workspace, token }: { workspace: Workspace; token: string }) {
   const [drafts, setDrafts] = useState<{ draft_id: string; title: string; headline: string; caption: string }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [rev, setRev] = useState(0);
   const [copiedId, setCopiedId] = useState("");
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
     api<{ items: typeof drafts }>(`workspaces/${workspace.workspace_id}/creative-drafts`, token)
-      .then((res) => setDrafts(res.items))
-      .catch(() => setDrafts([]));
-  }, [workspace.workspace_id, token]);
+      .then((res) => {
+        if (!active) return;
+        setDrafts(res.items);
+        setError("");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setDrafts([]);
+        setError(formatUserError(err, "Gagal memuat draft konten sosial."));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [workspace.workspace_id, token, rev]);
 
   return (
     <div className="grid gap-5">
@@ -680,7 +735,19 @@ export function SocialStudioView({ workspace, token }: { workspace: Workspace; t
       </div>
 
       <Panel title="Draft Konten Siap Salin">
-        {!drafts.length ? (
+        {loading ? (
+          <div className="grid gap-2" aria-busy="true">
+            <div className="skeleton h-14 rounded-xl" />
+            <div className="skeleton h-14 rounded-xl" />
+          </div>
+        ) : error ? (
+          <div className="state-box error" role="alert">
+            <p className="text-sm font-medium">{error}</p>
+            <button type="button" className="btn-secondary" onClick={() => setRev((n) => n + 1)}>
+              Coba lagi
+            </button>
+          </div>
+        ) : !drafts.length ? (
           <div className="state-box empty">
             <Share2 size={20} className="text-[var(--text-muted)]" aria-hidden />
             <p className="text-sm font-medium">Belum ada draft konten.</p>
@@ -696,7 +763,7 @@ export function SocialStudioView({ workspace, token }: { workspace: Workspace; t
                 </div>
                 <button
                   type="button"
-                  className="btn-secondary !min-h-[36px] text-xs"
+                  className="btn-secondary text-xs"
                   onClick={() => {
                     navigator.clipboard?.writeText(`${d.headline}\n\n${d.caption || ""}`);
                     setCopiedId(d.draft_id);
