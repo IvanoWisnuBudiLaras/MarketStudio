@@ -21,8 +21,8 @@ export const THEME_PRESETS: { id: ThemePreset; label: string; desc: string; swat
   {
     id: "pastel-playful",
     label: "Pastel Playful",
-    desc: "Biru langit lembut, mint segar, dan nuansa ramah UMKM.",
-    swatches: ["#1B365D", "#0EA5E9", "#10B981"],
+    desc: "Permukaan cream hangat dengan aksen soft teal, peach, dan kuning lembut.",
+    swatches: ["#FFEFD2", "#6AB0AF", "#F5A89A"],
   },
 ];
 

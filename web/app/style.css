@@ -96,40 +96,40 @@
 }
 
 [data-theme-preset="pastel-playful"] {
-  --sidebar-bg: #1B365D;
-  --sidebar-bg-elevated: rgba(255, 255, 255, 0.1);
-  --sidebar-border: rgba(255, 255, 255, 0.14);
-  --sidebar-text: #F0F9FF;
-  --sidebar-muted: #BAE6FD;
-  --sidebar-active-bg: #0284C7;
-  --sidebar-submenu-bg: rgba(56, 189, 248, 0.14);
-  --sidebar-submenu-active-bg: #ECFEFF;
-  --sidebar-submenu-active-text: #0E7490;
+  --sidebar-bg: #2B4C4B;
+  --sidebar-bg-elevated: rgba(255, 255, 255, 0.12);
+  --sidebar-border: rgba(255, 255, 255, 0.16);
+  --sidebar-text: #FFFDF8;
+  --sidebar-muted: #D5EBE9;
+  --sidebar-active-bg: #6AB0AF;
+  --sidebar-submenu-bg: rgba(255, 239, 210, 0.14);
+  --sidebar-submenu-active-bg: #FFEFD2;
+  --sidebar-submenu-active-text: #1F3A39;
 
-  --navy: #1B365D;
-  --brand: #0284C7;
-  --brand-hover: #0369A1;
-  --brand-soft: #E0F2FE;
-  --teal-accent: #10B981;
-  --cash-out-bar: #FB7185;
+  --navy: #2B4C4B;
+  --brand: #468C8B;
+  --brand-hover: #35706F;
+  --brand-soft: #E3F2F1;
+  --teal-accent: #6AB0AF;
+  --cash-out-bar: #E07A68;
 
-  --background: #F6FAFD;
+  --background: #FFF9EE;
   --surface: #FFFFFF;
-  --surface-elevated: #F0F9FF;
-  --text-primary: #132A46;
-  --text-secondary: #334E68;
-  --text-muted: #627D98;
-  --muted: #627D98;
-  --border: #D9E8F5;
-  --line: #D9E8F5;
-  --input-border: #BCCCDC;
+  --surface-elevated: #FFEFD2;
+  --text-primary: #243332;
+  --text-secondary: #415554;
+  --text-muted: #5F7372;
+  --muted: #5F7372;
+  --border: #EADBC0;
+  --line: #EADBC0;
+  --input-border: #D4C3A3;
 
-  --ai-bg: #E0F2FE;
-  --ai-bg-gradient: linear-gradient(135deg, #F0F9FF 0%, #CCFBF1 100%);
-  --ai-border: #99F6E4;
-  --ai-accent: #0F766E;
-  --ai-badge-bg: #CCFBF1;
-  --ai-badge-text: #0F766E;
+  --ai-bg: #E3F2F1;
+  --ai-bg-gradient: linear-gradient(135deg, #FFF9EE 0%, #E3F2F1 100%);
+  --ai-border: #B8DCDB;
+  --ai-accent: #35706F;
+  --ai-badge-bg: #FFF2A5;
+  --ai-badge-text: #4A3D00;
 }
 
 /* Dark Mode (Coffee Dark / Preset-harmonized high-contrast surfaces) */
@@ -185,9 +185,9 @@
   --ai-badge-text: #F5F5F4;
 }
 [data-theme-mode="dark"][data-theme-preset="pastel-playful"] {
-  --sidebar-bg: #10243E;
-  --brand: #38BDF8;
-  --brand-hover: #0EA5E9;
+  --sidebar-bg: #1B302F;
+  --brand: #6AB0AF;
+  --brand-hover: #559C9B;
 }
 
 /* ==========================================================================

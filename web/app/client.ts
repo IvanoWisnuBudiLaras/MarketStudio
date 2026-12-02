@@ -207,10 +207,18 @@ export function formatUserError(err: unknown, fallback = "Terjadi kendala saat m
         return "Anda tidak memiliki izin untuk aksi ini (403).";
       case 404:
         return "Data atau ruang kerja tidak ditemukan (404).";
+      case 405:
+        return "Metode permintaan tidak didukung (405).";
+      case 408:
+        return "Permintaan habis waktu (408). Periksa koneksi atau status operasi.";
       case 409:
         return "Terjadi konflik data atau permintaan duplikat (409). Muat ulang sebelum mencoba kembali.";
       case 410:
         return "Token atau tautan sudah kedaluwarsa (410).";
+      case 413:
+        return "Ukuran file terlalu besar (413). Pilih file yang lebih kecil.";
+      case 415:
+        return "Format file atau media tidak didukung (415).";
       case 422:
         return "Beberapa isian belum memenuhi validasi (422).";
       case 429:
