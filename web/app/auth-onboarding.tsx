@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import {
   AlertCircle,
@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   User,
 } from "lucide-react";
-import { api, ApiError } from "./client";
+import { api, formatUserError } from "./client";
 
 export type AuthMode =
   | "login"
@@ -35,6 +35,7 @@ export function AuthOnboardingModal({
   initialMode = "login",
   onAuthenticated,
 }: AuthOnboardingProps) {
+  const running = useRef(false);
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -45,6 +46,7 @@ export function AuthOnboardingModal({
   const [legacyPasscode, setLegacyPasscode] = useState("");
 
   const [fullName, setFullName] = useState("");
+  const [regBusinessName, setRegBusinessName] = useState("");
   const [npwp, setNpwp] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -53,12 +55,17 @@ export function AuthOnboardingModal({
   const [verificationToken, setVerificationToken] = useState("");
   const [resetToken, setResetToken] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
 
   const [authToken, setAuthToken] = useState("");
   const [currentActorId, setCurrentActorId] = useState("");
   const [businessName, setBusinessName] = useState("");
   const [businessCategory, setBusinessCategory] = useState("F&B / Perdagangan");
   const [businessType, setBusinessType] = useState<"goods" | "service" | "hybrid">("hybrid");
+  const [hasProduction, setHasProduction] = useState(false);
+  const [hasInventory, setHasInventory] = useState(true);
+  const [hasRawMaterials, setHasRawMaterials] = useState(false);
+  const [hasExpiry, setHasExpiry] = useState(false);
 
   function resetFeedback() {
     setError("");
@@ -77,6 +84,8 @@ export function AuthOnboardingModal({
 
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
+    if (running.current) return;
+    running.current = true;
     resetFeedback();
     setBusy(true);
     try {
@@ -87,7 +96,7 @@ export function AuthOnboardingModal({
           full_name: string;
           workspace: { workspace_id: string; name: string } | null;
         };
-      }>("auth/login", "", { email, password });
+      }>("auth/login", "", { email, password, remember_me: rememberMe });
 
       const item = res.item;
       if (!item.workspace) {
@@ -101,52 +110,68 @@ export function AuthOnboardingModal({
         onAuthenticated(sessionData);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Gagal masuk. Periksa email dan password Anda.");
+      setError(formatUserError(err, "Gagal masuk. Periksa email dan password Anda."));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
 
   async function handleLegacyLogin(e: FormEvent) {
     e.preventDefault();
+    if (running.current) return;
+    running.current = true;
     resetFeedback();
     setBusy(true);
     try {
       const res = await api<{ item: { token: string; actor_id: string } }>(
         "sessions",
         "",
-        { actor_id: legacyActor, passcode: legacyPasscode }
+        { actor_id: legacyActor, passcode: legacyPasscode, set_cookie: true }
       );
       persistSession(res.item);
       onAuthenticated(res.item);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Identitas atau kode akses tidak valid.");
+      setError(formatUserError(err, "Identitas atau kode akses tidak valid."));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
 
   async function handleRegister(e: FormEvent) {
     e.preventDefault();
+    if (running.current) return;
+    running.current = true;
     resetFeedback();
     setBusy(true);
     try {
       const res = await api<{
         item: { user_id: string; email: string; verification_token: string };
-      }>("auth/register", "", { full_name: fullName, npwp, email, password });
+      }>("auth/register", "", {
+        full_name: fullName,
+        npwp,
+        email,
+        password,
+        ...(regBusinessName.trim() ? { business_name: regBusinessName.trim() } : {}),
+      });
 
+      if (regBusinessName.trim()) setBusinessName(regBusinessName.trim());
       setVerificationToken(res.item.verification_token);
       setSuccess("Pendaftaran berhasil! Token verifikasi email telah dibuat.");
       setMode("verify-email");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Pendaftaran gagal. Periksa format isian Anda.");
+      setError(formatUserError(err, "Pendaftaran gagal. Periksa format isian Anda."));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
 
   async function handleVerifyEmail(e: FormEvent) {
     e.preventDefault();
+    if (running.current) return;
+    running.current = true;
     resetFeedback();
     setBusy(true);
     try {
@@ -156,17 +181,20 @@ export function AuthOnboardingModal({
 
       setAuthToken(res.item.session_token);
       setCurrentActorId(res.item.user_id);
-      setSuccess("Email terverifikasi! Silakan daftarkan identitas usaha Anda.");
+      setSuccess("Email terverifikasi! Silakan lengkapi profil usaha adaptif Anda.");
       setMode("onboarding");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Verifikasi gagal atau token sudah kedaluwarsa.");
+      setError(formatUserError(err, "Verifikasi gagal atau token sudah kedaluwarsa."));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
 
   async function handleForgotPassword(e: FormEvent) {
     e.preventDefault();
+    if (running.current) return;
+    running.current = true;
     resetFeedback();
     setBusy(true);
     try {
@@ -181,14 +209,17 @@ export function AuthOnboardingModal({
         setMode("reset-password");
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Permintaan reset password gagal.");
+      setError(formatUserError(err, "Permintaan reset password gagal."));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
 
   async function handleResetPassword(e: FormEvent) {
     e.preventDefault();
+    if (running.current) return;
+    running.current = true;
     resetFeedback();
     setBusy(true);
     try {
@@ -200,14 +231,17 @@ export function AuthOnboardingModal({
       setSuccess(res.item.message);
       setMode("login");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Gagal mengatur ulang password.");
+      setError(formatUserError(err, "Gagal mengatur ulang password."));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
 
   async function handleOnboarding(e: FormEvent) {
     e.preventDefault();
+    if (running.current) return;
+    running.current = true;
     resetFeedback();
     setBusy(true);
     try {
@@ -216,18 +250,25 @@ export function AuthOnboardingModal({
       }>("auth/onboarding", authToken, {
         business_name: businessName,
         business_category: businessCategory,
+        sector: businessCategory,
         business_type: businessType,
+        business_model: businessType,
+        has_production: hasProduction,
+        has_inventory: hasInventory,
+        has_raw_materials: hasRawMaterials,
+        has_expiry: hasExpiry,
         country: "Indonesia",
         currency: "IDR",
       });
 
-      const sessionData = { token: authToken, actor_id: currentActorId };
+      const sessionData = { token: authToken, actor_id: currentActorId, full_name: fullName || undefined };
       persistSession(sessionData);
       sessionStorage.setItem(`marketstudio.workspace:${currentActorId}`, res.item.workspace_id);
       onAuthenticated(sessionData);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Gagal mendaftarkan usaha Anda.");
+      setError(formatUserError(err, "Gagal mendaftarkan usaha Anda."));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
@@ -434,7 +475,7 @@ export function AuthOnboardingModal({
           </div>
 
           {error && (
-            <div className="auth-alert error" role="alert">
+            <div id="auth-error-alert" className="auth-alert error" role="alert">
               <AlertCircle size={16} aria-hidden />
               <span>{error}</span>
             </div>
@@ -457,6 +498,8 @@ export function AuthOnboardingModal({
                     id="login-email"
                     type="email"
                     required
+                    aria-invalid={error ? "true" : undefined}
+                    aria-describedby={error ? "auth-error-alert" : undefined}
                     placeholder="Masukkan email kamu"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -618,6 +661,24 @@ export function AuthOnboardingModal({
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     autoComplete="name"
+                  />
+                </div>
+              </div>
+
+              <div className="auth-field">
+                <div className="field-split">
+                  <label htmlFor="reg-business-name">Nama Usaha</label>
+                  <span className="field-hint">Bisa dilengkapi di onboarding</span>
+                </div>
+                <div className="input-wrap">
+                  <Building2 size={17} className="input-icon" aria-hidden />
+                  <input
+                    id="reg-business-name"
+                    type="text"
+                    placeholder="Contoh: Warung Kopi Berkah"
+                    value={regBusinessName}
+                    onChange={(e) => setRegBusinessName(e.target.value)}
+                    autoComplete="organization"
                   />
                 </div>
               </div>
@@ -800,12 +861,20 @@ export function AuthOnboardingModal({
                   <Lock size={17} className="input-icon" aria-hidden />
                   <input
                     id="reset-new-password"
-                    type="password"
+                    type={showNewPassword ? "text" : "password"}
                     required
                     placeholder="Min 8 karakter, huruf & angka"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                   />
+                  <button
+                    type="button"
+                    className="visibility-toggle"
+                    onClick={() => setShowNewPassword(!showNewPassword)}
+                    aria-label={showNewPassword ? "Sembunyikan password baru" : "Lihat password baru"}
+                  >
+                    {showNewPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                  </button>
                 </div>
               </div>
 
@@ -833,16 +902,27 @@ export function AuthOnboardingModal({
               </div>
 
               <div className="auth-field">
-                <label htmlFor="onboarding-category">Kategori Usaha</label>
+                <div className="field-split">
+                  <label htmlFor="onboarding-category">Kategori Usaha</label>
+                  <span className="field-hint">Sektor usaha</span>
+                </div>
                 <div className="input-wrap">
                   <input
                     id="onboarding-category"
+                    list="sector-options"
                     type="text"
                     required
                     placeholder="Kuliner, Retail, Jasa Perbaikan, dll."
                     value={businessCategory}
                     onChange={(e) => setBusinessCategory(e.target.value)}
                   />
+                  <datalist id="sector-options">
+                    <option value="F&B / Kuliner" />
+                    <option value="Retail / Toko Sembako" />
+                    <option value="Jasa & Layanan" />
+                    <option value="Produksi / Kerajinan" />
+                    <option value="Agribisnis / Bahan Pangan" />
+                  </datalist>
                 </div>
               </div>
 
@@ -851,13 +931,76 @@ export function AuthOnboardingModal({
                 <select
                   id="onboarding-type"
                   value={businessType}
-                  onChange={(e) => setBusinessType(e.target.value as "goods" | "service" | "hybrid")}
+                  onChange={(e) => {
+                    const val = e.target.value as "goods" | "service" | "hybrid";
+                    setBusinessType(val);
+                    if (val === "service") {
+                      setHasInventory(false);
+                      setHasRawMaterials(false);
+                      setHasExpiry(false);
+                    } else {
+                      setHasInventory(true);
+                    }
+                  }}
                   className="auth-select"
                 >
                   <option value="goods">Perdagangan Barang (Retail / Grosir)</option>
                   <option value="service">Jasa Murni (Service / Konsultasi)</option>
-                  <option value="hybrid">Barang & Jasa (Kombinasi / F&B)</option>
+                  <option value="hybrid">Barang &amp; Jasa (Kombinasi / F&amp;B)</option>
                 </select>
+              </div>
+
+              <div className="auth-field">
+                <span className="text-[13px] font-semibold">Modul Adaptif Operasional</span>
+                <p className="field-tip mt-0">
+                  Pilih fitur yang relevan agar tampilan menyesuaikan kebutuhan usaha Anda (bisa diubah kapan saja).
+                </p>
+                <div className="capability-grid mt-1">
+                  <label className="capability-toggle">
+                    <input
+                      type="checkbox"
+                      checked={hasProduction}
+                      onChange={(e) => setHasProduction(e.target.checked)}
+                    />
+                    <span className="text-xs leading-snug">
+                      <strong className="block font-semibold">Produksi / Racikan</strong>
+                      Olah bahan menjadi menu/produk jadi
+                    </span>
+                  </label>
+                  <label className="capability-toggle">
+                    <input
+                      type="checkbox"
+                      checked={hasInventory}
+                      onChange={(e) => setHasInventory(e.target.checked)}
+                    />
+                    <span className="text-xs leading-snug">
+                      <strong className="block font-semibold">Persediaan Stok</strong>
+                      Pantau jumlah &amp; nilai stok barang
+                    </span>
+                  </label>
+                  <label className="capability-toggle">
+                    <input
+                      type="checkbox"
+                      checked={hasRawMaterials}
+                      onChange={(e) => setHasRawMaterials(e.target.checked)}
+                    />
+                    <span className="text-xs leading-snug">
+                      <strong className="block font-semibold">Bahan Baku</strong>
+                      Kelola pembelian bahan terpisah
+                    </span>
+                  </label>
+                  <label className="capability-toggle">
+                    <input
+                      type="checkbox"
+                      checked={hasExpiry}
+                      onChange={(e) => setHasExpiry(e.target.checked)}
+                    />
+                    <span className="text-xs leading-snug">
+                      <strong className="block font-semibold">Kedaluwarsa (FEFO)</strong>
+                      Prioritas batch kadaluarsa terdekat
+                    </span>
+                  </label>
+                </div>
               </div>
 
               <div className="form-row-grid">
