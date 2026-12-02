@@ -373,7 +373,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
     await dateInput.fill("2020-01-01");
     await expect(page.getByRole("button", { name: "Muat ulang data usaha" })).toBeVisible();
 
-    await page.getByRole("button", { name: "Pembelian" }).first().click();
+    await page.getByRole("button", { name: "Persediaan" }).first().click();
     await expect(page.getByText("Mutasi Stok Periode Ini")).toBeVisible();
     await expect(page.getByText("Belum tersedia").first()).toBeVisible();
     await expect(page.getByText("Belum ada mutasi stok pada tanggal laporan ini.")).toHaveCount(0);
@@ -389,7 +389,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
     await expect(page.getByText("Belum ada pergerakan kas pada tanggal ini.")).toBeVisible();
     await expect(page.getByText("Belum ada jejak audit pada tanggal laporan ini.")).toBeVisible();
 
-    await page.getByRole("button", { name: "Pembelian" }).first().click();
+    await page.getByRole("button", { name: "Persediaan" }).first().click();
     await expect(page.getByText("Belum ada mutasi stok pada tanggal laporan ini.")).toBeVisible();
 
     await page.getByRole("button", { name: "Ringkasan" }).first().click();
