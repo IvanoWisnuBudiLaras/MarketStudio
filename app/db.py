@@ -374,6 +374,12 @@ CREATE TABLE IF NOT EXISTS v3_batch_expiry (
     notes TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS v3_pending_business_names (
+    user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    business_name TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 

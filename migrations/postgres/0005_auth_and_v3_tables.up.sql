@@ -83,6 +83,12 @@ CREATE TABLE IF NOT EXISTS v3_batch_expiry (
     updated_at TIMESTAMPTZ NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS v3_pending_business_names (
+    user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    business_name TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+
 DO $$
 DECLARE
     target_schema TEXT := current_schema();
@@ -94,7 +100,8 @@ DECLARE
         'auth_rate_limits',
         'v3_worksheets',
         'v3_workspace_profiles',
-        'v3_batch_expiry'
+        'v3_batch_expiry',
+        'v3_pending_business_names'
     ];
     tbl TEXT;
 BEGIN

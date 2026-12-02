@@ -126,6 +126,13 @@ async def lifespan(app: FastAPI):
                     updated_at TEXT NOT NULL
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS v3_pending_business_names (
+                    user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+                    business_name TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
     app.state.service = service
     app.state.db_backend = backend
     app.state.identities = frozenset(identities)
@@ -301,15 +308,54 @@ def create_session(request: Request, data: dict = Depends(payload)):
     return resp
 
 
-@app.post("/v1/auth/register", response_model=Item, status_code=201, openapi_extra=body_schema("full_name", "npwp", "email", "password"))
+def _get_pending_business_name(service: BaselineService, user_id: str) -> str | None:
+    if not user_id.startswith("usr_"):
+        return None
+    with service._tx() as conn:
+        row = conn.execute(
+            "SELECT business_name FROM v3_pending_business_names WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    return str(row["business_name"]) if row else None
+
+
+@app.post("/v1/auth/register", response_model=Item, status_code=201, openapi_extra=body_schema("full_name", "business_name", "npwp", "email", "password"))
 def auth_register(request: Request, data: dict = Depends(payload)):
-    result = request.app.state.service.register_user(data)
+    raw_bname = data.get("business_name")
+    clean_bname: str | None = None
+    if raw_bname is not None:
+        if not isinstance(raw_bname, str):
+            raise DomainError(422, "validation_error", "Nama usaha harus berupa teks.", {"business_name": "Nama usaha harus berupa teks."})
+        stripped = raw_bname.strip()
+        if stripped:
+            if len(stripped) < 2 or len(stripped) > 100:
+                raise DomainError(422, "validation_error", "Nama usaha harus 2..100 karakter.", {"business_name": "Nama usaha harus 2..100 karakter."})
+            clean_bname = stripped
+
+    def save_pending_business(conn: Any, result: dict[str, Any]) -> None:
+        if not clean_bname:
+            return
+        now_utc = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO v3_pending_business_names (user_id, business_name, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (user_id) DO UPDATE SET business_name = excluded.business_name, updated_at = excluded.updated_at
+            """,
+            (result["user_id"], clean_bname, now_utc),
+        )
+        result["pending_business_name"] = clean_bname
+
+    result = request.app.state.service.register_user(data, post_insert_hook=save_pending_business)
     return reply(request, 201, item=result)
 
 
 @app.post("/v1/auth/verify-email", response_model=Item, status_code=200, openapi_extra=body_schema("token"))
 def auth_verify_email(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.verify_email(data.get("token", ""))
+    pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
+    if pending_bname:
+        result["pending_business_name"] = pending_bname
     session_token = result["session_token"]
     body = {k: v for k, v in result.items() if k != "session_token"} if _is_browser_client(request) else result
     return _set_session_cookie(request, reply(request, 200, item=body), session_token, remember_me=True)
@@ -318,6 +364,10 @@ def auth_verify_email(request: Request, data: dict = Depends(payload)):
 @app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password", "remember_me"))
 def auth_login(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.login_user(data)
+    if result.get("workspace") is None:
+        pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
+        if pending_bname:
+            result["pending_business_name"] = pending_bname
     token = result["token"]
     remember = bool(data.get("remember_me", True))
     body = {k: v for k, v in result.items() if k != "token"} if _is_browser_client(request) else result
@@ -346,15 +396,21 @@ def auth_logout(request: Request):
 
 @app.get("/v1/auth/session", response_model=Item)
 def auth_session(request: Request, principal: str = Depends(actor)):
+    service = request.app.state.service
     profile = None
     if principal.startswith("usr_"):
         try:
-            profile = request.app.state.service.get_current_user_profile(principal)
+            profile = service.get_current_user_profile(principal)
         except DomainError:
             profile = None
+    workspaces_list = service.list_workspaces(principal)
+    has_workspace = bool(workspaces_list)
+    pending_bname = None if has_workspace else _get_pending_business_name(service, principal)
     return reply(request, 200, item={
         "actor_id": principal,
         "authenticated": True,
+        "has_workspace": has_workspace,
+        "pending_business_name": pending_bname,
         "full_name": profile["full_name"] if profile else principal,
         "email": profile["email"] if profile else None,
         "npwp_masked": profile["tax_identity"]["npwp_masked"] if profile and profile.get("tax_identity") else None,
@@ -455,10 +511,17 @@ def _save_workspace_profile_tx(conn: Any, workspace_id: str, data: dict[str, Any
 @app.post("/v1/auth/onboarding", response_model=Item, status_code=201, openapi_extra=body_schema("business_name", "business_category", "business_type", "country", "currency"))
 def auth_onboarding(request: Request, principal: str = Depends(actor), data: dict = Depends(payload)):
     _validate_profile_flags(data, True)
-    result = request.app.state.service.complete_business_onboarding(principal, data)
-    with request.app.state.service._tx(immediate=True) as conn:
+
+    def save_profile_atomic(conn: Any, result: dict[str, Any]) -> None:
         profile = _save_workspace_profile_tx(conn, result["workspace_id"], data)
-    result["capabilities"] = profile
+        conn.execute("DELETE FROM v3_pending_business_names WHERE user_id = ?", (principal,))
+        result["capabilities"] = profile
+
+    result = request.app.state.service.complete_business_onboarding(
+        principal,
+        data,
+        post_insert_hook=save_profile_atomic,
+    )
     return reply(request, 201, item=result)
 
 
@@ -550,19 +613,29 @@ def create_purchase(request: Request, workspace_id: str, principal: str = Depend
             clean_expiry = date.fromisoformat(str(expires_raw).strip()).isoformat()
         except ValueError as exc:
             raise DomainError(422, "validation_error", "Format tanggal kedaluwarsa harus YYYY-MM-DD.", {"expires_at": "Format tanggal kedaluwarsa harus YYYY-MM-DD."}) from exc
-    status, result = service.create_purchase(workspace_id, principal, data, request.headers.get("idempotency-key"), actor=principal)
-    if clean_expiry and result.get("batch_id"):
+
+    def save_expiry_atomic(conn: Any, result: dict[str, Any]) -> None:
+        if not clean_expiry or not result.get("batch_id"):
+            return
         now_utc = datetime.now(timezone.utc).isoformat()
-        with service._tx(immediate=True) as conn:
-            conn.execute(
-                """
-                INSERT INTO v3_batch_expiry (batch_id, workspace_id, expires_at, notes, updated_at)
-                VALUES (?, ?, ?, '', ?)
-                ON CONFLICT (batch_id) DO NOTHING
-                """,
-                (result["batch_id"], workspace_id, clean_expiry, now_utc),
-            )
+        conn.execute(
+            """
+            INSERT INTO v3_batch_expiry (batch_id, workspace_id, expires_at, notes, updated_at)
+            VALUES (?, ?, ?, '', ?)
+            ON CONFLICT (batch_id) DO UPDATE SET expires_at = excluded.expires_at, updated_at = excluded.updated_at
+            """,
+            (result["batch_id"], workspace_id, clean_expiry, now_utc),
+        )
         result["expires_at"] = clean_expiry
+
+    status, result = service.create_purchase(
+        workspace_id,
+        principal,
+        data,
+        request.headers.get("idempotency-key"),
+        actor=principal,
+        post_insert_hook=save_expiry_atomic,
+    )
     return reply(request, status, item=result)
 
 

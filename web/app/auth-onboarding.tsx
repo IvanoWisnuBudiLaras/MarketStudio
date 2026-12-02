@@ -31,11 +31,15 @@ export type AuthMode =
 
 interface AuthOnboardingProps {
   initialMode?: AuthMode;
+  initialActorId?: string;
+  initialBusinessName?: string;
   onAuthenticated: (session: { token: string; actor_id: string; full_name?: string }) => void;
 }
 
 export function AuthOnboardingModal({
   initialMode = "login",
+  initialActorId = "",
+  initialBusinessName = "",
   onAuthenticated,
 }: AuthOnboardingProps) {
   const { resolvedMode, setMode: setThemeMode } = useTheme();
@@ -61,8 +65,8 @@ export function AuthOnboardingModal({
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
 
-  const [currentActorId, setCurrentActorId] = useState("");
-  const [businessName, setBusinessName] = useState("");
+  const [currentActorId, setCurrentActorId] = useState(initialActorId);
+  const [businessName, setBusinessName] = useState(initialBusinessName);
   const [businessCategory, setBusinessCategory] = useState("F&B / Perdagangan");
   const [businessType, setBusinessType] = useState<"goods" | "service" | "hybrid">("hybrid");
   const [hasProduction, setHasProduction] = useState(false);
@@ -92,6 +96,7 @@ export function AuthOnboardingModal({
         item: {
           actor_id: string;
           full_name: string;
+          pending_business_name?: string | null;
           workspace: { workspace_id: string; name: string } | null;
         };
       }>("auth/login", "", { email, password, remember_me: rememberMe });
@@ -99,6 +104,7 @@ export function AuthOnboardingModal({
       const item = res.item;
       if (!item.workspace) {
         setCurrentActorId(item.actor_id);
+        if (item.pending_business_name) setBusinessName(item.pending_business_name);
         setMode("onboarding");
         setSuccess("Login berhasil. Lengkapi profil usaha Anda.");
       } else {
@@ -145,7 +151,7 @@ export function AuthOnboardingModal({
     setBusy(true);
     try {
       const res = await api<{
-        item: { user_id: string; email: string; verification_token: string };
+        item: { user_id: string; email: string; verification_token: string; pending_business_name?: string };
       }>("auth/register", "", {
         full_name: fullName,
         npwp,
@@ -154,7 +160,8 @@ export function AuthOnboardingModal({
         ...(regBusinessName.trim() ? { business_name: regBusinessName.trim() } : {}),
       });
 
-      if (regBusinessName.trim()) setBusinessName(regBusinessName.trim());
+      const savedBname = res.item.pending_business_name || regBusinessName.trim();
+      if (savedBname) setBusinessName(savedBname);
       setVerificationToken(res.item.verification_token);
       setSuccess("Pendaftaran berhasil! Token verifikasi email telah dibuat.");
       setMode("verify-email");
@@ -174,10 +181,11 @@ export function AuthOnboardingModal({
     setBusy(true);
     try {
       const res = await api<{
-        item: { verified: boolean; user_id: string; email: string; full_name: string };
+        item: { verified: boolean; user_id: string; email: string; full_name: string; pending_business_name?: string | null };
       }>("auth/verify-email", "", { token: verificationToken });
 
       setCurrentActorId(res.item.user_id);
+      if (res.item.pending_business_name) setBusinessName(res.item.pending_business_name);
       setSuccess("Email terverifikasi! Silakan lengkapi profil usaha adaptif Anda.");
       setMode("onboarding");
     } catch (err) {

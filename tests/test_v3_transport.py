@@ -168,10 +168,11 @@ class TransportParity(unittest.TestCase):
         self.assertNotIn("/v1/workspaces/demo", self.new.get("/openapi.json").json()["paths"])
 
     def test_auth_and_onboarding_lifecycle(self):
-        # 1. Register with valid 15-digit NPWP (01.234.567.4-901.000 passes structural checksum)
+        # 1. Register with valid 15-digit NPWP + business_name persistence
         valid_npwp = "01.234.567.4-901.000"
         reg_payload = {
             "full_name": "Ivano Wisnu",
+            "business_name": "Toko Kopi Mandiri",
             "npwp": valid_npwp,
             "email": "ivano@marketstudio.id",
             "password": "Password123!",
@@ -181,18 +182,23 @@ class TransportParity(unittest.TestCase):
         reg_data = res.json()["item"]
         self.assertEqual(reg_data["email"], "ivano@marketstudio.id")
         self.assertEqual(reg_data["full_name"], "Ivano Wisnu")
+        self.assertEqual(reg_data["pending_business_name"], "Toko Kopi Mandiri")
         self.assertIn("verification_token", reg_data)
         v_token = reg_data["verification_token"]
 
         # Duplicate register fails 409
         self.assertEqual(self.new.post("/v1/auth/register", json=reg_payload).status_code, 409)
 
-        # 2. Verify Email
+        # 2. Verify Email (preserves pending_business_name across session reload before onboarding)
         res_v = self.new.post("/v1/auth/verify-email", json={"token": v_token})
         self.assertEqual(res_v.status_code, 200, res_v.text)
         self.assertTrue(res_v.json()["item"]["verified"])
+        self.assertEqual(res_v.json()["item"]["pending_business_name"], "Toko Kopi Mandiri")
         sess_token = res_v.json()["item"]["session_token"]
         auth_header = {"Authorization": f"Bearer {sess_token}"}
+        pre_sess = self.new.get("/v1/auth/session").json()["item"]
+        self.assertFalse(pre_sess["has_workspace"])
+        self.assertEqual(pre_sess["pending_business_name"], "Toko Kopi Mandiri")
 
         # 3. Check /v1/auth/me
         me_res = self.new.get("/v1/auth/me", headers=auth_header)
@@ -254,11 +260,16 @@ class TransportParity(unittest.TestCase):
             headers=same_origin,
             json={"offering_id": off, "qty": "2", "total_cost_idr": 30000, "expires_at": "2026-12-30"},
         ).json()["item"]["batch_id"]
-        b_soon = self.new.post(
-            f"/v1/workspaces/{ws_id}/purchases",
-            headers=same_origin,
-            json={"offering_id": off, "qty": "2", "total_cost_idr": 30000, "expires_at": "2026-12-10"},
-        ).json()["item"]["batch_id"]
+        b_soon_payload = {"offering_id": off, "qty": "2", "total_cost_idr": 30000, "expires_at": "2026-12-10"}
+        pur_headers = {**same_origin, "Idempotency-Key": "fefo-purchase-1"}
+        pur_first = self.new.post(f"/v1/workspaces/{ws_id}/purchases", headers=pur_headers, json=b_soon_payload)
+        self.assertEqual(pur_first.status_code, 201)
+        b_soon = pur_first.json()["item"]["batch_id"]
+        self.assertEqual(pur_first.json()["item"]["expires_at"], "2026-12-10")
+        pur_replay = self.new.post(f"/v1/workspaces/{ws_id}/purchases", headers=pur_headers, json=b_soon_payload)
+        self.assertEqual(pur_replay.status_code, 201)
+        self.assertEqual(pur_replay.json()["item"]["batch_id"], b_soon)
+        self.assertEqual(pur_replay.json()["item"]["expires_at"], "2026-12-10")
         batches = self.new.get(f"/v1/workspaces/{ws_id}/inventory/batches").json()["items"]
         self.assertEqual([b["expires_at"] for b in batches], ["2026-12-10", "2026-12-30"])
 

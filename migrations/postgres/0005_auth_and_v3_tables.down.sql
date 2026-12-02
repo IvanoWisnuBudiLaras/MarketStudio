@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS v3_pending_business_names CASCADE;
 DROP TABLE IF EXISTS v3_batch_expiry CASCADE;
 DROP TABLE IF EXISTS v3_workspace_profiles CASCADE;
 DROP TABLE IF EXISTS v3_worksheets CASCADE;
