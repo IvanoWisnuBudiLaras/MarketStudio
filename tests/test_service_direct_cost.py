@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,8 +74,7 @@ class ServiceDirectCostTest(unittest.TestCase):
         self.assertEqual(sale1_replay["sale_id"], sale1["sale_id"])
 
         # Ubah estimasi katalog service_cost_idr -> snapshot sale1 tidak boleh berubah
-        import sqlite3
-        with sqlite3.connect(self.db_path) as raw_conn:
+        with contextlib.closing(sqlite3.connect(self.db_path)) as raw_conn:
             raw_conn.row_factory = sqlite3.Row
             raw_conn.execute(
                 "UPDATE offerings SET service_cost_idr = ? WHERE offering_id = ?",
@@ -131,7 +132,7 @@ class ServiceDirectCostTest(unittest.TestCase):
         self.assertIsNone(sale_open["gross_profit_idr"])
 
         # Verifikasi 0 stock movement & tidak ada cash-out fiktif
-        with sqlite3.connect(self.db_path) as raw_conn:
+        with contextlib.closing(sqlite3.connect(self.db_path)) as raw_conn:
             raw_conn.row_factory = sqlite3.Row
             cash = raw_conn.execute(
                 "SELECT direction FROM cash_movements WHERE workspace_id = ?",
