@@ -246,7 +246,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await page.screenshot({ path: testInfo.outputPath(`business-${width}.png`), fullPage: true });
       if (width === 390) {
-        for (const label of ["Ringkasan", "Penawaran", "Pembelian", "Penjualan", "Persediaan", "Keuangan"]) {
+        for (const label of ["Ringkasan", "Produk & Jasa", "Pembelian", "Penjualan", "Persediaan", "Keuangan"]) {
           await page.getByRole("button", { name: label, exact: true }).first().evaluate((el) => (el as HTMLElement).click());
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
           if (label === "Persediaan" || label === "Keuangan") {
