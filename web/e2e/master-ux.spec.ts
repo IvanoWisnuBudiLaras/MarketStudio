@@ -1,0 +1,194 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, test } from "@playwright/test";
+
+const root = resolve(process.cwd(), "..");
+const python = process.env.MARKETSTUDIO_TEST_PYTHON ?? join(root, ".venv/bin/python");
+
+function freePort() {
+  return new Promise<number>((resolvePort, reject) => {
+    const socket = createServer().once("error", reject).listen(0, "127.0.0.1", () => {
+      const address = socket.address();
+      if (!address || typeof address === "string") throw new Error("Missing test port");
+      socket.close((error) => (error ? reject(error) : resolvePort(address.port)));
+    });
+  });
+}
+
+async function stop(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolveStop) => {
+    child.once("exit", () => resolveStop());
+    child.kill("SIGTERM");
+  });
+}
+
+test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 business submenus, FEFO, themes & responsive", async ({
+  page,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "ms-master-ux-"));
+  const db = join(dir, "business.sqlite3");
+  const identities = join(dir, "identities.json");
+  writeFileSync(identities, JSON.stringify({ "ux-tester": randomBytes(32).toString("hex") }), { mode: 0o600 });
+
+  const webPort = await freePort();
+  const apiPort = await freePort();
+  const env = {
+    ...process.env,
+    MARKETSTUDIO_ENV: "test",
+    MARKETSTUDIO_V3_SQLITE: db,
+    MARKETSTUDIO_V3_IDENTITIES: identities,
+    MARKETSTUDIO_V3_API_PORT: String(apiPort),
+  };
+  const origin = `http://127.0.0.1:${webPort}`;
+  const upstream = `http://127.0.0.1:${apiPort}`;
+
+  const backend = spawn(python, ["-m", "uvicorn", "app.v3:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
+    cwd: root,
+    env,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  const web = spawn(
+    process.execPath,
+    ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)],
+    { env, stdio: "inherit" },
+  );
+
+  try {
+    await expect.poll(async () => (await fetch(`${upstream}/health`).catch(() => undefined))?.status).toBe(200);
+    await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
+
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+
+    await page.goto(origin);
+    await page.getByRole("button", { name: "Daftar", exact: true }).click();
+    await page.getByLabel("Nama Lengkap").fill("Ivano Wisnu");
+    await page.getByLabel("Nama Usaha").fill("Bakso Suka Rasa");
+    await page.getByLabel("NPWP (15 atau 16 Digit)").fill("01.234.567.4-901.000");
+    await page.getByLabel("Alamat Email").fill("ivano@bakso.id");
+    await page.getByLabel("Kata Sandi").fill("SandiKuat123!");
+    await page.getByRole("button", { name: "Buat Akun" }).click();
+
+    await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
+    await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
+
+    // Adaptive onboarding pre-filled from Nama Usaha + toggles
+    await expect(page.getByLabel("Nama Usaha / Bisnis")).toHaveValue("Bakso Suka Rasa");
+    await page.getByLabel("Kategori Usaha").fill("F&B / Kuliner");
+    await page.getByLabel(/Produksi \/ Racikan/).check();
+    await page.getByLabel(/Bahan Baku/).check();
+    await page.getByLabel(/Kedaluwarsa \(FEFO\)/).check();
+    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
+
+    await expect(page.getByRole("heading", { name: "Bakso Suka Rasa" })).toBeVisible();
+
+    // Verify HttpOnly session cookie persistence across cleared sessionStorage + reload
+    await page.evaluate(() => sessionStorage.clear());
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Bakso Suka Rasa" })).toBeVisible();
+
+    // Verify contextual nested navigation: Business Studio submenu visible, Intelligence hidden
+    const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
+    await expect(bizSub).toBeVisible();
+    await expect(page.getByRole("group", { name: "Submenu Intelligence Studio" })).toHaveCount(0);
+
+    // 1. Produk & Jasa submenu
+    await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
+    await expect(page.getByRole("heading", { name: "Produk & Jasa" })).toBeVisible();
+    await page.getByLabel("Nama produk / layanan").fill("Daging Sapi Segar");
+    await page.getByLabel("Satuan", { exact: true }).fill("kg");
+    await page.getByLabel("Harga jual per satuan (Rp)").fill("140000");
+    await page.getByRole("button", { name: "Simpan produk" }).click();
+    await expect(page.getByText("Daging Sapi Segar").first()).toBeVisible();
+
+    // 2. Pembelian submenu with FEFO expiry date
+    await bizSub.getByRole("button", { name: "Pembelian" }).click();
+    await expect(page.getByRole("heading", { name: "Pembelian Stok & Bahan" })).toBeVisible();
+    await page.getByLabel("Jumlah").fill("5");
+    await page.getByLabel("Total biaya (Rp)").fill("500000");
+    await page.getByLabel("Tanggal Kedaluwarsa (FEFO, opsional)").fill("2026-12-20");
+    await page.getByRole("button", { name: "Catat pembelian" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Tersimpan." })).toBeVisible();
+
+    // 3. Penjualan submenu
+    await bizSub.getByRole("button", { name: "Penjualan" }).click();
+    await expect(page.getByRole("heading", { name: "Penjualan", exact: true })).toBeVisible();
+    await page.getByLabel("Jumlah").fill("2");
+    await page.getByLabel("Total penjualan (Rp)").fill("280000");
+    await page.getByRole("button", { name: "Catat penjualan" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Tersimpan." })).toBeVisible();
+
+    // 4. Persediaan FEFO submenu
+    await bizSub.getByRole("button", { name: "Persediaan" }).click();
+    await expect(page.getByRole("heading", { name: "Persediaan (FEFO)" })).toBeVisible();
+    await expect(page.getByText("2026-12-20")).toBeVisible();
+
+    // 5. Keuangan submenu
+    await bizSub.getByRole("button", { name: "Keuangan" }).click();
+    await expect(page.getByRole("heading", { name: "Keuangan & Arus Kas" })).toBeVisible();
+    await expect(page.getByText("Belum dinilai").first()).toBeVisible();
+
+    // 6. Back to Ringkasan Bento + screenshot desktop
+    await bizSub.getByRole("button", { name: "Ringkasan" }).click();
+    await expect(page.getByRole("heading", { name: "Bakso Suka Rasa" })).toBeVisible();
+    await expect(page.getByText("Daging Sapi Segar").first()).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({ path: "/tmp/ms-master-1440.png", fullPage: true });
+
+    // Switch to Intelligence Studio -> Business Studio submenu collapses, Intelligence expands
+    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(page.getByRole("group", { name: "Submenu Intelligence Studio" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Submenu Business Studio" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Simulasi Harga & BEP" }).click();
+    await page.getByRole("button", { name: "Hitung Simulasi" }).click();
+    await expect(page.getByText(/Mode Simulasi/)).toBeVisible();
+
+    // Glossary / Bantuan Drawer
+    await page.getByRole("button", { name: "Bantuan" }).click();
+    await expect(page.getByRole("dialog", { name: /Panduan Istilah/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: /Panduan Istilah/ })).toHaveCount(0);
+
+    // Quick Search (Ctrl+K)
+    await page.keyboard.press("Control+k");
+    await expect(page.getByRole("dialog", { name: "Pencarian cepat" })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Pengaturan -> Theme presets + Dark mode
+    await page.getByRole("button", { name: "Pengaturan" }).click();
+    await page.getByRole("button", { name: /Warm Monochrome/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "warm-monochrome");
+    await page.getByRole("button", { name: /Ocean Teal/ }).click();
+    await page.getByRole("button", { name: "Gelap", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "dark");
+
+    // Back to Ringkasan in Dark mode & capture screenshot
+    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
+    await page.screenshot({ path: "/tmp/ms-master-dark-1440.png", fullPage: true });
+    await page.getByRole("button", { name: "Ganti ke mode terang" }).click();
+
+    // Responsive 1024, 768, 390 + mobile drawer check
+    for (const width of [1024, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+    await page.getByRole("button", { name: "Buka menu navigasi" }).click();
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: "/tmp/ms-master-390-drawer.png", fullPage: true });
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".sidebar-backdrop")).toBeHidden();
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: "/tmp/ms-master-390.png", fullPage: true });
+
+    expect(errors).toEqual([]);
+  } finally {
+    await stop(backend);
+    await stop(web);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

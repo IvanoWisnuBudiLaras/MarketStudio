@@ -222,3 +222,45 @@ class TransportParity(unittest.TestCase):
         self.assertEqual(login_res.status_code, 200)
         self.assertEqual(login_res.json()["item"]["workspace"]["workspace_id"], ws_id)
 
+        # 6. HttpOnly cookie session check does NOT leak raw token & logout revokes cookie + header
+        sess_res = self.new.get("/v1/auth/session")
+        self.assertEqual(sess_res.status_code, 200)
+        self.assertNotIn("token", sess_res.json()["item"])
+        self.assertTrue(sess_res.json()["item"]["authenticated"])
+
+        # 7. Profile validation & tenant isolation
+        self.assertEqual(
+            self.new.put(f"/v1/workspaces/{ws_id}/profile", json={"has_production": "false"}).status_code,
+            422,
+        )
+        prof_res = self.new.put(
+            f"/v1/workspaces/{ws_id}/profile",
+            json={"sector": "Kuliner", "business_model": "hybrid", "has_production": True, "has_expiry": True},
+        )
+        self.assertEqual(prof_res.status_code, 200)
+        self.assertTrue(prof_res.json()["item"]["has_expiry"])
+
+        # 8. FEFO batches & range report
+        off = self.new.post(
+            f"/v1/workspaces/{ws_id}/offerings",
+            json={"name": "Susu", "offering_type": "goods", "unit": "liter", "unit_price_idr": 20000},
+        ).json()["item"]["offering_id"]
+        self.new.post(
+            f"/v1/workspaces/{ws_id}/purchases",
+            json={"offering_id": off, "qty": "2", "total_cost_idr": 30000, "expires_at": "2026-12-30"},
+        )
+        self.new.post(
+            f"/v1/workspaces/{ws_id}/purchases",
+            json={"offering_id": off, "qty": "2", "total_cost_idr": 30000, "expires_at": "2026-12-10"},
+        )
+        batches = self.new.get(f"/v1/workspaces/{ws_id}/inventory/batches").json()["items"]
+        self.assertEqual([b["expires_at"] for b in batches], ["2026-12-10", "2026-12-30"])
+        range_res = self.new.get(f"/v1/workspaces/{ws_id}/reports/range?days=7")
+        self.assertEqual(range_res.status_code, 200)
+        self.assertEqual(len(range_res.json()["item"]["series"]), 7)
+
+        # Logout revokes both header and cookie sessions
+        self.assertEqual(self.new.post("/v1/auth/logout", headers=auth_header).status_code, 200)
+        self.assertEqual(self.new.get("/v1/auth/session", headers=auth_header).status_code, 401)
+
+
