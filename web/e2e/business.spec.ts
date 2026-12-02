@@ -297,3 +297,107 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("daily report 503 shows unavailable and retry recovers valid zero and populated report", async ({ page }, testInfo) => {
+  const dir = mkdtempSync(join(tmpdir(), "marketstudio-e2e-4f-"));
+  const db = join(dir, "test.db");
+  const secret = randomBytes(24).toString("hex");
+  const apiPort = await freePort();
+  const webPort = await freePort();
+  const origin = `http://127.0.0.1:${webPort}`;
+  const env = {
+    ...process.env,
+    MARKETSTUDIO_ENV: "development",
+    MARKETSTUDIO_DB_PATH: db,
+    MARKETSTUDIO_DEV_LOGIN: "1",
+    MARKETSTUDIO_DEV_LOGIN_SECRET: secret,
+    PYTHONPATH: root,
+  };
+  let backend: ChildProcess | undefined;
+  const web = spawn("npm", ["run", "start", "--", "-H", "127.0.0.1", "-p", String(webPort)], {
+    env: { ...env, MARKETSTUDIO_V3_API_HOST: "127.0.0.1", MARKETSTUDIO_V3_API_PORT: String(apiPort) },
+    stdio: "pipe",
+  });
+  try {
+    backend = spawn(python, ["-m", "uvicorn", "src.v3.api:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
+      cwd: root,
+      env,
+      stdio: "pipe",
+    });
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${apiPort}/health`).catch(() => null))?.status, {
+      timeout: 30_000,
+    }).toBe(200);
+    await expect.poll(async () => (await fetch(`${origin}/`).catch(() => null))?.status, {
+      timeout: 30_000,
+    }).toBe(200);
+
+    await page.goto(origin);
+    await login(page, "owner-4f", secret);
+    await page.getByLabel("Nama usaha").fill("Usaha Uji 4F");
+    await page.getByRole("button", { name: "Buat ruang kerja" }).click();
+    await expect(page.getByRole("heading", { name: "Usaha Uji 4F" })).toBeVisible();
+
+    const wsId = await page.evaluate(async () => {
+      const stored = JSON.parse(sessionStorage.getItem("marketstudio.session")!);
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...(stored.token ? { Authorization: `Bearer ${stored.token}` } : {}),
+      };
+      const list = await (await fetch("/api/workspaces", { headers })).json();
+      const id = list.items[0].workspace_id;
+      const off = await (await fetch(`/api/workspaces/${id}/offerings`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name: "Jasa Uji", kind: "service", unit: "sesi", price_idr: 50000, requires_stock_movement: false }),
+      })).json();
+      await fetch(`/api/workspaces/${id}/sales`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ lines: [{ offering_id: off.item.offering_id, qty: 1, unit_price_idr: 50000 }] }),
+      });
+      return id;
+    });
+    expect(wsId).toBeTruthy();
+
+    await page.reload();
+    await expect(page.getByText("Rp50.000").first()).toBeVisible();
+
+    const dateInput = page.locator('input[type="date"]').first();
+    const todayDate = await dateInput.inputValue();
+
+    let failDaily = true;
+    await page.route("**/reports/daily**", async (route) => {
+      if (failDaily) {
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ detail: "Service Unavailable" }),
+        });
+      } else {
+        await route.continue();
+      }
+    });
+
+    await dateInput.fill("2020-01-01");
+    await expect(page.getByRole("button", { name: "Muat ulang data usaha" })).toBeVisible();
+    await expect(page.getByText("Rp50.000")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Keuangan" }).first().click();
+    await expect(page.getByText("Belum tersedia").first()).toBeVisible();
+    await expect(page.getByText("Rp0")).toHaveCount(0);
+
+    failDaily = false;
+    await page.getByRole("button", { name: "Coba lagi" }).first().click();
+    await expect(page.getByText("Rp0").first()).toBeVisible();
+    await expect(page.getByText("Belum ada pergerakan kas pada tanggal ini.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Ringkasan" }).first().click();
+    await page.locator('input[type="date"]').first().fill(todayDate);
+    await expect(page.getByText("Rp50.000").first()).toBeVisible();
+  } finally {
+    if (backend) await stop(backend);
+    await stop(web);
+    rmSync(dir, { recursive: true, force: true });
+    void testInfo;
+  }
+});
