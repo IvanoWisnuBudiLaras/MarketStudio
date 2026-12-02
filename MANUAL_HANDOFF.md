@@ -1,6 +1,69 @@
 # MANUAL DEVELOPMENT HANDOFF · MARKETSTUDIO
 
-**Document Version:** 1.1.0 (V3 P0–P1, Issue #81)
+## Serah terima final ke Product Owner · 2 Desember 2026
+
+**Kode aplikasi terverifikasi:** `e8cfb013db4b48e2456e99164f5e73bb8692da80` (`main`, merge PR #97). Commit dokumentasi handoff hanya mengubah berkas ini. Gunakan bagian ini sebagai status terkini. Bagian V3 dan instruksi lama di bawah disimpan sebagai riwayat.
+
+### Perubahan yang ditutup
+
+| PR | Head yang direview Nexus | Commit merge | Issue |
+| --- | --- | --- | --- |
+| [#93](https://github.com/IvanoWisnuBudiLaras/MarketStudio/pull/93) · biaya langsung aktual jasa | `abca233fa4c3793208d5577600dd245b9df69503` | `24b45faaec18ec2e45672ef49ee54623e1c1f815` | #92 ditutup |
+| [#95](https://github.com/IvanoWisnuBudiLaras/MarketStudio/pull/95) · status laporan harian | `bfb964c992afdcff391ed8c88f8adc2c2aa70a42` | `19b08a1a441da6fac480f33e7925fdda8d02c3ee` | #94 ditutup |
+| [#97](https://github.com/IvanoWisnuBudiLaras/MarketStudio/pull/97) · lebar layout Persediaan dan Keuangan | `1994338545d18f4761bffc61dc83bd86c0c356d7` | `e8cfb013db4b48e2456e99164f5e73bb8692da80` | #96 ditutup |
+
+Ketiga job wajib lulus pada head masing-masing PR. PR #95 masuk `main` sebelum #97. Base baru #97 memiliki tree yang sama dengan base yang direview Nexus.
+
+### Status Studio dan prioritas
+
+| Studio | Berfungsi pada checkpoint | Sisa pekerjaan dan tingkat verifikasi |
+| --- | --- | --- |
+| Business | Enam submenu dari UI tanpa seed bisnis. Onboarding barang/jasa/hybrid, katalog, pembelian, penjualan, stok FEFO untuk profil yang mengaktifkan kedaluwarsa, HPP weighted average, biaya aktual jasa opsional, kas serta laporan. | Alur inti diuji langsung di Docker PostgreSQL. Retur #37, HPP produksi #35 dan waste #34 masih terbuka. Biaya jasa yang belum dicatat tetap `open`; estimasi katalog tidak otomatis dipakai. |
+| Intelligence | AI Business Review menggunakan snapshot laporan workspace. Kode provider opt-in, provenance dan benchmark pasar tersedia. | #14 dan #78 terbuka. Provider live, cakupan benchmark dan finalisasi UI belum disertifikasi pada handoff ini. |
+| Spreadsheet | Spike Univer berupa satu worksheet editable dengan persistensi nilai/rumus dan referensi angka bisnis yang hanya dibaca. | Adopsi pada workflow bisnis lengkap dan finalisasi UI #78 masih terbuka. Worksheet tidak digunakan untuk memutasi ledger. |
+| Creative | Baseline draft poster dan ekspor serta jalur caption/preview tersedia di kode. | Tahap kedua. Caption #16 dan gambar AI #47 terbuka, provider live belum diverifikasi pada handoff ini. |
+| Commerce | Baseline katalog dan publikasi/unpublish snapshot publik tersedia di kode. | Tahap kedua. Validasi draft kanal #17 serta persyaratan integrasi kanal #28 masih terbuka. |
+| Social | Baseline alur draft tersedia; integrasi kanal belum disertifikasi. | Tahap kedua. Validasi draft #18 dan transisi publikasi #45 terbuka. Tidak ada klaim bahwa posting live telah diverifikasi. |
+
+Prioritas PO adalah Business, Intelligence, lalu Spreadsheet. Creative, Commerce, dan Social masuk tahap kedua.
+
+### Menjalankan preview V3
+
+Jalankan dari `/mnt/windows/dev/web/MarketStudio`. Layanan preview mengikat loopback. Frontend di `http://127.0.0.1:8765`, backend di `http://127.0.0.1:8101/health`, dan PostgreSQL lokal di port 5433. Compose ini untuk pengembangan. Gunakan environment privat yang sudah tersedia. Untuk lingkungan baru, konfigurasi kredensial sendiri dan instal dependency frontend dahulu.
+
+```sh
+docker compose up -d postgres
+docker compose build backend
+docker compose stop frontend
+docker compose run --rm --no-deps frontend npm ci
+docker compose run --rm --no-deps frontend npm run build
+docker compose up -d --no-deps --force-recreate backend frontend
+curl -fsS http://127.0.0.1:8101/health
+curl -fsS -o /dev/null http://127.0.0.1:8765/
+```
+
+`npm ci` dapat dilewati saat lockfile dan instalasi lokal sudah cocok. Backend memakai migrasi otomatis saat startup. Pertahankan volume PostgreSQL `marketstudio_marketstudio-pg-data` dan volume backend `marketstudio_marketstudio-v3-data`. Jangan gunakan `down -v`, reset basis data, atau mengganti path preview secara diam-diam. Jika fiturnya perlu uji tulis, jalankan pada stack dan tenant uji terisolasi.
+
+### Bukti uji dan batas handoff
+
+- [CI merge aplikasi e8cfb01](https://github.com/IvanoWisnuBudiLaras/MarketStudio/actions/runs/46866886040). Browser preview sesudah build memuat halaman login pada 390/1440px, status tamu 401, tanpa page error atau overflow. Backend mengonfirmasi PostgreSQL dan volume lama dipertahankan.
+- Uji tulis browser pada Docker PostgreSQL terisolasi dengan tree identik. Hybrid 390px dari registrasi sampai enam submenu, omzet Rp529.000, HPP Rp174.000, laba kotor Rp355.000, arus kas bersih Rp409.000, stok 8 kg/Rp96.000 dan urutan FEFO sesuai. Kas tidak digunakan sebagai saldo penutupan.
+- Regresi laporan 503 pada pergantian tanggal, retry tanpa reload, nol valid, dan pemulihan baris Mutasi Stok/Jejak Audit lulus. Uji terpisah membuktikan idempotensi setelah respons hilang, penolakan stok kurang, dua tab bersamaan, akses lintas workspace, dan persistensi setelah restart PostgreSQL.
+- Artefak lokal `/mnt/windows/dev/workspace/MarketStudio/final-handoff-2026-12-02/` berisi log, screenshot dan `worktrees.txt`. Data bisnis pengguna di preview tidak dipakai untuk uji tulis.
+- Utang teknis yang diketahui: FastAPI V3 mensyaratkan mode lokal development/test hingga autentikasi produksi siap. Integrasi Supabase #54 dan smoke publik #43 masih terbuka. GitHub Actions menampilkan peringatan action lama berbasis Node 20. Checkout preview otomatis lama di `~/.local/share/marketstudio-preview/repo` memiliki riwayat divergen dan container `marketstudio-preview` berhenti. Checkout itu disimpan sebagai riwayat, sedangkan port 8765 dilayani Compose dari root repo Windows di atas.
+- [Issue terbuka pada saat handoff](https://github.com/IvanoWisnuBudiLaras/MarketStudio/issues?q=is%3Aissue%20state%3Aopen) meliputi #1, #14, #16, #17, #18, #24, #28, #34, #35, #37, #43, #45, #47, #54, dan #78.
+
+### WIP lokal dan penghentian loop
+
+- `worktrees.txt` mencatat semua worktree, SHA, status Git dan stash. WIP lama disimpan untuk PO. Perubahan tracked ada pada `intelligence-spreadsheet-78` (HTML legacy), `anchovy` dan `gramma` (autentikasi/gaya/aset). Stash lama `stash@{0}` di `8429fa7` tetap ada. File lokal di root `.pi/`, aset branding lokal, `docs/planning/`, dan `web/public/images/` dibiarkan sesuai inventaris. `sandworm` dan `snakehead` memiliki state lokal `.pi/`.
+- Automasi Orca **Refresh preview Docker MarketStudio setelah merge** dan **Review otomatis PR MarketStudio** dinonaktifkan dengan konfigurasi dan riwayat dipertahankan. Pengembangan berikutnya dijalankan manual oleh PO dengan Codex dan Antigravity.
+- Satu worker lama pada `ctx_972656dab3ce` terkonfirmasi berhenti. Dua tugas lama yang berstatus blocked diparkir melalui pembatalan task Orca. Worktree, WIP dan riwayat dipertahankan. Stack uji baru 8769/8770 dihentikan setelah verifikasi dengan volume tetap ada. Stack Docker 8765 tetap berjalan.
+- Integrasi Supabase dan pekerjaan AI Business Review yang masih tercatat di Orca ditransfer ke backlog manual PO. Layanan preview dan checkout lama lain tetap dicatat dalam inventaris, tanpa perubahan data atau konfigurasi.
+- Tidak ada issue atau fitur baru pada handoff. PR #95 dan #97 sudah selesai. Jangan reaktifkan loop Atlas, Forge atau Nexus tanpa keputusan PO.
+
+---
+
+**Document Version:** 1.1.0 (bagian historis V3 P0–P1, Issue #81)
 **Authority:** Product Owner Directive (Section 28)  
 **Primary Target:** Human Developer Onboarding & Continuous Development  
 **Language:** Bahasa Indonesia dengan English technical terminology  
