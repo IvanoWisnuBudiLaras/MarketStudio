@@ -164,6 +164,10 @@ export function TransactionForm({
   save: (endpoint: string, body: object) => Promise<void>;
 }) {
   const purchase = kind === "purchases";
+  const [selectedId, setSelectedId] = useState(offerings[0]?.offering_id ?? "");
+  const selectedOffering = offerings.find((o) => o.offering_id === selectedId) ?? offerings[0];
+  const isServiceSale = !purchase && Boolean(selectedOffering && !selectedOffering.requires_stock_movement);
+
   return (
     <ActionForm
       label={purchase ? "Catat pembelian" : "Catat penjualan"}
@@ -171,6 +175,7 @@ export function TransactionForm({
         const item = { offering_id: text(data, "product"), qty: text(data, "qty") };
         const amount = Number(data.get("amount"));
         const exp = text(data, "expires_at").trim();
+        const rawDirectCost = text(data, "direct_cost_idr").trim();
         return save(
           kind,
           purchase
@@ -180,13 +185,22 @@ export function TransactionForm({
                 total_cost_idr: amount,
                 ...(exp ? { expires_at: exp } : {}),
               }
-            : { lines: [{ ...item, total_price_idr: amount }], payment_method: "cash" },
+            : {
+                lines: [
+                  {
+                    ...item,
+                    total_price_idr: amount,
+                    ...(isServiceSale && rawDirectCost !== "" ? { direct_cost_idr: Number(rawDirectCost) } : {}),
+                  },
+                ],
+                payment_method: "cash",
+              },
         );
       }}
     >
       <label>
         Produk
-        <select name="product">
+        <select name="product" value={selectedOffering?.offering_id ?? ""} onChange={(e) => setSelectedId(e.target.value)}>
           {offerings.map((item) => (
             <option key={item.offering_id} value={item.offering_id}>
               {item.name} ({item.unit})
@@ -202,6 +216,21 @@ export function TransactionForm({
         min="0"
         step="1"
       />
+      {isServiceSale && (
+        <div className="space-y-1">
+          <Field
+            label="Total biaya langsung aktual baris ini (Rp, opsional)"
+            name="direct_cost_idr"
+            type="number"
+            min="0"
+            step="1"
+            required={false}
+          />
+          <p className="text-xs text-[var(--text-muted)] m-0">
+            Isi total biaya langsung aktual untuk seluruh kuantitas pada baris ini (bukan per unit). Kosongkan jika belum diketahui.
+          </p>
+        </div>
+      )}
       {purchase && hasExpiry && (
         <label>
           Tanggal Kedaluwarsa (FEFO, opsional)

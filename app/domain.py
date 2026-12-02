@@ -130,6 +130,7 @@ class SaleLineInput:
     offering_id: str
     qty: Decimal
     total_price_idr: int | None = None
+    direct_cost_idr: int | None = None
 
 
 @dataclass(frozen=True)
@@ -342,12 +343,18 @@ def validate_sale_input(payload: dict[str, Any]) -> SaleInput:
             isinstance(total_price, bool) or not isinstance(total_price, int) or total_price < 0 or total_price > 10**15
         ):
             errors[f"lines[{idx}].total_price_idr"] = "total_price_idr harus bilangan bulat 0..10^15."
+        direct_cost = raw_line.get("direct_cost_idr")
+        if direct_cost is not None and (
+            isinstance(direct_cost, bool) or not isinstance(direct_cost, int) or direct_cost < 0 or direct_cost > 10**15
+        ):
+            errors[f"lines[{idx}].direct_cost_idr"] = "direct_cost_idr harus bilangan bulat 0..10^15."
         if qty is not None and isinstance(off_id, str) and off_id.strip():
             lines.append(
                 SaleLineInput(
                     offering_id=off_id.strip(),
                     qty=qty,
                     total_price_idr=total_price,
+                    direct_cost_idr=direct_cost,
                 )
             )
 
