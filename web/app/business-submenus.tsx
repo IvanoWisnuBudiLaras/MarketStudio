@@ -1567,7 +1567,9 @@ export function PersediaanFefoSubmenuView({
       </Panel>
 
       <Panel title="Mutasi Stok Periode Ini">
-        {!movements.length ? (
+        {loadingReport || reportError || !report ? (
+          <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
+        ) : !movements.length ? (
           <p className="text-xs text-[var(--text-muted)]">Belum ada mutasi stok pada tanggal laporan ini.</p>
         ) : (
           <div className="overflow-x-auto">
@@ -1712,8 +1714,12 @@ export function KeuanganSubmenuView({
         )}
       </Panel>
 
-      {audits.length > 0 && (
-        <Panel title="Jejak Audit Terbaru">
+      <Panel title="Jejak Audit Terbaru">
+        {loadingReport || reportError || !report ? (
+          <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
+        ) : !audits.length ? (
+          <p className="text-xs text-[var(--text-muted)]">Belum ada jejak audit pada tanggal laporan ini.</p>
+        ) : (
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
@@ -1734,8 +1740,8 @@ export function KeuanganSubmenuView({
               </tbody>
             </table>
           </div>
-        </Panel>
-      )}
+        )}
+      </Panel>
     </div>
   );
 }
