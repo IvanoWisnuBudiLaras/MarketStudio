@@ -87,6 +87,14 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
 
     await expect(page.getByRole("heading", { name: "Bakso Suka Rasa" })).toBeVisible();
 
+    // Verify raw session token is NEVER stored in localStorage or sessionStorage
+    const storageCheck = await page.evaluate(() => ({
+      ls: localStorage.getItem("marketstudio.session"),
+      ss: sessionStorage.getItem("marketstudio.session"),
+    }));
+    expect(storageCheck.ls).toBeNull();
+    expect(JSON.parse(storageCheck.ss ?? "{}")).not.toHaveProperty("token");
+
     // Verify HttpOnly session cookie persistence across cleared sessionStorage + reload
     await page.evaluate(() => sessionStorage.clear());
     await page.reload();
@@ -147,6 +155,13 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.getByRole("button", { name: "Simulasi Harga & BEP" }).click();
     await page.getByRole("button", { name: "Hitung Simulasi" }).click();
     await expect(page.getByText(/Mode Simulasi/)).toBeVisible();
+
+    // Commerce Studio: previewCatalog populates draft.version_id & enables Terbitkan Katalog
+    await page.getByRole("button", { name: "Commerce Studio" }).click();
+    await page.getByRole("button", { name: "Buat Pratinjau Katalog" }).click();
+    await expect(page.getByRole("button", { name: "Terbitkan Katalog" })).toBeVisible();
+    await page.getByRole("button", { name: "Terbitkan Katalog" }).click();
+    await expect(page.getByText(/Path katalog aktif:/)).toBeVisible();
 
     // Glossary / Bantuan Drawer
     await page.getByRole("button", { name: "Bantuan" }).click();

@@ -1066,6 +1066,7 @@ function WorkspaceView({
   const [loadingReport, setLoadingReport] = useState(true);
   const [loadingRange, setLoadingRange] = useState(true);
   const [error, setError] = useState("");
+  const [secondaryError, setSecondaryError] = useState("");
   const [rangeError, setRangeError] = useState("");
   const [revision, setRevision] = useState(0);
   const [aiReview, setAiReview] = useState<AIReviewItem>();
@@ -1076,21 +1077,26 @@ function WorkspaceView({
     let active = true;
     setAiReview(undefined);
     setReviewError("");
+    setSecondaryError("");
     setLoadingReport(true);
 
-    Promise.all([
-      isWorksheet ? undefined : api<{ items: Offering[] }>(`${path}/offerings?status=active`, token),
-      isWorksheet ? undefined : api<{ items: Offering[] }>(`${path}/offerings?status=archived`, token),
-      isWorksheet ? undefined : api<{ items: InventoryBatch[] }>(`${path}/inventory/batches`, token),
-      isWorksheet ? undefined : api<{ item: WorkspaceProfile }>(`${path}/profile`, token),
+    const primaryPromise = Promise.all([
+      isWorksheet ? Promise.resolve(undefined) : api<{ items: Offering[] }>(`${path}/offerings?status=active`, token),
       api<{ report: DailyReport }>(`${path}/reports/daily?date=${encodeURIComponent(date)}`, token),
-    ])
-      .then(([catalog, archived, batchRes, profRes, daily]) => {
+    ]);
+
+    const secondaryPromise = isWorksheet
+      ? Promise.resolve(undefined)
+      : Promise.allSettled([
+          api<{ items: Offering[] }>(`${path}/offerings?status=archived`, token),
+          api<{ items: InventoryBatch[] }>(`${path}/inventory/batches`, token),
+          api<{ item: WorkspaceProfile }>(`${path}/profile`, token),
+        ]);
+
+    primaryPromise
+      .then(([catalog, daily]) => {
         if (!active) return;
         if (catalog) setOfferings(catalog.items);
-        if (archived) setArchivedOfferings(archived.items);
-        if (batchRes) setBatches(batchRes.items);
-        if (profRes) setProfile(profRes.item);
         setReport(daily.report);
         setError("");
       })
@@ -1100,6 +1106,21 @@ function WorkspaceView({
       .finally(() => {
         if (active) setLoadingReport(false);
       });
+
+    secondaryPromise.then((settled) => {
+      if (!active || !settled) return;
+      const [archRes, batchRes, profRes] = settled;
+      const warnings: string[] = [];
+      if (archRes.status === "fulfilled") setArchivedOfferings(archRes.value.items);
+      else warnings.push("arsip produk");
+      if (batchRes.status === "fulfilled") setBatches(batchRes.value.items);
+      else warnings.push("batch FEFO");
+      if (profRes.status === "fulfilled") setProfile(profRes.value.item);
+      else warnings.push("profil kapabilitas");
+      if (warnings.length) {
+        setSecondaryError(`Sebagian data pendukung (${warnings.join(", ")}) gagal dimuat.`);
+      }
+    });
 
     return () => {
       active = false;
@@ -1271,7 +1292,16 @@ function WorkspaceView({
   }
 
   return (
-    <RingkasanBentoView
+    <>
+      {secondaryError && (
+        <div role="status" className="px-4 py-2.5 rounded-xl bg-[var(--warning-bg)] border border-[var(--warning-border)] text-[var(--warning-text)] text-xs font-medium flex items-center justify-between gap-2">
+          <span>{secondaryError}</span>
+          <button type="button" className="btn-secondary !min-h-[30px] !py-1 text-xs" onClick={() => setRevision((n) => n + 1)}>
+            Coba lagi
+          </button>
+        </div>
+      )}
+      <RingkasanBentoView
       workspace={workspace}
       profile={profile}
       userName={userName}
@@ -1301,5 +1331,6 @@ function WorkspaceView({
       onNavigateSubmenu={onNavigateSubmenu}
       onNavigateStudio={onNavigateStudio}
     />
+    </>
   );
 }

@@ -228,36 +228,88 @@ class TransportParity(unittest.TestCase):
         self.assertNotIn("token", sess_res.json()["item"])
         self.assertTrue(sess_res.json()["item"]["authenticated"])
 
+        same_origin = {"Origin": "http://testserver"}
+
         # 7. Profile validation & tenant isolation
         self.assertEqual(
-            self.new.put(f"/v1/workspaces/{ws_id}/profile", json={"has_production": "false"}).status_code,
+            self.new.put(f"/v1/workspaces/{ws_id}/profile", headers=same_origin, json={"has_production": "false"}).status_code,
             422,
         )
         prof_res = self.new.put(
             f"/v1/workspaces/{ws_id}/profile",
+            headers=same_origin,
             json={"sector": "Kuliner", "business_model": "hybrid", "has_production": True, "has_expiry": True},
         )
         self.assertEqual(prof_res.status_code, 200)
         self.assertTrue(prof_res.json()["item"]["has_expiry"])
 
-        # 8. FEFO batches & range report
+        # 8. FEFO batches, true FEFO deduction on sale & range report
         off = self.new.post(
             f"/v1/workspaces/{ws_id}/offerings",
+            headers=same_origin,
             json={"name": "Susu", "offering_type": "goods", "unit": "liter", "unit_price_idr": 20000},
         ).json()["item"]["offering_id"]
-        self.new.post(
+        b_late = self.new.post(
             f"/v1/workspaces/{ws_id}/purchases",
+            headers=same_origin,
             json={"offering_id": off, "qty": "2", "total_cost_idr": 30000, "expires_at": "2026-12-30"},
-        )
-        self.new.post(
+        ).json()["item"]["batch_id"]
+        b_soon = self.new.post(
             f"/v1/workspaces/{ws_id}/purchases",
+            headers=same_origin,
             json={"offering_id": off, "qty": "2", "total_cost_idr": 30000, "expires_at": "2026-12-10"},
-        )
+        ).json()["item"]["batch_id"]
         batches = self.new.get(f"/v1/workspaces/{ws_id}/inventory/batches").json()["items"]
         self.assertEqual([b["expires_at"] for b in batches], ["2026-12-10", "2026-12-30"])
+
+        # Selling 2 units deducts earliest-expiring batch first (FEFO)
+        self.assertEqual(
+            self.new.post(
+                f"/v1/workspaces/{ws_id}/sales",
+                headers=same_origin,
+                json={"lines": [{"offering_id": off, "qty": "2", "total_price_idr": 40000}]},
+            ).status_code,
+            201,
+        )
+        batches_after = {b["batch_id"]: b["qty_remaining"] for b in self.new.get(f"/v1/workspaces/{ws_id}/inventory/batches").json()["items"]}
+        self.assertEqual(batches_after[b_soon], "0")
+        self.assertEqual(batches_after[b_late], "2")
+
         range_res = self.new.get(f"/v1/workspaces/{ws_id}/reports/range?days=7")
         self.assertEqual(range_res.status_code, 200)
         self.assertEqual(len(range_res.json()["item"]["series"]), 7)
+
+        # 9. Cookie CSRF guard & browser client raw-token suppression + RBAC viewer 403
+        csrf_fail = self.new.post(
+            f"/v1/workspaces/{ws_id}/offerings",
+            headers={"Origin": "https://evil.example", "Host": "testserver"},
+            json={"name": "Bad", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 1000},
+        )
+        self.assertEqual(csrf_fail.status_code, 403)
+        self.assertEqual(csrf_fail.json()["code"], "csrf_origin_mismatch")
+
+        viewer_sess = self.new.post(
+            "/v1/sessions",
+            json={"actor_id": "other", "passcode": self.credentials["other"]},
+        ).json()["item"]["token"]
+        app.state.service.add_membership(ws_id, "other", role="viewer")
+        v_headers = {"Authorization": f"Bearer {viewer_sess}"}
+        for endpoint, body in (
+            (f"/v1/workspaces/{ws_id}/offerings", {"name": "Teh", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 5000}),
+            (f"/v1/workspaces/{ws_id}/purchases", {"offering_id": off, "qty": "1", "total_cost_idr": 1000}),
+            (f"/v1/workspaces/{ws_id}/offerings/{off}/pricing", {"new_price_idr": 21000}),
+            (f"/v1/workspaces/{ws_id}/offerings/{off}/archive", {}),
+            (f"/v1/workspaces/{ws_id}/offerings/{off}/unarchive", {}),
+        ):
+            self.assertEqual(self.new.post(endpoint, headers=v_headers, json=body).status_code, 403)
+
+        browser_login = self.new.post(
+            "/v1/auth/login",
+            headers={"x-marketstudio-client": "browser"},
+            json={"email": "ivano@marketstudio.id", "password": "Password123!"},
+        )
+        self.assertEqual(browser_login.status_code, 200)
+        self.assertNotIn("token", browser_login.json()["item"])
 
         # Logout revokes both header and cookie sessions
         self.assertEqual(self.new.post("/v1/auth/logout", headers=auth_header).status_code, 200)

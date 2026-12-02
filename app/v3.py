@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from app.db import init_db
-from app.domain import DomainError
+from app.domain import DomainError, is_transaction_write_permitted
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
 
 
@@ -170,19 +170,55 @@ async def payload(request: Request):
 SESSION_COOKIE = "ms_session"
 
 
-def _extract_token(request: Request) -> str | None:
+def _is_https(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
+
+
+def _is_browser_client(request: Request) -> bool:
+    return (request.headers.get("x-marketstudio-client") or "").strip().lower() == "browser"
+
+
+def _verify_cookie_csrf(request: Request) -> None:
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    expected_host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.netloc
+    ).split(",")[0].strip().lower()
+    origin = (request.headers.get("origin") or "").strip()
+    referer = (request.headers.get("referer") or "").strip()
+    sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+
+    candidate_url = origin or referer
+    if candidate_url:
+        parsed_host = urlsplit(candidate_url).netloc.lower()
+        if not parsed_host or parsed_host != expected_host:
+            raise DomainError(403, "csrf_origin_mismatch", "Permintaan ditolak: Origin tidak sesuai dengan host.")
+        return
+    if sec_fetch in {"same-origin", "none"}:
+        return
+    raise DomainError(403, "csrf_origin_mismatch", "Permintaan mutasi cookie wajib menyertakan header Origin yang sah.")
+
+
+def _extract_token(request: Request) -> tuple[str | None, bool]:
     auth = request.headers.get("authorization", "")
     if auth.startswith("Bearer "):
-        return auth[7:].strip() or None
+        tok = auth[7:].strip()
+        if tok:
+            return tok, False
     header_tok = request.headers.get("x-session-token")
-    if header_tok:
-        return header_tok.strip() or None
+    if header_tok and header_tok.strip():
+        return header_tok.strip(), False
     cookie_tok = request.cookies.get(SESSION_COOKIE)
-    return cookie_tok.strip() if cookie_tok else None
+    return (cookie_tok.strip(), True) if cookie_tok and cookie_tok.strip() else (None, False)
 
 
 def actor(request: Request):
-    token = _extract_token(request)
+    token, from_cookie = _extract_token(request)
+    if from_cookie:
+        _verify_cookie_csrf(request)
     principal = request.app.state.service.resolve_session(token)
     # Principal is valid if it's in configured local dev identities or is a registered user
     if principal in request.app.state.identities or principal.startswith("usr_"):
@@ -190,16 +226,24 @@ def actor(request: Request):
     raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
 
 
-def _set_session_cookie(response: JSONResponse, token: str, remember_me: bool = True) -> JSONResponse:
+def _set_session_cookie(request: Request, response: JSONResponse, token: str, remember_me: bool = True) -> JSONResponse:
     response.set_cookie(
         key=SESSION_COOKIE,
         value=token,
         httponly=True,
+        secure=_is_https(request),
         samesite="lax",
         path="/",
         max_age=2592000 if remember_me else None,
     )
     return response
+
+
+def _require_write_role(service: BaselineService, workspace_id: str, principal: str) -> None:
+    with service._tx() as conn:
+        role = service._assert_workspace_access(conn, workspace_id, principal)
+    if not is_transaction_write_permitted(role):
+        raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
 
 
 def reply(request: Request, status: int, **data):
@@ -221,9 +265,12 @@ def health():
 @app.post("/v1/sessions", response_model=Item, status_code=201, openapi_extra=body_schema("actor_id", "passcode"))
 def create_session(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.create_session(data.get("actor_id", ""), data.get("passcode", ""))
-    resp = reply(request, 201, item=result)
-    if data.get("set_cookie"):
-        _set_session_cookie(resp, result["token"], remember_me=True)
+    token = result["token"]
+    use_cookie = bool(data.get("set_cookie")) or _is_browser_client(request)
+    body = {k: v for k, v in result.items() if k != "token"} if use_cookie else result
+    resp = reply(request, 201, item=body)
+    if use_cookie:
+        _set_session_cookie(request, resp, token, remember_me=True)
     return resp
 
 
@@ -236,29 +283,37 @@ def auth_register(request: Request, data: dict = Depends(payload)):
 @app.post("/v1/auth/verify-email", response_model=Item, status_code=200, openapi_extra=body_schema("token"))
 def auth_verify_email(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.verify_email(data.get("token", ""))
-    return _set_session_cookie(reply(request, 200, item=result), result["session_token"], remember_me=True)
+    session_token = result["session_token"]
+    body = {k: v for k, v in result.items() if k != "session_token"} if _is_browser_client(request) else result
+    return _set_session_cookie(request, reply(request, 200, item=body), session_token, remember_me=True)
 
 
 @app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password", "remember_me"))
 def auth_login(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.login_user(data)
+    token = result["token"]
     remember = bool(data.get("remember_me", True))
-    return _set_session_cookie(reply(request, 200, item=result), result["token"], remember_me=remember)
+    body = {k: v for k, v in result.items() if k != "token"} if _is_browser_client(request) else result
+    return _set_session_cookie(request, reply(request, 200, item=body), token, remember_me=remember)
 
 
 @app.post("/v1/auth/logout", response_model=Item, status_code=200)
 def auth_logout(request: Request):
+    cookie_tok = (request.cookies.get(SESSION_COOKIE) or "").strip()
     auth = request.headers.get("authorization", "")
+    header_tok = (request.headers.get("x-session-token") or "").strip()
+    if cookie_tok and not auth.startswith("Bearer ") and not header_tok:
+        _verify_cookie_csrf(request)
     tokens = {
         auth[7:].strip() if auth.startswith("Bearer ") else "",
-        (request.headers.get("x-session-token") or "").strip(),
-        (request.cookies.get(SESSION_COOKIE) or "").strip(),
+        header_tok,
+        cookie_tok,
     }
     for tok in tokens:
         if tok:
             request.app.state.service.revoke_session(tok)
     response = reply(request, 200, item={"message": "Sesi berhasil ditutup."})
-    response.delete_cookie(key=SESSION_COOKIE, path="/")
+    response.delete_cookie(key=SESSION_COOKIE, path="/", secure=_is_https(request), samesite="lax", httponly=True)
     return response
 
 
@@ -452,12 +507,15 @@ def write(request, operation, workspace_id, principal, data):
 @app.post("/v1/workspaces/{workspace_id}/offerings", response_model=Item, status_code=201,
           openapi_extra=body_schema("name", "offering_type", "unit", "unit_price_idr"))
 def create_offering(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
     return write(request, "create_offering", workspace_id, principal, data)
 
 
 @app.post("/v1/workspaces/{workspace_id}/purchases", response_model=Item, status_code=201,
           openapi_extra=body_schema("offering_id", "qty", "total_cost_idr", "payment_method", "occurred_at", "expires_at"))
 def create_purchase(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    service = request.app.state.service
+    _require_write_role(service, workspace_id, principal)
     expires_raw = data.get("expires_at")
     clean_expiry: str | None = None
     if expires_raw is not None and str(expires_raw).strip() != "":
@@ -465,15 +523,15 @@ def create_purchase(request: Request, workspace_id: str, principal: str = Depend
             clean_expiry = date.fromisoformat(str(expires_raw).strip()).isoformat()
         except ValueError as exc:
             raise DomainError(422, "validation_error", "Format tanggal kedaluwarsa harus YYYY-MM-DD.", {"expires_at": "Format tanggal kedaluwarsa harus YYYY-MM-DD."}) from exc
-    service = request.app.state.service
     status, result = service.create_purchase(workspace_id, principal, data, request.headers.get("idempotency-key"), actor=principal)
     if clean_expiry and result.get("batch_id"):
         now_utc = datetime.now(timezone.utc).isoformat()
         with service._tx(immediate=True) as conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO v3_batch_expiry (batch_id, workspace_id, expires_at, notes, updated_at)
+                INSERT INTO v3_batch_expiry (batch_id, workspace_id, expires_at, notes, updated_at)
                 VALUES (?, ?, ?, '', ?)
+                ON CONFLICT (batch_id) DO NOTHING
                 """,
                 (result["batch_id"], workspace_id, clean_expiry, now_utc),
             )
@@ -489,6 +547,7 @@ def create_sale(request: Request, workspace_id: str, principal: str = Depends(ac
 
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/pricing", response_model=Item, status_code=200)
 def save_offering_pricing(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
     status, result = request.app.state.service.save_pricing_decision(
         workspace_id, offering_id, principal, data, request.headers.get("idempotency-key"), actor=principal
     )
@@ -497,12 +556,14 @@ def save_offering_pricing(request: Request, workspace_id: str, offering_id: str,
 
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/archive", response_model=Item, status_code=200)
 def archive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
     result = request.app.state.service.archive_offering(workspace_id, offering_id, principal, actor=principal)
     return reply(request, 200, item=result)
 
 
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/unarchive", response_model=Item, status_code=200)
 def unarchive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
     result = request.app.state.service.unarchive_offering(workspace_id, offering_id, principal, actor=principal)
     return reply(request, 200, item=result)
 
@@ -591,60 +652,152 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
         except ValueError as exc:
             raise DomainError(422, "invalid_date", "Format tanggal harus YYYY-MM-DD.") from exc
     else:
-        with service._tx() as conn:
-            service._assert_workspace_access(conn, workspace_id, principal)
-            ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
-            ws_tz = ZoneInfo(ws_row["timezone"] if ws_row and ws_row["timezone"] else "Asia/Jakarta")
-        end_d = datetime.now(ws_tz).date()
-    daily_points = []
-    top_map: dict[str, dict[str, Any]] = {}
-    recent_tx: list[dict[str, Any]] = []
+        end_d = None
+
+    with service._tx() as conn:
+        service._assert_workspace_access(conn, workspace_id, principal)
+        ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        ws_tz = ZoneInfo(ws_row["timezone"] if ws_row and ws_row["timezone"] else "Asia/Jakarta")
+        if end_d is None:
+            end_d = datetime.now(ws_tz).date()
+        start_d = end_d - timedelta(days=days - 1)
+        start_local = datetime(start_d.year, start_d.month, start_d.day, tzinfo=ws_tz)
+        end_local = datetime(end_d.year, end_d.month, end_d.day, tzinfo=ws_tz) + timedelta(days=1)
+        start_utc = start_local.astimezone(timezone.utc).isoformat()
+        end_utc = end_local.astimezone(timezone.utc).isoformat()
+
+        sales_rows = conn.execute(
+            """
+            SELECT * FROM sales
+            WHERE workspace_id = ? AND occurred_at >= ? AND occurred_at < ?
+            ORDER BY occurred_at ASC
+            """,
+            (workspace_id, start_utc, end_utc),
+        ).fetchall()
+        line_rows = conn.execute(
+            """
+            SELECT l.*, o.name AS offering_name, o.unit AS unit
+            FROM sale_lines l
+            JOIN sales s ON s.sale_id = l.sale_id
+            LEFT JOIN offerings o ON o.offering_id = l.offering_id
+            WHERE l.workspace_id = ? AND s.occurred_at >= ? AND s.occurred_at < ?
+            ORDER BY l.line_id ASC
+            """,
+            (workspace_id, start_utc, end_utc),
+        ).fetchall()
+        purchase_rows = conn.execute(
+            """
+            SELECT p.*, o.name AS offering_name, o.unit AS unit
+            FROM purchases p
+            LEFT JOIN offerings o ON o.offering_id = p.offering_id
+            WHERE p.workspace_id = ? AND p.occurred_at >= ? AND p.occurred_at < ?
+            ORDER BY p.occurred_at ASC
+            """,
+            (workspace_id, start_utc, end_utc),
+        ).fetchall()
+        cash_rows = conn.execute(
+            """
+            SELECT * FROM cash_movements
+            WHERE workspace_id = ? AND occurred_at >= ? AND occurred_at < ?
+            ORDER BY occurred_at ASC
+            """,
+            (workspace_id, start_utc, end_utc),
+        ).fetchall()
+
+    def local_day(ts: str) -> str:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(ws_tz).date().isoformat()
+
+    buckets: dict[str, dict[str, Any]] = {}
     for offset in range(days - 1, -1, -1):
         d = (end_d - timedelta(days=offset)).isoformat()
-        rep = service.get_daily_report(workspace_id, principal, date_str=d)
-        daily_points.append({
+        buckets[d] = {
             "date": d,
-            "revenue_idr": rep["revenue_idr"],
-            "cogs_idr": rep["cogs_idr"],
-            "gross_profit_idr": rep["gross_profit_idr"],
-            "cash_in_idr": rep["cash_in_idr"],
-            "cash_out_idr": rep["cash_out_idr"],
-            "net_cash_flow_idr": rep["net_cash_flow_idr"],
-            "sales_count": len(rep["drill_down"]["sales"]),
-            "purchases_count": len(rep["drill_down"]["purchases"]),
+            "revenue_idr": 0,
+            "cogs_sum": 0,
+            "has_open_cogs": False,
+            "cash_in_idr": 0,
+            "cash_out_idr": 0,
+            "sales_count": 0,
+            "purchases_count": 0,
+        }
+
+    lines_by_sale: dict[str, list[dict[str, Any]]] = {}
+    top_map: dict[str, dict[str, Any]] = {}
+    for lr in line_rows:
+        ld = dict(lr)
+        lines_by_sale.setdefault(ld["sale_id"], []).append(ld)
+        oid = ld["offering_id"]
+        if oid not in top_map:
+            top_map[oid] = {
+                "offering_id": oid,
+                "name": ld.get("offering_name") or oid,
+                "unit": ld.get("unit") or "pcs",
+                "qty_sold": 0.0,
+                "revenue_idr": 0,
+            }
+        top_map[oid]["qty_sold"] += float(ld.get("qty") or 0)
+        top_map[oid]["revenue_idr"] += int(ld.get("revenue_idr") or 0)
+
+    recent_tx: list[dict[str, Any]] = []
+    for s in sales_rows:
+        d = local_day(s["occurred_at"])
+        if d in buckets:
+            b = buckets[d]
+            b["revenue_idr"] += int(s["total_revenue_idr"])
+            b["sales_count"] += 1
+            if s["cogs_status"] == "open":
+                b["has_open_cogs"] = True
+            else:
+                b["cogs_sum"] += int(s["total_cogs_idr"] or 0)
+        s_lines = lines_by_sale.get(s["sale_id"], [])
+        lines_desc = ", ".join(
+            f"{ln.get('offering_name') or ln.get('offering_id')} ({ln.get('qty')} {ln.get('unit') or ''})".strip()
+            for ln in s_lines
+        )
+        recent_tx.append({
+            "id": s["sale_id"],
+            "kind": "sale",
+            "occurred_at": s["occurred_at"],
+            "description": lines_desc or "Penjualan",
+            "amount_idr": s["total_revenue_idr"],
         })
-        for s in rep["drill_down"]["sales"]:
-            lines_desc = ", ".join(
-                f"{ln.get('offering_name') or ln.get('offering_id')} ({ln.get('qty')} {ln.get('unit') or ''})".strip()
-                for ln in s.get("lines", [])
-            )
-            recent_tx.append({
-                "id": s["sale_id"],
-                "kind": "sale",
-                "occurred_at": s["occurred_at"],
-                "description": lines_desc or "Penjualan",
-                "amount_idr": s["total_revenue_idr"],
-            })
-            for ln in s.get("lines", []):
-                oid = ln["offering_id"]
-                if oid not in top_map:
-                    top_map[oid] = {
-                        "offering_id": oid,
-                        "name": ln.get("offering_name") or oid,
-                        "unit": ln.get("unit") or "pcs",
-                        "qty_sold": 0.0,
-                        "revenue_idr": 0,
-                    }
-                top_map[oid]["qty_sold"] += float(ln.get("qty") or 0)
-                top_map[oid]["revenue_idr"] += int(ln.get("revenue_idr") or 0)
-        for p in rep["drill_down"]["purchases"]:
-            recent_tx.append({
-                "id": p["purchase_id"],
-                "kind": "purchase",
-                "occurred_at": p["occurred_at"],
-                "description": f"{p.get('offering_name') or p['offering_id']} ({p['qty']} {p.get('unit') or ''})".strip(),
-                "amount_idr": p["total_cost_idr"],
-            })
+
+    for p in purchase_rows:
+        d = local_day(p["occurred_at"])
+        if d in buckets:
+            buckets[d]["purchases_count"] += 1
+        recent_tx.append({
+            "id": p["purchase_id"],
+            "kind": "purchase",
+            "occurred_at": p["occurred_at"],
+            "description": f"{p['offering_name'] or p['offering_id']} ({p['qty']} {p['unit'] or ''})".strip(),
+            "amount_idr": p["total_cost_idr"],
+        })
+
+    for c in cash_rows:
+        d = local_day(c["occurred_at"])
+        if d in buckets:
+            if c["direction"] == "in":
+                buckets[d]["cash_in_idr"] += int(c["amount_idr"])
+            else:
+                buckets[d]["cash_out_idr"] += int(c["amount_idr"])
+
+    daily_points = []
+    for b in buckets.values():
+        cogs_val = None if b["has_open_cogs"] else b["cogs_sum"]
+        gp_val = None if cogs_val is None else b["revenue_idr"] - cogs_val
+        daily_points.append({
+            "date": b["date"],
+            "revenue_idr": b["revenue_idr"],
+            "cogs_idr": cogs_val,
+            "gross_profit_idr": gp_val,
+            "cash_in_idr": b["cash_in_idr"],
+            "cash_out_idr": b["cash_out_idr"],
+            "net_cash_flow_idr": b["cash_in_idr"] - b["cash_out_idr"],
+            "sales_count": b["sales_count"],
+            "purchases_count": b["purchases_count"],
+        })
+
     top_offerings = sorted(top_map.values(), key=lambda x: x["revenue_idr"], reverse=True)[:5]
     recent_tx.sort(key=lambda x: x["occurred_at"], reverse=True)
     return reply(request, 200, item={
@@ -688,6 +841,7 @@ def creative_drafts(request: Request, workspace_id: str, principal: str = Depend
 
 @app.post("/v1/workspaces/{workspace_id}/creative-drafts", response_model=Item, status_code=201)
 def create_creative_draft(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
     status, result = request.app.state.service.create_poster_draft(
         workspace_id, principal, data, request.headers.get("idempotency-key"), actor=principal
     )
@@ -696,6 +850,7 @@ def create_creative_draft(request: Request, workspace_id: str, principal: str = 
 
 @app.post("/v1/workspaces/{workspace_id}/creative-drafts/caption", response_model=Item, status_code=201)
 def create_caption_draft(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
     status, result = request.app.state.service.create_caption_draft(
         workspace_id, principal, data, request.headers.get("idempotency-key")
     )
