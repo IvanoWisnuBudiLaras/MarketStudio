@@ -1,11 +1,12 @@
 import type { NextRequest } from "next/server";
 
 const routes = {
-  GET: /^(?:workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings|worksheet|reports\/daily|ai-review\/config))?|auth\/me)$/,
-  PUT: /^workspaces\/ws_[a-f0-9]{12}\/worksheet$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings|purchases|sales|reports\/daily\/ai-review))?)$/,
+  GET: /^(?:workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings(?:\/off_[a-f0-9]{12}\/pricing-decisions)?|purchases|sales|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog|social-campaigns))?|auth\/me)$/,
+  PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|profile|offerings\/off_[a-f0-9]{12}\/stock-alert)$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:archive|unarchive|pricing))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption)?|catalog\/(?:preview|publish|unpublish)|social-campaigns))?)$/,
 };
 const noStore = { "Cache-Control": "no-store" };
+const SESSION_COOKIE = "ms_session";
 
 function failure(status: number, code: string, message: string) {
   return Response.json({ code, message, field_errors: {}, request_id: crypto.randomUUID() }, { status, headers: noStore });
@@ -26,6 +27,12 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   for (const name of ["authorization", "x-session-token", "idempotency-key", "content-type"]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
+  }
+  if (!headers.has("authorization") && !headers.has("x-session-token")) {
+    const cookieToken = request.cookies.get(SESSION_COOKIE)?.value;
+    if (cookieToken) {
+      headers.set("authorization", `Bearer ${cookieToken}`);
+    }
   }
 
   let body: Uint8Array<ArrayBuffer> | undefined;
@@ -53,10 +60,44 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
       `http://${host}:${port}/v1/${path}${request.nextUrl.search}`,
       { method, headers, body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(15000) },
     );
-    return new Response(upstream.body, {
-      status: upstream.status,
-      headers: { ...noStore, "Content-Type": upstream.headers.get("content-type") ?? "application/json" },
+
+    const responseHeaders = new Headers({
+      ...noStore,
+      "Content-Type": upstream.headers.get("content-type") ?? "application/json",
     });
+
+    if (method === "POST" && path === "auth/logout") {
+      responseHeaders.append(
+        "Set-Cookie",
+        `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+      );
+      return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
+    }
+
+    if (
+      method === "POST" &&
+      upstream.ok &&
+      (path === "auth/login" || path === "auth/verify-email" || path === "sessions")
+    ) {
+      const rawText = await upstream.text();
+      try {
+        const parsed = JSON.parse(rawText) as { item?: { token?: string; session_token?: string } };
+        const token = parsed?.item?.token ?? parsed?.item?.session_token;
+        if (token) {
+          const remember = request.headers.get("x-remember-me") !== "0";
+          const maxAge = remember ? "; Max-Age=604800" : "";
+          responseHeaders.append(
+            "Set-Cookie",
+            `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${maxAge}`,
+          );
+        }
+      } catch {
+        // Keep raw body intact if non-JSON
+      }
+      return new Response(rawText, { status: upstream.status, headers: responseHeaders });
+    }
+
+    return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   } catch {
     return failure(502, "upstream_unavailable", "API belum merespons. Coba lagi.");
   }

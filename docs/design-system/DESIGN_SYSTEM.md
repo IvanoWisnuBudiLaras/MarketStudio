@@ -33,3 +33,19 @@ Rujukan prinsip ada di [Laws of UX](https://lawsofux.com/). Bukti penerapan pada
 
 ## Integration
 Astryx meta/astryx dan Univer dream-num/univer adalah pilihan arah; verify React compatibility, actual token API, license dan commercial boundaries. Jangan mengarang import atau CLI command. Spike satu button, form, table, theme toggle dan workbook; uji build dan keyboard. Fabric.js kandidat editor, bukan mandatory. QA: contrast WCAG 2.2 AA target, keyboard, focus, screen reader, zoom, mobile, dark/custom theme, loading/error/empty. Catat hasil aktual dan screenshot jika tersedia.
+
+## Implementasi Token, Tema & Navigasi Terkini (Web UI)
+- **3 Theme Presets × Light/Dark/System** (`web/app/theme.ts`, `web/app/style.css`):
+  1. `ocean-teal` (default): Navy `#0B2A4A`, cyan active sublink `#A5F3FC`, accent `#0284C7`, canvas `#F4F7FB` (Light) / `#0B1220` (Dark).
+  2. `warm-monochrome`: Espresso `#1C1917`, accent `#2563EB`, canvas `#FAF9F6` (Light) / Coffee Dark `#141210` (Dark).
+  3. `pastel-playful`: Brand Navy `#142B52`, accent `#0EA5E9`, canvas `#F4F9FF` (Light) / `#0F172A` (Dark).
+- **Aturan Semantik & Tipografi**:
+  - Seluruh angka finansial, kuantitas, tanggal, dan sumbu grafik memakai `font-variant-numeric: tabular-nums`.
+  - **Tanpa warna ungu pada AI**: AI Business Review dan badge provenance memakai aksen Ocean Blue / Info (`#0284C7`, `#E0F2FE`) dan netral fallback.
+  - **Tanpa auto-green pada angka finansial**: Nilai utama KPI memakai warna teks netral (`var(--text)`); merah (`--sem-negative`) hanya menandai nilai negatif/defisit, dan delta perbandingan memakai indikator semantik terpisah.
+- **Navigasi Bersarang Kontekstual**:
+  - Sidebar menampilkan 6 studio + Beranda; hanya studio yang sedang aktif yang membuka daftar submenu (mis. Business Studio: Ringkasan, Produk & Jasa, Pembelian, Penjualan, Persediaan FEFO, Keuangan).
+  - Footer sidebar memuat Pengaturan (tema & kapabilitas usaha), Bantuan (glosarium istilah HPP, BEP, Margin, Omzet, Laba, Arus kas, Costing, Persediaan, FEFO), Usaha Aktif switcher, dan Profil + Keluar.
+- **Tata Letak Bento 12 Kolom & Responsif**:
+  - Grid `.bento-grid-12` di desktop (`1440px`, `1024px`), susunan adaptif di tablet (`768px`), dan slide-over drawer pada layar ponsel (`390px`) tanpa overflow horizontal.
+

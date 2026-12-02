@@ -75,8 +75,9 @@ test("production-first auth, email verification, business onboarding, and sessio
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Daftar Akun Baru" })).toBeVisible();
 
-    // 2. Fill registration with 15-digit NPWP
+    // 2. Fill registration with Nama Usaha & 15-digit NPWP
     await page.getByLabel("Nama Lengkap").fill("Budi Santoso");
+    await page.getByLabel("Nama Usaha").fill("Warung Kopi Berkah");
     await page.getByLabel("NPWP (15 atau 16 Digit)").fill("01.234.567.4-901.000");
     await page.getByLabel("Alamat Email").fill("budi.santoso@warungberkah.id");
     await page.getByLabel("Kata Sandi").fill("SandiAman123!");
@@ -87,15 +88,23 @@ test("production-first auth, email verification, business onboarding, and sessio
     await expect(page.getByLabel("Kode / Token Verifikasi Email")).not.toHaveValue("");
     await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
 
-    // 4. Business Onboarding Flow (One Account, One Business)
+    // 4. Adaptive Business Onboarding Flow (One Account, One Business)
     await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
-    await page.getByLabel("Nama Usaha / Bisnis").fill("Warung Kopi Berkah");
-    await page.getByLabel("Kategori Usaha").fill("F&B / Kedai Kopi");
+    await expect(page.getByLabel("Nama Usaha / Bisnis")).toHaveValue("Warung Kopi Berkah");
+    await page.getByLabel("Sektor / Kategori Usaha").fill("F&B / Kedai Kopi");
     await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
 
     // 5. Arrive at Business Studio Main Workspace
-    await expect(page.getByRole("heading", { name: "Warung Kopi Berkah" })).toBeVisible();
+    await expect(page.getByText("Warung Kopi Berkah").first()).toBeVisible();
     await expect(page.getByRole("button", { name: "Keluar" })).toBeVisible();
+
+    // 5b. Cookie session persistence across tab storage clear + reload
+    await page.evaluate(() => {
+      sessionStorage.removeItem("marketstudio.session");
+      localStorage.removeItem("marketstudio.session");
+    });
+    await page.reload();
+    await expect(page.getByText("Warung Kopi Berkah").first()).toBeVisible();
 
     // 6. Sign out
     await page.getByRole("button", { name: "Keluar" }).click();
@@ -105,7 +114,7 @@ test("production-first auth, email verification, business onboarding, and sessio
     await page.getByLabel("Email", { exact: true }).fill("budi.santoso@warungberkah.id");
     await page.getByLabel("Password", { exact: true }).fill("SandiAman123!");
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Warung Kopi Berkah" })).toBeVisible();
+    await expect(page.getByText("Warung Kopi Berkah").first()).toBeVisible();
   } finally {
     await stop(backend);
     await stop(web);

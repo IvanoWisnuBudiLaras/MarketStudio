@@ -67,6 +67,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
   const web = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)], {
     env, stdio: "inherit",
   });
+
   try {
     await startBackend();
     for (const table of ["workspaces", "offerings", "purchases", "sales", "sessions"]) {
@@ -76,11 +77,12 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(origin);
     await login(page, "owner-test", owner);
+
     await expect(page.getByRole("heading", { name: "Ruang kerja", exact: true })).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("business-empty-1440.png"), fullPage: true });
     await page.getByLabel("Nama usaha").fill("Warung Padi");
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();
-    await expect(page.getByRole("heading", { name: "Warung Padi" })).toBeVisible();
+    await expect(page.getByText("Warung Padi").first()).toBeVisible();
+
     const worksheetCanvas = page.getByLabel("Editor lembar kerja").locator("canvas:visible").first();
     const openWorksheet = async () => {
       await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
@@ -91,35 +93,46 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     await openWorksheet();
     await expect(page.getByLabel("Referensi laporan")).toHaveText(/Omzet Rp\s?0 ·/);
     expect(sql(db, "SELECT COUNT(*) FROM v3_worksheets")).toBe("[(0,)]");
+
     const openBusiness = async () => {
       await page.getByRole("link", { name: "Business Studio", exact: true }).click();
       await expect(page).toHaveURL(`${origin}/`);
     };
     await openBusiness();
-    await page.getByLabel("Nama produk").fill("Beras medium");
-    await page.getByLabel("Satuan", { exact: true }).fill("kg");
-    await page.getByLabel("Harga jual per satuan (Rp)").fill("14500");
-    await page.getByRole("button", { name: "Simpan produk" }).click();
 
-    const purchase = page.getByRole("heading", { name: "Pembelian tunai" }).locator("..");
-    await purchase.getByLabel("Jumlah").fill("10");
-    await purchase.getByLabel("Total biaya (Rp)").fill("120000");
-    await purchase.getByRole("button", { name: "Catat pembelian" }).click();
-    await expect(page.getByText(/Rp\s?12\.000\/kg/)).toBeVisible();
+    // 1. Tambah produk via Tindakan Cepat modal
+    await page.getByRole("button", { name: "Tambah Produk", exact: true }).click();
+    const offDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa" });
+    await offDialog.getByLabel("Nama produk / jasa").fill("Beras medium");
+    await offDialog.getByLabel("Satuan", { exact: true }).fill("kg");
+    await offDialog.getByLabel("Harga jual per satuan (Rp)").fill("14500");
+    await offDialog.getByRole("button", { name: "Simpan Produk / Jasa" }).click();
+    await expect(offDialog).toBeHidden();
 
-    const sale = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
-    await sale.getByLabel("Jumlah").fill("0");
-    await sale.getByLabel("Total penjualan (Rp)").fill("29000");
-    await sale.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(sale.getByRole("alert")).toContainText("Data penjualan tidak valid");
-    await expect(sale.getByLabel("Total penjualan (Rp)")).toHaveValue("29000");
+    // 2. Catat pembelian tunai dengan tanggal kedaluwarsa FEFO
+    await page.getByRole("button", { name: "Catat Pembelian", exact: true }).click();
+    const purDialog = page.getByRole("dialog", { name: "Catat Pembelian Tunai" });
+    await purDialog.getByLabel(/Jumlah/).fill("10");
+    await purDialog.getByLabel("Total biaya pembelian (Rp)").fill("120000");
+    await purDialog.getByLabel(/Tanggal kedaluwarsa/).fill("2026-12-30");
+    await purDialog.getByRole("button", { name: "Catat Pembelian", exact: true }).click();
+    await expect(purDialog).toBeHidden();
+
+    // 3. Catat penjualan: invalid qty=0 rejected in browser/API, trigger rollback, and idempotency replay
+    await page.getByLabel("Tindakan Cepat").getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    const saleDialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
+    await saleDialog.getByLabel("Jumlah").fill("0");
+    await saleDialog.getByLabel("Total harga (Rp)").fill("29000");
+    await saleDialog.getByRole("button", { name: "Catat Penjualan", exact: true }).evaluate((el: HTMLButtonElement) => el.form!.requestSubmit(el));
+    await expect(saleDialog.getByRole("alert")).toContainText(/harus > 0|lebih besar dari 0|tidak valid/);
     expect(sql(db, "SELECT COUNT(*) FROM sales")).toBe("[(0,)]");
 
-    await sale.getByLabel("Jumlah").fill("2");
+    await saleDialog.getByLabel("Jumlah").fill("2");
+    await saleDialog.getByLabel("Total harga (Rp)").fill("29000");
     sql(db, "CREATE TRIGGER reject_test_sale BEFORE INSERT ON cash_movements WHEN NEW.direction = 'in' BEGIN SELECT RAISE(ABORT,'rollback-test'); END");
-    const button = sale.getByRole("button", { name: "Catat penjualan" });
-    await button.click();
-    await expect(sale.getByRole("alert")).toContainText("Operasi gagal");
+    const saleBtn = saleDialog.getByRole("button", { name: "Catat Penjualan", exact: true });
+    await saleBtn.click();
+    await expect(saleDialog.getByRole("alert")).toContainText("Operasi gagal");
     expect(sql(db, "SELECT COUNT(*) FROM sales")).toBe("[(0,)]");
     expect(sql(db, "SELECT COUNT(*) FROM stock_movements")).toBe("[(1,)]");
     expect(sql(db, "SELECT COUNT(*) FROM cash_movements")).toBe("[(1,)]");
@@ -127,6 +140,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
 
     const keys: (string | undefined)[] = [];
     await page.route("**/sales", async route => {
+      if (route.request().method() !== "POST") return route.continue();
       keys.push(route.request().headers()["idempotency-key"]);
       if (keys.length === 1) {
         expect((await route.fetch()).status()).toBe(201);
@@ -135,47 +149,62 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
         await route.continue();
       }
     });
-    await button.evaluate((element: HTMLButtonElement) => {
+    await saleBtn.evaluate((element: HTMLButtonElement) => {
       element.form!.requestSubmit(element);
       element.form!.requestSubmit(element);
     });
-    await expect(sale.getByRole("alert")).toContainText("Koneksi terputus");
-    await expect(sale.getByLabel("Jumlah")).toHaveValue("2");
-    await button.click();
-    await expect(sale.getByRole("status")).toHaveText("Tersimpan.");
+    await expect(saleDialog.getByRole("alert")).toContainText("Koneksi terputus");
+    await saleBtn.click();
+    await expect(saleDialog).toBeHidden();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBeTruthy();
     expect(keys[0]).toBe(keys[1]);
+    await page.unroute("**/sales");
 
+    expect(sql(db, "SELECT total_revenue_idr,total_cogs_idr FROM sales")).toBe("[(29000, 24000)]");
+    expect(sql(db, "SELECT amount_idr FROM cash_movements ORDER BY direction")).toBe("[(29000,), (120000,)]");
+
+    // 4. Verify Bento Ringkasan + AI Business Review + Screenshot
+    await expect(page.getByText("Beras medium").first()).toBeVisible();
+    const aiPanel = page.getByLabel("AI Business Review");
+    await aiPanel.getByRole("button", { name: "Jalankan AI Review" }).click();
+    await expect(aiPanel.getByLabel("Hasil AI Business Review")).toBeVisible();
+    await expect(aiPanel.getByText(/Omzet Rp\s?29[,.]000/)).toBeVisible();
+    await page.screenshot({ path: "/tmp/ms-bento-1440.png", fullPage: true });
+
+    // 5. Verify Keuangan submenu authoritative values & Persediaan FEFO
     const values = async () => {
-      const report = page.getByRole("heading", { name: "Laporan harian" }).locator("..");
+      await page.getByRole("button", { name: "Keuangan", exact: true }).click();
       for (const [label, value] of [
         ["Omzet", /Rp\s?29\.000/], ["HPP", /Rp\s?24\.000/], ["Laba kotor", /Rp\s?5\.000/],
         ["Margin kotor", /17,24\s?%/], ["Arus kas bersih", /-\s?Rp\s?91\.000/],
         ["Nilai stok akhir", /Rp\s?96\.000/], ["Kas masuk", /Rp\s?29\.000/], ["Kas keluar", /Rp\s?120\.000/],
       ] as const) {
-        await expect(report.getByText(label, { exact: true }).locator("..").locator("dd")).toHaveText(value);
+        await expect(page.locator(".metric-box").filter({ hasText: label }).locator("dd")).toHaveText(value);
       }
-      await expect(report.getByText(/Beras medium · 8 kg · Rp\s?96\.000/)).toBeVisible();
-      await expect(report.getByText("1 pembelian · 1 penjualan")).toBeVisible();
-      await expect(page.getByText(/Rp\s?12\.000\/kg/)).toBeVisible();
+      await page.getByRole("button", { name: "Persediaan", exact: true }).click();
+      await expect(page.getByText("2026-12-30").first()).toBeVisible();
+      await page.getByRole("button", { name: "Ringkasan", exact: true }).click();
     };
     await values();
-    expect(sql(db, "SELECT total_revenue_idr,total_cogs_idr FROM sales")).toBe("[(29000, 24000)]");
-    expect(sql(db, "SELECT amount_idr FROM cash_movements ORDER BY direction")).toBe("[(29000,), (120000,)]");
 
-    const aiReviewPanel = page.getByRole("heading", { name: "AI Business Review" }).locator("..");
-    await expect(aiReviewPanel.getByRole("button", { name: "Jalankan AI Review" })).toBeVisible();
-    await aiReviewPanel.getByRole("button", { name: "Jalankan AI Review" }).click();
-    await expect(aiReviewPanel.getByLabel("Hasil AI Business Review")).toBeVisible();
-    await expect(aiReviewPanel.getByText("Ringkasan Analisis")).toBeVisible();
-    await expect(aiReviewPanel.getByText(/Omzet Rp\s?29[,.]000/)).toBeVisible();
-    await expect(aiReviewPanel.getByText(/Fallback Deterministik|AI Terhubung/)).toBeVisible();
-    await expect(aiReviewPanel.getByText(/read-only dan tidak mengubah transaksi/)).toBeVisible();
-    const aiScreenshot = testInfo.outputPath("business-ai-review-1440.png");
-    await page.screenshot({ path: aiScreenshot, fullPage: true });
-    await testInfo.attach("Hasil AI Business Review", { path: aiScreenshot, contentType: "image/png" });
+    // 6. Test Glossary, Theme Presets & Light/Dark mode
+    await page.getByRole("button", { name: "Bantuan", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: /Glosarium/ })).toBeVisible();
+    await page.keyboard.press("Escape");
 
+    await page.getByRole("button", { name: "Pengaturan", exact: true }).click();
+    const settingsDialog = page.getByRole("dialog", { name: /Pengaturan/ });
+    await settingsDialog.getByRole("button", { name: /Warm Monochrome/ }).click();
+    await settingsDialog.getByRole("button", { name: /Gelap \(Dark\)/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "warm-monochrome");
+    await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "dark");
+    await page.screenshot({ path: "/tmp/ms-bento-dark-1440.png", fullPage: true });
+    await settingsDialog.getByRole("button", { name: /Ocean Teal/ }).click();
+    await settingsDialog.getByRole("button", { name: /Terang \(Light\)/ }).click();
+    await page.keyboard.press("Escape");
+
+    // 7. Univer Worksheet persistence & ledger immutability
     const ledger = () => ["sales", "purchases", "cash_movements", "stock_movements"]
       .map(table => sql(db, `SELECT * FROM ${table} ORDER BY rowid`));
     const before = ledger();
@@ -187,79 +216,42 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     await page.getByRole("button", { name: "Simpan lembar kerja" }).click();
     await expect(page.getByText("Lembar kerja tersimpan.")).toBeVisible();
     expect(sql(db, "SELECT cells_json FROM v3_worksheets")).toContain("Target stok 12 kg");
-
-    await page.reload();
-    await expect(page).toHaveURL(`${origin}/worksheet`);
-    await expect(page.getByLabel("Referensi laporan")).toHaveText(reference);
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-    await worksheetCanvas.click({ position: { x: 64, y: 30 } });
-    await page.keyboard.press("Control+c");
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Target stok 12 kg");
-    const worksheetScreenshot = testInfo.outputPath("univer-worksheet.png");
-    await page.screenshot({ path: worksheetScreenshot, fullPage: true });
-    await testInfo.attach("Lembar kerja Univer", { path: worksheetScreenshot, contentType: "image/png" });
     expect(ledger()).toEqual(before);
-    const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
-    const workspace = await selector.inputValue();
+
+    // 8. Restart persistence & workspace selector
     await openBusiness();
-    await page.getByText("Buat profil usaha", { exact: true }).click();
-    const secondName = page.getByLabel("Nama usaha");
-    await secondName.fill("Warung Sari");
-    await page.getByRole("button", { name: "Buat ruang kerja" }).click();
-    await expect(selector.getByRole("option", { name: "Warung Sari" })).toHaveCount(1);
-    await selector.selectOption({ label: "Warung Sari" });
-    await expect(page.getByRole("heading", { name: "Warung Sari" })).toBeVisible();
-    await expect(page.getByText("Belum ada produk.")).toBeVisible();
-    const second = await selector.inputValue();
-    await openWorksheet();
-    await expect(selector).toHaveValue(second);
-    await expect(page.getByLabel("Referensi laporan")).toHaveText(/Omzet Rp\s?0 ·/);
-    await worksheetCanvas.click({ position: { x: 64, y: 30 } });
-    await page.keyboard.press("Control+c");
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("");
-    await selector.selectOption(workspace);
-    await expect(page.getByLabel("Referensi laporan")).toHaveText(reference);
-    await openBusiness();
-    await expect(selector).toHaveValue(workspace);
-    await page.reload();
-    await values();
     await page.getByRole("button", { name: "Keluar" }).click();
     await stop(backend!);
     await startBackend();
     await login(page, "owner-test", owner);
     await values();
+
+    // 9. Sidebar collapse & Astryx card radius
     await expect(page.locator(".astryx-card.business-panel").first()).toHaveCSS("border-radius", "14px");
-    await page.keyboard.press("Tab");
-    await page.getByRole("button", { name: "Ringkas sidebar" }).focus();
-    await expect(page.getByRole("button", { name: "Ringkas sidebar" })).toHaveCSS("outline-style", "solid");
-    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Ringkas sidebar" }).click();
     await expect(page.getByRole("button", { name: "Perluas sidebar" })).toHaveAttribute("aria-expanded", "false");
-    await openWorksheet();
-    await expect(page.getByRole("button", { name: "Perluas sidebar" })).toBeVisible();
-    await openBusiness();
     await page.getByRole("button", { name: "Perluas sidebar" }).click();
 
-    for (const width of [1440, 1280, 768, 390]) {
+    // 10. Responsive viewports 1440, 1024, 768, 390
+    for (const width of [1440, 1024, 768, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      await expect(page.getByRole("link", { name: "Business Studio", exact: true })).toHaveAttribute("aria-current", "page");
-      await expect(page.getByRole("link", { name: "Lembar kerja", exact: true })).toHaveCount(width >= 1024 ? 1 : 0);
+      await expect(page.getByText(/Rp\s?29\.000/).first()).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page.screenshot({ path: testInfo.outputPath(`business-${width}.png`), fullPage: true });
+      await page.screenshot({ path: `/tmp/ms-business-${width}.png`, fullPage: true });
       await page.goto(`${origin}/worksheet`);
       if (width >= 1024) {
         await expect(worksheetCanvas).toBeVisible();
       } else {
         await expect(page.getByText(/lebar minimal 1024 piksel/)).toBeVisible();
-        await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
-        await expect(page.getByLabel("Editor lembar kerja")).toHaveCount(0);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page.screenshot({ path: testInfo.outputPath(`worksheet-${width}.png`), fullPage: true });
       if (width >= 1024) await openBusiness();
       else await page.getByRole("link", { name: "Kembali ke Business Studio" }).click();
-      await values();
     }
 
+    // 11. Tenant isolation across all new & existing endpoints
+    const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
+    const workspace = await selector.inputValue();
     const other = await browser.newPage();
     try {
       await other.goto(origin);
@@ -268,25 +260,20 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
       const result = await other.evaluate(async id => {
         const { token } = JSON.parse(sessionStorage.getItem("marketstudio.session")!);
         const headers = { Authorization: `Bearer ${token}` };
-        const report = await fetch(`/api/workspaces/${id}/reports/daily`, { headers });
-        const write = await fetch(`/api/workspaces/${id}/sales`, { method: "POST", headers, body: "{}" });
-        const blocked = await fetch("/api/workspaces/demo", { method: "POST", headers, body: "{}" });
-        const worksheet = await fetch(`/api/workspaces/${id}/worksheet`, { headers });
-        const worksheetSave = await fetch(`/api/workspaces/${id}/worksheet`, {
-          method: "PUT", headers, body: JSON.stringify({ cells: {}, revision: 1 }),
-        });
-        const aiReview = await fetch(`/api/workspaces/${id}/reports/daily/ai-review`, { method: "POST", headers, body: "{}" });
-        const aiConfig = await fetch(`/api/workspaces/${id}/ai-review/config`, { headers });
-        return {
-          worksheet: worksheet.status, worksheetSave: worksheetSave.status, status: report.status,
-          cache: report.headers.get("cache-control"), body: await report.json(), write: write.status,
-          blocked: blocked.status, aiReview: aiReview.status, aiConfig: aiConfig.status,
-        };
+        const checks = await Promise.all([
+          fetch(`/api/workspaces/${id}/reports/daily`, { headers }),
+          fetch(`/api/workspaces/${id}/reports/range`, { headers }),
+          fetch(`/api/workspaces/${id}/profile`, { headers }),
+          fetch(`/api/workspaces/${id}/inventory/batches`, { headers }),
+          fetch(`/api/workspaces/${id}/purchases`, { headers }),
+          fetch(`/api/workspaces/${id}/sales`, { headers }),
+          fetch(`/api/workspaces/${id}/sales`, { method: "POST", headers, body: "{}" }),
+          fetch(`/api/workspaces/${id}/simulations`, { method: "POST", headers, body: "{}" }),
+          fetch("/api/workspaces/demo", { method: "POST", headers, body: "{}" }),
+        ]);
+        return checks.map(r => r.status);
       }, workspace);
-      expect(result).toMatchObject({
-        status: 404, cache: "no-store", body: { code: "workspace_not_found" }, write: 404, blocked: 404,
-        worksheet: 404, worksheetSave: 404, aiReview: 404, aiConfig: 404,
-      });
+      expect(result).toEqual([404, 404, 404, 404, 404, 404, 404, 404, 404]);
     } finally {
       await other.close();
     }

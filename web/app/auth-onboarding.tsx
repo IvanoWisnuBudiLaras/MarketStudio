@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   User,
 } from "lucide-react";
-import { api, ApiError } from "./client";
+import { api, ApiError, formatUnifiedError } from "./client";
 
 export type AuthMode =
   | "login"
@@ -57,8 +57,22 @@ export function AuthOnboardingModal({
   const [authToken, setAuthToken] = useState("");
   const [currentActorId, setCurrentActorId] = useState("");
   const [businessName, setBusinessName] = useState("");
-  const [businessCategory, setBusinessCategory] = useState("F&B / Perdagangan");
+  const [businessCategory, setBusinessCategory] = useState("F&B / Kuliner");
   const [businessType, setBusinessType] = useState<"goods" | "service" | "hybrid">("hybrid");
+  const [hasProduction, setHasProduction] = useState(true);
+  const [tracksInventory, setTracksInventory] = useState(true);
+  const [usesRawMaterials, setUsesRawMaterials] = useState(true);
+  const [tracksExpiry, setTracksExpiry] = useState(true);
+
+  function syncAdaptiveDefaults(nextType: "goods" | "service" | "hybrid", nextSector: string) {
+    const isService = nextType === "service";
+    const isHybrid = nextType === "hybrid";
+    const isFood = /f&b|kuliner|pangan|makan|minum/i.test(nextSector);
+    setTracksInventory(!isService);
+    setHasProduction(isHybrid);
+    setUsesRawMaterials(isHybrid);
+    setTracksExpiry(!isService && isFood);
+  }
 
   function resetFeedback() {
     setError("");
@@ -87,7 +101,9 @@ export function AuthOnboardingModal({
           full_name: string;
           workspace: { workspace_id: string; name: string } | null;
         };
-      }>("auth/login", "", { email, password });
+      }>("auth/login", "", { email, password }, undefined, "POST", {
+        "x-remember-me": rememberMe ? "1" : "0",
+      });
 
       const item = res.item;
       if (!item.workspace) {
@@ -101,7 +117,7 @@ export function AuthOnboardingModal({
         onAuthenticated(sessionData);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Gagal masuk. Periksa email dan password Anda.");
+      setError(formatUnifiedError(err, "Gagal masuk. Periksa email dan password Anda."));
     } finally {
       setBusy(false);
     }
@@ -115,12 +131,15 @@ export function AuthOnboardingModal({
       const res = await api<{ item: { token: string; actor_id: string } }>(
         "sessions",
         "",
-        { actor_id: legacyActor, passcode: legacyPasscode }
+        { actor_id: legacyActor, passcode: legacyPasscode },
+        undefined,
+        "POST",
+        { "x-remember-me": "1" },
       );
       persistSession(res.item);
       onAuthenticated(res.item);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Identitas atau kode akses tidak valid.");
+      setError(formatUnifiedError(err, "Identitas atau kode akses tidak valid."));
     } finally {
       setBusy(false);
     }
@@ -139,7 +158,7 @@ export function AuthOnboardingModal({
       setSuccess("Pendaftaran berhasil! Token verifikasi email telah dibuat.");
       setMode("verify-email");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Pendaftaran gagal. Periksa format isian Anda.");
+      setError(formatUnifiedError(err, "Pendaftaran gagal. Periksa format isian Anda."));
     } finally {
       setBusy(false);
     }
@@ -152,14 +171,16 @@ export function AuthOnboardingModal({
     try {
       const res = await api<{
         item: { verified: boolean; user_id: string; email: string; full_name: string; session_token: string };
-      }>("auth/verify-email", "", { token: verificationToken });
+      }>("auth/verify-email", "", { token: verificationToken }, undefined, "POST", {
+        "x-remember-me": rememberMe ? "1" : "0",
+      });
 
       setAuthToken(res.item.session_token);
       setCurrentActorId(res.item.user_id);
-      setSuccess("Email terverifikasi! Silakan daftarkan identitas usaha Anda.");
+      setSuccess("Email terverifikasi! Silakan lengkapi profil operasional usaha Anda.");
       setMode("onboarding");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Verifikasi gagal atau token sudah kedaluwarsa.");
+      setError(formatUnifiedError(err, "Verifikasi gagal atau token sudah kedaluwarsa."));
     } finally {
       setBusy(false);
     }
@@ -181,7 +202,7 @@ export function AuthOnboardingModal({
         setMode("reset-password");
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Permintaan reset password gagal.");
+      setError(formatUnifiedError(err, "Permintaan reset password gagal."));
     } finally {
       setBusy(false);
     }
@@ -200,7 +221,7 @@ export function AuthOnboardingModal({
       setSuccess(res.item.message);
       setMode("login");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Gagal mengatur ulang password.");
+      setError(formatUnifiedError(err, "Gagal mengatur ulang password."));
     } finally {
       setBusy(false);
     }
@@ -219,14 +240,21 @@ export function AuthOnboardingModal({
         business_type: businessType,
         country: "Indonesia",
         currency: "IDR",
+        profile: {
+          sector: businessCategory,
+          has_production: hasProduction,
+          tracks_inventory: tracksInventory,
+          uses_raw_materials: usesRawMaterials,
+          tracks_expiry: tracksInventory && tracksExpiry,
+        },
       });
 
-      const sessionData = { token: authToken, actor_id: currentActorId };
+      const sessionData = { token: authToken, actor_id: currentActorId, full_name: fullName || undefined };
       persistSession(sessionData);
       sessionStorage.setItem(`marketstudio.workspace:${currentActorId}`, res.item.workspace_id);
       onAuthenticated(sessionData);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Gagal mendaftarkan usaha Anda.");
+      setError(formatUnifiedError(err, "Gagal mendaftarkan usaha Anda."));
     } finally {
       setBusy(false);
     }
@@ -614,10 +642,25 @@ export function AuthOnboardingModal({
                     id="reg-fullname"
                     type="text"
                     required
-                    placeholder="Nama Pemilik Usaha"
+                    placeholder="Nama Pengguna / Pemilik Usaha"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     autoComplete="name"
+                  />
+                </div>
+              </div>
+
+              <div className="auth-field">
+                <label htmlFor="reg-business-name">Nama Usaha</label>
+                <div className="input-wrap">
+                  <Building2 size={17} className="input-icon" aria-hidden />
+                  <input
+                    id="reg-business-name"
+                    type="text"
+                    required
+                    placeholder="Contoh: Warung Kopi Berkah"
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
                   />
                 </div>
               </div>
@@ -833,32 +876,93 @@ export function AuthOnboardingModal({
               </div>
 
               <div className="auth-field">
-                <label htmlFor="onboarding-category">Kategori Usaha</label>
+                <label htmlFor="onboarding-category">Sektor / Kategori Usaha</label>
                 <div className="input-wrap">
                   <input
                     id="onboarding-category"
                     type="text"
                     required
+                    list="ms-sector-options"
                     placeholder="Kuliner, Retail, Jasa Perbaikan, dll."
                     value={businessCategory}
-                    onChange={(e) => setBusinessCategory(e.target.value)}
+                    onChange={(e) => {
+                      setBusinessCategory(e.target.value);
+                      syncAdaptiveDefaults(businessType, e.target.value);
+                    }}
                   />
+                  <datalist id="ms-sector-options">
+                    <option value="F&B / Kuliner" />
+                    <option value="Retail & Sembako" />
+                    <option value="Jasa & Layanan" />
+                    <option value="Produksi & Kerajinan" />
+                    <option value="Campuran / Hybrid" />
+                  </datalist>
                 </div>
               </div>
 
               <div className="auth-field">
-                <label htmlFor="onboarding-type">Model Operasional Usaha</label>
+                <label htmlFor="onboarding-type">Model Operasional (Barang / Jasa)</label>
                 <select
                   id="onboarding-type"
                   value={businessType}
-                  onChange={(e) => setBusinessType(e.target.value as "goods" | "service" | "hybrid")}
+                  onChange={(e) => {
+                    const next = e.target.value as "goods" | "service" | "hybrid";
+                    setBusinessType(next);
+                    syncAdaptiveDefaults(next, businessCategory);
+                  }}
                   className="auth-select"
                 >
                   <option value="goods">Perdagangan Barang (Retail / Grosir)</option>
                   <option value="service">Jasa Murni (Service / Konsultasi)</option>
-                  <option value="hybrid">Barang & Jasa (Kombinasi / F&B)</option>
+                  <option value="hybrid">Barang &amp; Jasa (Kombinasi / F&amp;B)</option>
                 </select>
               </div>
+
+              <fieldset className="border border-[#E2E6EC] rounded-[10px] p-3 bg-[#F7F8FA] grid gap-2">
+                <legend className="text-xs font-semibold text-[#172033] px-1">
+                  Kapabilitas Adaptif Ruang Kerja
+                </legend>
+                <label className="auth-checkbox-label text-[13px]">
+                  <input
+                    type="checkbox"
+                    checked={hasProduction}
+                    onChange={(e) => setHasProduction(e.target.checked)}
+                    className="auth-checkbox"
+                  />
+                  <span>Memiliki proses produksi / racik menu</span>
+                </label>
+                <label className="auth-checkbox-label text-[13px]">
+                  <input
+                    type="checkbox"
+                    checked={tracksInventory}
+                    onChange={(e) => {
+                      setTracksInventory(e.target.checked);
+                      if (!e.target.checked) setTracksExpiry(false);
+                    }}
+                    className="auth-checkbox"
+                  />
+                  <span>Melacak persediaan / stok fisik</span>
+                </label>
+                <label className="auth-checkbox-label text-[13px]">
+                  <input
+                    type="checkbox"
+                    checked={usesRawMaterials}
+                    onChange={(e) => setUsesRawMaterials(e.target.checked)}
+                    className="auth-checkbox"
+                  />
+                  <span>Mengelola bahan baku &amp; komposisi</span>
+                </label>
+                <label className="auth-checkbox-label text-[13px]">
+                  <input
+                    type="checkbox"
+                    disabled={!tracksInventory}
+                    checked={tracksInventory && tracksExpiry}
+                    onChange={(e) => setTracksExpiry(e.target.checked)}
+                    className="auth-checkbox"
+                  />
+                  <span>Lacak tanggal kedaluwarsa (FEFO)</span>
+                </label>
+              </fieldset>
 
               <div className="form-row-grid">
                 <div className="auth-field">
