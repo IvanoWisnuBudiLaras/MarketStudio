@@ -217,14 +217,19 @@ export function TransactionForm({
         step="1"
       />
       {isServiceSale && (
-        <Field
-          label="Biaya langsung aktual (Rp, opsional)"
-          name="direct_cost_idr"
-          type="number"
-          min="0"
-          step="1"
-          required={false}
-        />
+        <div className="space-y-1">
+          <Field
+            label="Total biaya langsung aktual baris ini (Rp, opsional)"
+            name="direct_cost_idr"
+            type="number"
+            min="0"
+            step="1"
+            required={false}
+          />
+          <p className="text-xs text-[var(--text-muted)] m-0">
+            Isi total biaya langsung aktual untuk seluruh kuantitas pada baris ini (bukan per unit). Kosongkan jika belum diketahui.
+          </p>
+        </div>
       )}
       {purchase && hasExpiry && (
         <label>
