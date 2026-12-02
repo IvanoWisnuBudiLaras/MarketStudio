@@ -129,12 +129,26 @@ class _Mock9RouterChatHandler(BaseHTTPRequestHandler):
                                     "index": 0,
                                     "id": "call_snap_1",
                                     "type": "function",
-                                    "function": {"name": "get_daily_business_snapshot", "arguments": "{}"},
+                                    "function": {"name": "get_daily_business_snapshot", "arguments": "{"},
+                                }]
+                            },
+                            "finish_reason": None,
+                        }]
+                    },
+                    {
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": None,
+                                    "type": "function",
+                                    "function": {"name": None, "arguments": "}"},
                                 }]
                             },
                             "finish_reason": "tool_calls",
                         }]
-                    }
+                    },
                 ]
             else:
                 tool_msgs = [m for m in parsed.get("messages", []) if m.get("role") == "tool"]
@@ -356,6 +370,9 @@ class Chat9RouterSliceTest(unittest.TestCase):
                     {"messages": [{"role": "user", "content": "Halo"}]},
                 )
             self.assertEqual((ctx.exception.status_code, ctx.exception.code), (503, "chat_provider_unconfigured"))
+
+        with mock.patch.dict(os.environ, {"NINE_ROUTER_CHAT_MODEL": "bad\nmodel"}, clear=True):
+            self.assertEqual(list_chat_models(), {"object": "list", "configured": False, "data": []})
 
         with mock.patch.dict(os.environ, {"NINE_ROUTER_CHAT_MODEL": CHAT_MODEL}, clear=True):
             self.assertEqual(
