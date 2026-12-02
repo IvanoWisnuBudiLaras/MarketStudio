@@ -107,11 +107,12 @@
   --sidebar-submenu-active-text: #1F3A39;
 
   --navy: #2B4C4B;
-  --brand: #468C8B;
-  --brand-hover: #35706F;
+  --brand: #2F6F6E;
+  --brand-hover: #245756;
   --brand-soft: #E3F2F1;
   --teal-accent: #6AB0AF;
-  --cash-out-bar: #E07A68;
+  --peach-accent: #F5A89A;
+  --cash-out-bar: #C95B48;
 
   --background: #FFF9EE;
   --surface: #FFFFFF;
@@ -186,8 +187,16 @@
 }
 [data-theme-mode="dark"][data-theme-preset="pastel-playful"] {
   --sidebar-bg: #1B302F;
-  --brand: #6AB0AF;
-  --brand-hover: #559C9B;
+  --brand: #2F6F6E;
+  --brand-hover: #245756;
+  --teal-accent: #6AB0AF;
+  --peach-accent: #F5A89A;
+  --ai-bg: #1F3534;
+  --ai-bg-gradient: linear-gradient(135deg, #1B302F 0%, #264240 100%);
+  --ai-border: #3B6361;
+  --ai-accent: #8FD1D0;
+  --ai-badge-bg: #3D2B27;
+  --ai-badge-text: #F5A89A;
 }
 
 /* ==========================================================================

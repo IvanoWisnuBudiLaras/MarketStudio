@@ -88,14 +88,15 @@ export function SalesTrendChart({
     );
   }
 
-  const values = series.map((p) => (metric === "revenue" ? p.revenue_idr : p.gross_profit_idr ?? 0));
-  const hasAny = values.some((v) => v !== 0);
+  const values: (number | null)[] = series.map((p) => (metric === "revenue" ? p.revenue_idr : p.gross_profit_idr ?? null));
+  const numericValues = values.filter((v): v is number => typeof v === "number");
+  const hasAny = numericValues.some((v) => v !== 0);
   const activeIndex = hoverIdx !== null ? hoverIdx : Math.max(0, series.length - 1);
   const activePoint = series[activeIndex];
-  const activeVal = values[activeIndex] ?? 0;
+  const activeVal = values[activeIndex] ?? null;
 
-  const maxVal = Math.max(...values, 1);
-  const minVal = Math.min(...values, 0);
+  const maxVal = Math.max(...numericValues, 1);
+  const minVal = Math.min(...numericValues, 0);
   const span = maxVal - minVal || 1;
   const W = 520;
   const H = 190;
@@ -176,7 +177,9 @@ export function SalesTrendChart({
           {activePoint && (
             <div className="chart-tooltip-bar">
               <span className="text-xs text-[var(--text-muted)]">{shortDate(activePoint.date)}</span>
-              <span className="text-sm font-bold tabular-nums text-[var(--text-primary)]">{idrFull(activeVal)}</span>
+              <span className="text-sm font-bold tabular-nums text-[var(--text-primary)]">
+                {activeVal === null ? "Belum tersedia" : idrFull(activeVal)}
+              </span>
             </div>
           )}
           <svg

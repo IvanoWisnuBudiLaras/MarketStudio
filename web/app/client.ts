@@ -199,7 +199,6 @@ export function formatUserError(err: unknown, fallback = "Terjadi kendala saat m
     return "Perangkat sedang offline. Periksa koneksi internet Anda lalu coba lagi.";
   }
   if (err instanceof ApiError) {
-    if (err.message) return err.message;
     switch (err.status) {
       case 400:
         return "Permintaan tidak valid (400). Periksa kembali data yang dikirim.";
@@ -222,17 +221,21 @@ export function formatUserError(err: unknown, fallback = "Terjadi kendala saat m
       case 415:
         return "Format file atau media tidak didukung (415).";
       case 422:
-        return "Beberapa isian belum memenuhi validasi (422).";
+        return "Beberapa isian belum memenuhi validasi (422). Periksa kembali kolom yang ditandai.";
       case 429:
-        return "Terlalu banyak percobaan (429). Tunggu beberapa menit sebelum mencoba lagi.";
+        return err.retryAfterSeconds
+          ? `Terlalu banyak permintaan (429). Tunggu ${err.retryAfterSeconds} detik sebelum mencoba lagi.`
+          : "Terlalu banyak percobaan (429). Tunggu beberapa menit sebelum mencoba lagi.";
       case 500:
         return "Kesalahan internal server (500). Coba lagi beberapa saat.";
       case 502:
         return "Layanan API tidak dapat dijangkau (502). Periksa server backend.";
       case 503:
-        return "Layanan sedang tidak tersedia atau belum terkonfigurasi (503).";
+        return err.retryAfterSeconds
+          ? `Layanan sedang tidak tersedia (503). Tunggu ${err.retryAfterSeconds} detik sebelum mencoba lagi.`
+          : "Layanan sedang tidak tersedia atau belum terkonfigurasi (503).";
       case 504:
-        return "Server membutuhkan waktu terlalu lama untuk merespons (504).";
+        return "Server membutuhkan waktu terlalu lama untuk merespons (504). Periksa status transaksi sebelum mencoba ulang.";
       default:
         return `${fallback} (HTTP ${err.status})`;
     }

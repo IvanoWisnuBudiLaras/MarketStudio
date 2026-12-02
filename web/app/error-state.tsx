@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { AlertTriangle, Clock, LogIn, RefreshCw, SearchCheck, WifiOff } from "lucide-react";
 import { ApiError, formatUserError } from "./client";
 
@@ -31,7 +32,21 @@ export function ErrorState({
   const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
   const apiErr = error instanceof ApiError ? error : undefined;
   const status = apiErr?.status;
-  const retryAfter = apiErr?.retryAfterSeconds ?? null;
+  const initialRetryAfter = apiErr?.retryAfterSeconds ?? 0;
+  const [remainingSeconds, setRemainingSeconds] = useState(initialRetryAfter);
+
+  useEffect(() => {
+    setRemainingSeconds(initialRetryAfter);
+  }, [initialRetryAfter, error]);
+
+  useEffect(() => {
+    if (remainingSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setRemainingSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [remainingSeconds]);
+
   const resolvedRefId = referenceId ?? apiErr?.referenceId;
   const message = formatUserError(error);
 
@@ -53,6 +68,8 @@ export function ErrorState({
                   ? "Status Operasi Belum Pasti"
                   : "Terjadi Kendala");
 
+  const retryDisabled = remainingSeconds > 0;
+
   return (
     <div
       role="alert"
@@ -72,10 +89,10 @@ export function ErrorState({
             ) : null}
           </div>
           <p className="text-sm leading-relaxed opacity-90">{message}</p>
-          {(status === 429 || status === 503) && retryAfter !== null ? (
+          {(status === 429 || status === 503) && remainingSeconds > 0 ? (
             <p className="inline-flex items-center gap-1.5 text-xs font-medium text-red-800 dark:text-red-200">
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              Silakan tunggu sekitar {retryAfter} detik sebelum mencoba kembali.
+              Tombol coba lagi aktif dalam {remainingSeconds} detik.
             </p>
           ) : null}
           {resolvedRefId ? (
@@ -114,11 +131,12 @@ export function ErrorState({
             {onRetry && !isWriteOperation && status !== 401 ? (
               <button
                 type="button"
+                disabled={retryDisabled}
                 onClick={onRetry}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-800 transition hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 dark:border-red-800 dark:bg-red-950 dark:text-red-100 dark:hover:bg-red-900/60"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-800 transition hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-800 dark:bg-red-950 dark:text-red-100 dark:hover:bg-red-900/60"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                {retryLabel}
+                {retryDisabled ? `${retryLabel} (${remainingSeconds}d)` : retryLabel}
               </button>
             ) : null}
           </div>

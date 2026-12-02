@@ -399,9 +399,10 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         )
       : "—";
 
-  const sparkRev = rangeReport?.series.map((s) => s.revenue_idr) ?? [0, 0];
-  const sparkProfit = rangeReport?.series.map((s) => s.gross_profit_idr ?? 0) ?? [0, 0];
-  const sparkCash = rangeReport?.series.map((s) => s.net_cash_flow_idr) ?? [0, 0];
+  const sparkRev = rangeReport?.series?.map((s) => s.revenue_idr) ?? [];
+  const sparkProfit =
+    rangeReport?.series?.flatMap((s) => (typeof s.gross_profit_idr === "number" ? [s.gross_profit_idr] : [])) ?? [];
+  const sparkCash = rangeReport?.series?.map((s) => s.net_cash_flow_idr) ?? [];
 
   function jumpToTransaksi() {
     document.getElementById("transaksi")?.scrollIntoView({ behavior: "smooth" });
