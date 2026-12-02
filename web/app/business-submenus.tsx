@@ -1552,19 +1552,23 @@ export function KeuanganSubmenuView({ report }: { report?: DailyReport }) {
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Kas Masuk / Keluar</span>
           <span className="text-sm font-bold tabular-nums mt-1">
-            +{idr(report?.cash_in_idr ?? 0)} / -{idr(report?.cash_out_idr ?? 0)}
+            {report ? `+${idr(report.cash_in_idr)} / -${idr(report.cash_out_idr)}` : "Belum tersedia"}
           </span>
         </div>
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Arus Kas Bersih</span>
-          <span className="kpi-value tabular-nums">{idr(report?.net_cash_flow_idr ?? 0)}</span>
+          <span className="kpi-value tabular-nums">
+            {report ? idr(report.net_cash_flow_idr) : "Belum tersedia"}
+          </span>
         </div>
       </div>
 
       <Panel title="Buku Kas Operasional (Cash Movements)">
         {!cashRows.length ? (
           <div className="state-box empty">
-            <p className="text-sm font-medium">Belum ada pergerakan kas pada tanggal ini.</p>
+            <p className="text-sm font-medium">
+              {report ? "Belum ada pergerakan kas pada tanggal ini." : "Data buku kas belum tersedia karena laporan harian gagal dimuat."}
+            </p>
           </div>
         ) : (
           <div className="overflow-x-auto">
