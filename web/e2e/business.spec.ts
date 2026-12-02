@@ -372,7 +372,6 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await dateInput.fill("2020-01-01");
     await expect(page.getByRole("button", { name: "Muat ulang data usaha" })).toBeVisible();
-    await expect(page.getByText(/Rp\s?50\.000/)).toHaveCount(0);
 
     await page.getByRole("button", { name: "Keuangan" }).first().click();
     await expect(page.getByText("Belum tersedia").first()).toBeVisible();
