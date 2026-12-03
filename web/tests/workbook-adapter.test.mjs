@@ -71,13 +71,34 @@ test("buildUniverWorkbookFromResponse merges materialized Ringkasan & Produk & J
         },
       },
       {
+        id: "pembelian",
+        name: "Pembelian",
+        kind: "linked",
+        read_only: true,
+        server_owned: true,
+        materialized: true,
+        columns: ["Tanggal", "Kode", "Produk / Bahan", "Jumlah", "Satuan", "Total Biaya", "Status"],
+        rowCount: 20,
+        columnCount: 7,
+        cellData: {
+          "0": { "0": { v: "Tanggal", t: 1 }, "5": { v: "Total Biaya", t: 1 } },
+          "1": { "2": { v: "Beras medium", t: 1 }, "5": { v: 120000, t: 2 } },
+        },
+      },
+      {
         id: "penjualan",
         name: "Penjualan",
         kind: "linked",
         read_only: true,
         server_owned: true,
-        materialized: false,
-        columns: ["Tanggal", "Kode", "Produk / Jasa", "Jumlah", "Omzet"],
+        materialized: true,
+        columns: ["Tanggal", "Kode", "Produk / Jasa", "Jenis", "Jumlah", "Satuan", "Omzet", "HPP", "Status HPP", "Pajak"],
+        rowCount: 20,
+        columnCount: 10,
+        cellData: {
+          "0": { "2": { v: "Produk / Jasa", t: 1 }, "6": { v: "Omzet", t: 1 } },
+          "1": { "2": { v: "Beras medium", t: 1 }, "6": { v: 29000, t: 2 } },
+        },
       },
     ],
     linked_projections_status: "partial",
@@ -89,12 +110,14 @@ test("buildUniverWorkbookFromResponse merges materialized Ringkasan & Produk & J
     tabColors: { linkedTab: "#64748B", customTab: "#2563EB" },
   });
 
-  assert.deepEqual(univerData.sheetOrder, ["ringkasan", "produk-jasa", "penjualan", "lembar-kustom"]);
+  assert.deepEqual(univerData.sheetOrder, ["ringkasan", "produk-jasa", "pembelian", "penjualan", "lembar-kustom"]);
   assert.equal(getFirstCustomSheetId(response), "lembar-kustom");
   assert.equal(univerData.sheets?.ringkasan?.tabColor, "#64748B");
   assert.equal(univerData.sheets?.["lembar-kustom"]?.tabColor, "#2563EB");
   assert.equal(univerData.sheets?.["produk-jasa"]?.cellData?.[1]?.[5]?.v, 14500);
-  assert.equal(univerData.sheets?.penjualan?.cellData?.[0]?.[4]?.v, "Omzet");
+  assert.equal(univerData.sheets?.pembelian?.cellData?.[1]?.[5]?.v, 120000);
+  assert.equal(univerData.sheets?.penjualan?.cellData?.[1]?.[6]?.v, 29000);
+  assert.equal(univerData.sheets?.penjualan?.columnCount, 10);
   assert.deepEqual(univerData.styles, { hdr: { bl: 1 } });
 });
 
@@ -176,6 +199,8 @@ test("isProtectedLinkedCommand blocks mutations on linked sheets and all writes 
   const linkedIds = collectLinkedSheetIds({ linked_sheets: [] });
 
   assert.equal(isProtectedLinkedCommand("sheet.command.set-range-values", "ringkasan", linkedIds, true), true);
+  assert.equal(isProtectedLinkedCommand("sheet.command.set-range-values", "pembelian", linkedIds, true), true);
+  assert.equal(isProtectedLinkedCommand("sheet.command.set-range-values", "penjualan", linkedIds, true), true);
   assert.equal(isProtectedLinkedCommand("sheet.command.remove-sheet", "produk-jasa", linkedIds, true), true);
   assert.equal(isProtectedLinkedCommand("sheet.command.set-worksheet-name", "ringkasan", linkedIds, true), true);
   assert.equal(isProtectedLinkedCommand("sheet.command.set-worksheet-activate", "ringkasan", linkedIds, true), false);

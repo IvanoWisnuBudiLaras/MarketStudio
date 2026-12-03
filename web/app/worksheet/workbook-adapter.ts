@@ -66,9 +66,10 @@ export type LinkedSheetDescriptor = {
   rowCount?: number;
   columnCount?: number;
   cellData?: Record<string, Record<string, WorkbookCellData>>;
-  period?: { date: string; timezone: string };
+  period?: { date: string; timezone: string; start_utc?: string; end_utc?: string };
   total_rows?: number;
   returned_rows?: number;
+  max_rows?: number;
   truncated?: boolean;
   limit_notice?: string;
 };

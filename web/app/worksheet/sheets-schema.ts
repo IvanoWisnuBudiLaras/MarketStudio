@@ -29,7 +29,7 @@ export const WORKSHEET_TABS: WorksheetTabDef[] = [
     id: "penjualan",
     name: "Penjualan",
     kind: "linked",
-    columns: ["Tanggal", "Kode", "Produk / Jasa", "Jumlah", "Omzet", "HPP", "Pajak"],
+    columns: ["Tanggal", "Kode", "Produk / Jasa", "Jenis", "Jumlah", "Satuan", "Omzet", "HPP", "Status HPP", "Pajak"],
     description: "Riwayat penjualan dan omzet (linked, baca-saja).",
   },
   {

@@ -611,7 +611,7 @@ export default function Worksheet({
               <p className="m-0 text-[11px] text-[var(--text-muted)] truncate">
                 {isLegacyMode
                   ? "Menampilkan lembar kerja versi sebelumnya (data terpisah tanpa mengubah workbook baru)."
-                  : "Simpan nilai dan rumus sel pada tab kustom. Tab Ringkasan dan Produk & Jasa bersifat baca-saja dari Business Studio."}
+                  : "Simpan nilai dan rumus sel pada tab kustom. Tab Ringkasan, Produk & Jasa, Pembelian, dan Penjualan bersifat baca-saja dari Business Studio."}
               </p>
             )}
           </div>

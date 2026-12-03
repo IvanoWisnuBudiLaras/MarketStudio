@@ -6,8 +6,10 @@ import json
 import math
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Callable
 from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Request
 
@@ -69,7 +71,18 @@ LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "server_owned": True,
         "materialized": False,
-        "columns": ["Tanggal", "Kode", "Produk / Jasa", "Jumlah", "Omzet", "HPP", "Pajak"],
+        "columns": [
+            "Tanggal",
+            "Kode",
+            "Produk / Jasa",
+            "Jenis",
+            "Jumlah",
+            "Satuan",
+            "Omzet",
+            "HPP",
+            "Status HPP",
+            "Pajak",
+        ],
     },
     {
         "id": "persediaan",
@@ -116,6 +129,37 @@ def _text_cell(value: str) -> dict[str, Any]:
 
 def _number_cell(value: int | float) -> dict[str, Any]:
     return {"v": value, "t": 2}
+
+
+def _decimal_number_cell(value: Any) -> dict[str, Any]:
+    if value is None or value == "":
+        return _text_cell("Belum tersedia")
+    dec = Decimal(str(value))
+    if dec == dec.to_integral_value():
+        return _number_cell(int(dec))
+    return _number_cell(float(dec))
+
+
+def _int_or_unavailable_cell(value: Any) -> dict[str, Any]:
+    if value is None:
+        return _text_cell("Belum tersedia")
+    return _number_cell(int(value))
+
+
+def _format_local_timestamp(occurred_at: Any, tz_name: str) -> str:
+    if occurred_at is None or occurred_at == "":
+        return "Belum tersedia"
+    try:
+        dt = (
+            occurred_at
+            if isinstance(occurred_at, datetime)
+            else datetime.fromisoformat(str(occurred_at).replace("Z", "+00:00"))
+        )
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(ZoneInfo(tz_name)).strftime("%Y-%m-%d %H:%M")
+    except (ValueError, KeyError):
+        return str(occurred_at)
 
 
 def build_ringkasan_projection(report: dict[str, Any]) -> dict[str, Any]:
@@ -285,6 +329,169 @@ def build_produk_jasa_projection(
     return result
 
 
+def build_pembelian_projection(
+    report: dict[str, Any],
+    *,
+    max_data_rows: int | None = None,
+) -> dict[str, Any]:
+    """Project authoritative daily report purchases into read-only Univer Pembelian sheet.
+
+    Contract:
+    - Period/timezone matches Ringkasan (`report["period"]`: date, timezone, start_utc, end_utc).
+    - Empty (`0` purchases) keeps `materialized=True` with header row `"0"` only; distinct from unavailable.
+    - Preserves historical `total_cost_idr` (valid `0` stays numeric `0`), `qty`, `unit`, and `payment_method`.
+    - No derived accounting totals, no NPWP/identity/actor fields.
+    - Bounded to `max_data_rows` (default `MAX_LINKED_DATA_ROWS = 499`) with explicit truncation metadata.
+    """
+    limit = MAX_LINKED_DATA_ROWS if max_data_rows is None else max_data_rows
+    columns = list(LINKED_SHEET_DEFS[2]["columns"])
+    period = dict(report["period"])
+    tz_name = str(period["timezone"])
+    purchases = list((report.get("drill_down") or {}).get("purchases") or [])
+    total_rows = len(purchases)
+    truncated = total_rows > limit
+    visible = purchases[:limit] if truncated else purchases
+
+    cell_data: dict[str, dict[str, dict[str, Any]]] = {
+        "0": {str(idx): _text_cell(col) for idx, col in enumerate(columns)}
+    }
+    for row_idx, item in enumerate(visible, start=1):
+        payment_method = str(item.get("payment_method") or "cash")
+        status_label = "Tercatat (Tunai)" if payment_method == "cash" else f"Tercatat ({payment_method})"
+        cell_data[str(row_idx)] = {
+            "0": _text_cell(_format_local_timestamp(item.get("occurred_at"), tz_name)),
+            "1": _text_cell(str(item.get("purchase_id") or "Belum tersedia")),
+            "2": _text_cell(str(item.get("offering_name") or item.get("offering_id") or "Belum tersedia")),
+            "3": _decimal_number_cell(item.get("qty")),
+            "4": _text_cell(str(item.get("unit") or "-")),
+            "5": _int_or_unavailable_cell(item.get("total_cost_idr")),
+            "6": _text_cell(status_label),
+        }
+
+    result: dict[str, Any] = {
+        "materialized": True,
+        "period": period,
+        "rowCount": max(20, len(visible) + 1),
+        "columnCount": len(columns),
+        "cellData": cell_data,
+        "total_rows": total_rows,
+        "returned_rows": len(visible),
+        "max_rows": limit,
+        "truncated": truncated,
+    }
+    if truncated:
+        result["limit_notice"] = (
+            f"Menampilkan {len(visible)} dari {total_rows} baris pembelian "
+            f"periode {period['date']} ({tz_name}, batas {limit} baris)."
+        )
+    return result
+
+
+def build_penjualan_projection(
+    report: dict[str, Any],
+    *,
+    max_data_rows: int | None = None,
+) -> dict[str, Any]:
+    """Project authoritative daily report sales at line-item granularity into read-only Univer Penjualan sheet.
+
+    Contract (line-level anti-double-counting):
+    - Period/timezone matches Ringkasan (`report["period"]`: date, timezone, start_utc, end_utc).
+    - Emits 1 row per `sale_lines` entry (`Kode = line_id`) so multi-line sales never repeat
+      `sale.total_revenue_idr` or `sale.total_cogs_idr` across lines.
+    - Preserves `offering_type` (`Barang`/`Jasa`/`Kombinasi`), `unit`, historical `line.revenue_idr`,
+      and historical `line.cogs_idr`.
+    - Distinguishes valid `0` (`cost_status == "assessed"`, `cogs_idr == 0`) from open/unassessed HPP
+      (`cost_status == "open"` or `cogs_idr is None` -> `"Belum tersedia"`).
+    - Surfaces `tax_status` (`not_assessed`/`unknown`) verbatim without tax calculation or NPWP/identity fields.
+    - Bounded to `max_data_rows` (default `MAX_LINKED_DATA_ROWS = 499`) with explicit truncation metadata.
+    """
+    limit = MAX_LINKED_DATA_ROWS if max_data_rows is None else max_data_rows
+    columns = list(LINKED_SHEET_DEFS[3]["columns"])
+    period = dict(report["period"])
+    tz_name = str(period["timezone"])
+    sales = list((report.get("drill_down") or {}).get("sales") or [])
+
+    line_records: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+    for sale in sales:
+        lines = list(sale.get("lines") or [])
+        if lines:
+            for line in lines:
+                line_records.append((sale, line))
+        else:
+            line_records.append((sale, None))
+
+    total_rows = len(line_records)
+    truncated = total_rows > limit
+    visible = line_records[:limit] if truncated else line_records
+
+    cell_data: dict[str, dict[str, dict[str, Any]]] = {
+        "0": {str(idx): _text_cell(col) for idx, col in enumerate(columns)}
+    }
+    for row_idx, (sale, line) in enumerate(visible, start=1):
+        occurred_text = _format_local_timestamp(sale.get("occurred_at"), tz_name)
+        tax_status = str(sale.get("tax_status") or report.get("tax_status") or "not_assessed")
+        if line is not None:
+            raw_type = str(line.get("offering_type") or "")
+            jenis = _OFFERING_TYPE_LABELS.get(raw_type, raw_type or "-")
+            cost_status = str(line.get("cost_status") or "open")
+            cogs_val = line.get("cogs_idr")
+            hpp_cell = (
+                _number_cell(int(cogs_val))
+                if cost_status == "assessed" and cogs_val is not None
+                else _text_cell("Belum tersedia")
+            )
+            cell_data[str(row_idx)] = {
+                "0": _text_cell(occurred_text),
+                "1": _text_cell(str(line.get("line_id") or sale.get("sale_id") or "Belum tersedia")),
+                "2": _text_cell(str(line.get("offering_name") or line.get("offering_id") or "Belum tersedia")),
+                "3": _text_cell(jenis),
+                "4": _decimal_number_cell(line.get("qty")),
+                "5": _text_cell(str(line.get("unit") or "-")),
+                "6": _int_or_unavailable_cell(line.get("revenue_idr")),
+                "7": hpp_cell,
+                "8": _text_cell(cost_status),
+                "9": _text_cell(tax_status),
+            }
+        else:
+            cost_status = str(sale.get("cogs_status") or "open")
+            cogs_val = sale.get("total_cogs_idr")
+            hpp_cell = (
+                _number_cell(int(cogs_val))
+                if cost_status == "assessed" and cogs_val is not None
+                else _text_cell("Belum tersedia")
+            )
+            cell_data[str(row_idx)] = {
+                "0": _text_cell(occurred_text),
+                "1": _text_cell(str(sale.get("sale_id") or "Belum tersedia")),
+                "2": _text_cell("Belum tersedia"),
+                "3": _text_cell("-"),
+                "4": _text_cell("Belum tersedia"),
+                "5": _text_cell("-"),
+                "6": _int_or_unavailable_cell(sale.get("total_revenue_idr")),
+                "7": hpp_cell,
+                "8": _text_cell(cost_status),
+                "9": _text_cell(tax_status),
+            }
+
+    result: dict[str, Any] = {
+        "materialized": True,
+        "period": period,
+        "rowCount": max(20, len(visible) + 1),
+        "columnCount": len(columns),
+        "cellData": cell_data,
+        "total_rows": total_rows,
+        "returned_rows": len(visible),
+        "max_rows": limit,
+        "truncated": truncated,
+    }
+    if truncated:
+        result["limit_notice"] = (
+            f"Menampilkan {len(visible)} dari {total_rows} baris penjualan "
+            f"periode {period['date']} ({tz_name}, batas {limit} baris)."
+        )
+    return result
+
+
 def build_linked_sheets_metadata(
     ringkasan_report: dict[str, Any] | None = None,
     offerings: list[dict[str, Any]] | None = None,
@@ -297,6 +504,10 @@ def build_linked_sheets_metadata(
             entry.update(build_ringkasan_projection(ringkasan_report))
         elif item["id"] == "produk-jasa" and offerings is not None:
             entry.update(build_produk_jasa_projection(offerings))
+        elif item["id"] == "pembelian" and ringkasan_report is not None:
+            entry.update(build_pembelian_projection(ringkasan_report))
+        elif item["id"] == "penjualan" and ringkasan_report is not None:
+            entry.update(build_penjualan_projection(ringkasan_report))
         sheets.append(entry)
     return sheets
 
