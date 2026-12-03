@@ -188,6 +188,16 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
     const blockedRes = await fetch(`${origin}/api/workspaces/ws_000000000000/images/arbitrary`, { method: "POST" });
     expect(blockedRes.status).toBe(404);
 
+    // Negative auth: unauthenticated image generation and model listing must fail closed (401)
+    const unauthGenRes = await fetch(`${origin}/api/workspaces/ws_000000000000/images/generations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "unauthenticated" }),
+    });
+    expect(unauthGenRes.status).toBe(401);
+    const unauthModelsRes = await fetch(`${origin}/api/models/image`);
+    expect(unauthModelsRes.status).toBe(401);
+
     await page.goto(origin);
 
     // Account A registers and opens Creative Studio
@@ -197,6 +207,7 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
       email: "owner-a@kopia.id",
       npwp: "01.234.567.4-901.000",
     });
+    const wsA = await page.getByRole("combobox", { name: "Ruang kerja" }).inputValue();
 
     await page.getByRole("button", { name: "Creative Studio", exact: true }).click();
     const imageStudio = page.getByTestId("creative-image-studio");
@@ -268,6 +279,18 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
     await imageStudio.getByLabel("Prompt Gambar").fill("Foto roti sourdough hangat");
     await imageStudio.getByRole("button", { name: "Buat Gambar" }).click();
     await expect(imageStudio.getByText("Riwayat Gambar Lokal (1)")).toBeVisible();
+
+    // Negative auth / cross-tenant isolation: Account B cannot call image endpoint on Account A's workspace
+    const crossTenantStatus = await page.evaluate(async (targetWs) => {
+      const res = await fetch(`/api/workspaces/${targetWs}/images/generations`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "cross tenant probe" }),
+      });
+      return res.status;
+    }, wsA);
+    expect(crossTenantStatus).toBe(404);
 
     // Switch back to Account A -> verify A still has only A's artifact, not B's
     await page.getByRole("button", { name: "Keluar" }).click();

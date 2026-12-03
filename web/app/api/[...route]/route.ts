@@ -1,11 +1,27 @@
 import type { NextRequest } from "next/server";
 
 const routes = {
-  GET: /^(?:workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|models\/image|auth\/(?:me|session))$/,
+  GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
   PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|profile)$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)))?)$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|chat\/completions|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)))?)$/,
 };
+const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/chat\/completions$/;
+const IMAGE_GENERATION_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/images\/generations$/;
+const DEFAULT_PROXY_TIMEOUT_MS = 15000;
+const DEFAULT_CHAT_TIMEOUT_MS = 65000;
+const DEFAULT_IMAGE_TIMEOUT_MS = 65000;
+const MIN_CHAT_TIMEOUT_MS = 1000;
+const MAX_CHAT_TIMEOUT_MS = 65000;
 const noStore = { "Cache-Control": "no-store" };
+
+function resolveProxyTimeoutMs(isChatStream: boolean, isImageGeneration: boolean): number {
+  if (isImageGeneration) return DEFAULT_IMAGE_TIMEOUT_MS;
+  if (!isChatStream) return DEFAULT_PROXY_TIMEOUT_MS;
+  const raw = (process.env.MARKETSTUDIO_CHAT_TIMEOUT_MS ?? "").trim();
+  if (!/^\d+$/.test(raw)) return DEFAULT_CHAT_TIMEOUT_MS;
+  const parsed = Number(raw);
+  return Math.max(MIN_CHAT_TIMEOUT_MS, Math.min(MAX_CHAT_TIMEOUT_MS, parsed));
+}
 
 function failure(status: number, code: string, message: string) {
   return Response.json({ code, message, field_errors: {}, request_id: crypto.randomUUID() }, { status, headers: noStore });
@@ -42,6 +58,29 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   if (reqProto) headers.set("x-forwarded-proto", reqProto);
   headers.set("x-marketstudio-client", "browser");
 
+  const hasTokenHeader = headers.has("authorization") || headers.has("x-session-token");
+  const hasSessionCookie = Boolean(request.cookies.get("ms_session")?.value);
+  if (method !== "GET" && !hasTokenHeader && hasSessionCookie) {
+    const expectedHost = (reqHost ?? "").split(",")[0].trim().toLowerCase();
+    const originHeader = request.headers.get("origin")?.trim() ?? "";
+    const refererHeader = request.headers.get("referer")?.trim() ?? "";
+    const secFetch = (request.headers.get("sec-fetch-site") ?? "").trim().toLowerCase();
+    const candidate = originHeader || refererHeader;
+    if (candidate) {
+      let parsedHost = "";
+      try {
+        parsedHost = new URL(candidate).host.toLowerCase();
+      } catch {
+        parsedHost = "";
+      }
+      if (!parsedHost || !expectedHost || parsedHost !== expectedHost) {
+        return failure(403, "csrf_origin_mismatch", "Permintaan ditolak: Origin tidak sesuai dengan host.");
+      }
+    } else if (secFetch !== "same-origin" && secFetch !== "none") {
+      return failure(403, "csrf_origin_mismatch", "Permintaan mutasi cookie wajib menyertakan header Origin yang sah.");
+    }
+  }
+
   let body: Uint8Array<ArrayBuffer> | undefined;
   if (method !== "GET" && request.body) {
     const reader = request.body.getReader();
@@ -62,14 +101,21 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   }
 
   const host = process.env.MARKETSTUDIO_V3_API_HOST ?? "127.0.0.1";
-  const timeoutMs = path.endsWith("/images/generations") ? 65000 : 15000;
+  const isChatStream = method === "POST" && CHAT_STREAM_ROUTE.test(path);
+  const isImageGeneration = method === "POST" && IMAGE_GENERATION_ROUTE.test(path);
+  const timeoutMs = resolveProxyTimeoutMs(isChatStream, isImageGeneration);
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
   try {
     const upstream = await fetch(
       `http://${host}:${port}/v1/${path}${request.nextUrl.search}`,
-      { method, headers, body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(timeoutMs) },
+      { method, headers, body, redirect: "manual", cache: "no-store", signal },
     );
     const respHeaders = new Headers(noStore);
-    respHeaders.set("Content-Type", upstream.headers.get("content-type") ?? "application/json");
+    const contentType = upstream.headers.get("content-type") ?? "application/json";
+    respHeaders.set("Content-Type", contentType);
+    if (isChatStream || contentType.toLowerCase().includes("text/event-stream")) {
+      respHeaders.set("X-Accel-Buffering", "no");
+    }
     const setCookies = typeof upstream.headers.getSetCookie === "function"
       ? upstream.headers.getSetCookie()
       : (upstream.headers.get("set-cookie") ? [upstream.headers.get("set-cookie") as string] : []);
@@ -81,6 +127,9 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
       headers: respHeaders,
     });
   } catch (err) {
+    if (request.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+      return new Response(null, { status: 499, headers: noStore });
+    }
     if (err instanceof Error && err.name === "TimeoutError") {
       return failure(504, "upstream_timeout", "Server API lambat merespons (504). Silakan coba lagi.");
     }
