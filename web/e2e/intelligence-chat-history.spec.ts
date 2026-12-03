@@ -252,7 +252,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     // Verify stored IndexedDB records use accountId/workspaceId and never tokens
     const idbCheck = await page.evaluate(async () => {
       return await new Promise<{ count: number; hasTokenField: boolean }>((resolveCheck, rejectCheck) => {
-        const req = indexedDB.open("marketstudio_intelligence_chat", 1);
+        const req = indexedDB.open("marketstudio_intelligence_chat");
         req.onerror = () => rejectCheck(req.error);
         req.onsuccess = () => {
           const idb = req.result;
@@ -304,13 +304,13 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     const heldPage = await context.newPage();
     heldPage.on("pageerror", (e) => errors.push(e.message));
     await heldPage.addInitScript(() => {
-      const origGetAll = IDBIndex.prototype.getAll;
+      const origOpen = IDBFactory.prototype.open;
       let heldOnce = false;
-      IDBIndex.prototype.getAll = function (...args) {
-        const req = origGetAll.apply(this, args);
-        if (!heldOnce && this.name === "by_partition") {
+      IDBFactory.prototype.open = function (name, ...rest) {
+        const req = origOpen.call(this, name, ...rest);
+        if (!heldOnce && name === "marketstudio_intelligence_chat") {
           heldOnce = true;
-          let userOnSuccess: ((this: IDBRequest, ev: Event) => unknown) | null = null;
+          let userOnSuccess: ((this: IDBOpenDBRequest, ev: Event) => unknown) | null = null;
           let capturedEvent: Event | null = null;
           let released = false;
           Object.defineProperty(req, "onsuccess", {
@@ -364,6 +364,49 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await heldPanel.getByRole("button", { name: "Kirim" }).click();
     await expect(heldPanel.getByText("Jawaban untuk: Tanya setelah IDB settle")).toBeVisible();
     await heldPage.close();
+
+    // 5b. Two-tab cross-tab clear vs pending save in real Chromium IndexedDB
+    const tab2 = await context.newPage();
+    tab2.on("pageerror", (e) => errors.push(e.message));
+    await tab2.goto(origin);
+    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    const tab2Panel = tab2.getByTestId("intelligence-chat-panel");
+    await expect(tab2Panel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+
+    // Tab 1 starts an in-flight turn in a new conversation capturing generation=0
+    await chatPanel.getByRole("button", { name: "Percakapan baru" }).click();
+    await input.fill("Race stream cross-tab clear");
+    await chatPanel.getByRole("button", { name: "Kirim" }).click();
+    await expect(chatPanel.getByText("Awal stream")).toBeVisible();
+
+    // Tab 2 clears active partition while Tab 1's turn is in-flight
+    await tab2Panel.getByRole("button", { name: "Bersihkan riwayat" }).click();
+    await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+
+    // Tab 1 finishes/cancels turn -> stale save is rejected, UI syncs to 0/30, zero resurrection
+    await chatPanel.getByRole("button", { name: "Hentikan" }).click();
+    await expect(chatPanel.getByTestId("chat-storage-error")).toContainText("telah dibersihkan di tab lain");
+    await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+    await expect(chatPanel.getByText("Race stream cross-tab clear")).toHaveCount(0);
+
+    // Tab 2 still sees 0 conversations after reload
+    await tab2.reload();
+    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+
+    // New conversation after clear in Tab 1 saves cleanly and persists across reload
+    await input.fill("Percakapan baru pasca clear");
+    await chatPanel.getByRole("button", { name: "Kirim" }).click();
+    await expect(chatPanel.getByText("Jawaban untuk: Percakapan baru pasca clear")).toBeVisible();
+    await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+    await page.reload();
+    await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+    await expect(chatPanel.getByText("Jawaban untuk: Percakapan baru pasca clear")).toBeVisible();
+    await tab2.close();
 
     // 6. Storage error handling keeps in-memory chat working
     const errorPage = await context.newPage();

@@ -33,6 +33,7 @@ import {
   deriveConversationTitle,
   intelligenceChatStore,
   isValidPartitionKey,
+  StalePartitionError,
   type IntelligenceChatStore,
   type StoredChatConversation,
 } from "./intelligence-chat-store";
@@ -93,6 +94,7 @@ export function IntelligenceChatPanel({
   const loadSeqRef = useRef(0);
   const activePartitionRef = useRef(partitionKey);
   const conversationsRef = useRef<StoredChatConversation[]>([]);
+  const partitionGenerationRef = useRef<number>(0);
   const partitionEpochRef = useRef<Map<string, number>>(new Map());
   const deletedConvIdsRef = useRef<Set<string>>(new Set());
   const logEndRef = useRef<HTMLDivElement | null>(null);
@@ -144,31 +146,86 @@ export function IntelligenceChatPanel({
     );
   }
 
+  async function syncPartitionFromStore(opts: {
+    reqAccountId: string;
+    reqWorkspaceId: string;
+    reqPartition: string;
+    staleMessage: string;
+  }) {
+    const { reqAccountId, reqWorkspaceId, reqPartition, staleMessage } = opts;
+    const syncLoadSeq = loadSeqRef.current + 1;
+    loadSeqRef.current = syncLoadSeq;
+    try {
+      const { conversations: fresh, generation } = await store.loadPartition(
+        reqAccountId,
+        reqWorkspaceId,
+      );
+      if (
+        !mountedRef.current ||
+        activePartitionRef.current !== reqPartition ||
+        loadSeqRef.current !== syncLoadSeq
+      ) {
+        return;
+      }
+      partitionGenerationRef.current = generation;
+      setConversationsSync(fresh);
+      setActiveConversationId((prevId) =>
+        fresh.some((item) => item.id === prevId) ? prevId : (fresh[0]?.id ?? nextId("chat")),
+      );
+      setStorageError(staleMessage);
+    } catch (syncErr) {
+      if (mountedRef.current && activePartitionRef.current === reqPartition) {
+        setStorageError(formatStorageError(syncErr, staleMessage));
+      }
+    }
+  }
+
   async function persistSnapshot(opts: {
     reqAccountId: string;
     reqWorkspaceId: string;
     reqPartition: string;
     reqEpoch: number;
+    reqGeneration: number;
     conversation: StoredChatConversation;
-  }) {
-    const { reqAccountId, reqWorkspaceId, reqPartition, reqEpoch, conversation } = opts;
-    if (!isValidPartitionKey(reqAccountId, reqWorkspaceId)) return;
-    if (getPartitionEpoch(reqPartition) !== reqEpoch) return;
-    if (deletedConvIdsRef.current.has(conversation.id)) return;
+  }): Promise<boolean> {
+    const {
+      reqAccountId,
+      reqWorkspaceId,
+      reqPartition,
+      reqEpoch,
+      reqGeneration,
+      conversation,
+    } = opts;
+    if (!isValidPartitionKey(reqAccountId, reqWorkspaceId)) return false;
+    if (getPartitionEpoch(reqPartition) !== reqEpoch) return false;
+    if (deletedConvIdsRef.current.has(conversation.id)) return false;
     if (
       conversation.accountId !== reqAccountId ||
       conversation.workspaceId !== reqWorkspaceId
     ) {
-      return;
+      return false;
     }
 
     try {
       const bounded = boundConversationForStorage(conversation);
-      await store.saveConversation(bounded);
+      await store.saveConversation(bounded, { expectedGeneration: reqGeneration });
       if (mountedRef.current && activePartitionRef.current === reqPartition) {
         setStorageError("");
       }
+      return true;
     } catch (err) {
+      if (err instanceof StalePartitionError) {
+        if (mountedRef.current && activePartitionRef.current === reqPartition) {
+          partitionGenerationRef.current = err.currentGeneration;
+          await syncPartitionFromStore({
+            reqAccountId,
+            reqWorkspaceId,
+            reqPartition,
+            staleMessage: err.message,
+          });
+        }
+        return false;
+      }
       if (mountedRef.current && activePartitionRef.current === reqPartition) {
         setStorageError(
           formatStorageError(
@@ -177,6 +234,7 @@ export function IntelligenceChatPanel({
           ),
         );
       }
+      return false;
     }
   }
 
@@ -197,6 +255,7 @@ export function IntelligenceChatPanel({
     activePartitionRef.current = partitionKey;
 
     setConversationsSync([]);
+    partitionGenerationRef.current = 0;
     setActiveConversationId(nextId("chat"));
     setInput("");
     setIsStreaming(false);
@@ -209,8 +268,8 @@ export function IntelligenceChatPanel({
 
     setLoadingHistory(true);
     store
-      .listConversations(safeAccountId, safeWorkspaceId)
-      .then((items) => {
+      .loadPartition(safeAccountId, safeWorkspaceId)
+      .then(({ conversations: items, generation }) => {
         if (
           !mountedRef.current ||
           activePartitionRef.current !== partitionKey ||
@@ -218,6 +277,7 @@ export function IntelligenceChatPanel({
         ) {
           return;
         }
+        partitionGenerationRef.current = generation;
         setConversationsSync(items);
         setActiveConversationId(items[0]?.id ?? nextId("chat"));
       })
@@ -282,10 +342,18 @@ export function IntelligenceChatPanel({
     reqConvId: string;
     reqTitle: string;
     reqCreatedAt: string;
+    reqGeneration: number;
     historyForSend: ChatMessageItem[];
     assistantId: string;
   }) {
-    const { reqConvId, reqTitle, reqCreatedAt, historyForSend, assistantId } = opts;
+    const {
+      reqConvId,
+      reqTitle,
+      reqCreatedAt,
+      reqGeneration,
+      historyForSend,
+      assistantId,
+    } = opts;
     if (!hasValidPartition) return;
 
     const reqAccountId = safeAccountId;
@@ -329,6 +397,7 @@ export function IntelligenceChatPanel({
         reqWorkspaceId,
         reqPartition,
         reqEpoch,
+        reqGeneration,
         conversation: buildSnapshot([...historyForSend, currentAssistant]),
       });
       return;
@@ -348,6 +417,7 @@ export function IntelligenceChatPanel({
       reqWorkspaceId,
       reqPartition,
       reqEpoch,
+      reqGeneration,
       conversation: buildSnapshot(historyForSend),
     });
 
@@ -442,6 +512,7 @@ export function IntelligenceChatPanel({
         reqWorkspaceId,
         reqPartition,
         reqEpoch,
+        reqGeneration,
         conversation: buildSnapshot([...historyForSend, currentAssistant]),
       });
       if (
@@ -478,6 +549,7 @@ export function IntelligenceChatPanel({
       toolCalls: [],
     };
 
+    const reqGeneration = partitionGenerationRef.current;
     const nextHistory = [...baseMessages, userMsg];
     const nowIso = new Date().toISOString();
     const convId = existingConv?.id ?? activeConversationId;
@@ -502,6 +574,7 @@ export function IntelligenceChatPanel({
       reqConvId: convId,
       reqTitle: title,
       reqCreatedAt: createdAt,
+      reqGeneration,
       historyForSend: nextHistory,
       assistantId,
     });
@@ -516,6 +589,7 @@ export function IntelligenceChatPanel({
     const idx = activeConversation.messages.findIndex((m) => m.id === failedAssistantId);
     if (idx <= 0) return;
 
+    const reqGeneration = partitionGenerationRef.current;
     const historyBeforeFailure = activeConversation.messages.slice(0, idx);
     const replacementId = nextId("a");
     const replacementMsg: ChatMessageItem = {
@@ -536,6 +610,7 @@ export function IntelligenceChatPanel({
       reqConvId: activeConversation.id,
       reqTitle: activeConversation.title,
       reqCreatedAt: activeConversation.createdAt,
+      reqGeneration,
       historyForSend: historyBeforeFailure,
       assistantId: replacementId,
     });
@@ -593,7 +668,11 @@ export function IntelligenceChatPanel({
     }
 
     try {
-      await store.clearPartition(reqAccount, reqWorkspace);
+      const nextGeneration = await store.clearPartition(reqAccount, reqWorkspace);
+      if (mountedRef.current && activePartitionRef.current === reqPartition) {
+        partitionGenerationRef.current = nextGeneration;
+        setStorageError("");
+      }
     } catch (err) {
       if (mountedRef.current && activePartitionRef.current === reqPartition) {
         setStorageError(

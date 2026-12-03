@@ -3,14 +3,16 @@
 import type { ChatMessageItem, ChatToolCall } from "./intelligence-chat-sse";
 
 export const CHAT_HISTORY_DB_NAME = "marketstudio_intelligence_chat";
-export const CHAT_HISTORY_DB_VERSION = 1;
+export const CHAT_HISTORY_DB_VERSION = 2;
 export const CHAT_HISTORY_STORE_NAME = "conversations";
+export const CHAT_HISTORY_PARTITION_META_STORE_NAME = "partition_meta";
 export const CHAT_HISTORY_PARTITION_INDEX = "by_partition";
 
 export const CHAT_HISTORY_MAX_CONVERSATIONS = 30;
 export const CHAT_HISTORY_MAX_MESSAGES = 60;
 export const CHAT_HISTORY_MAX_MESSAGE_CHARS = 16000;
 export const CHAT_HISTORY_MAX_TITLE_CHARS = 80;
+export const CHAT_HISTORY_MAX_DELETED_IDS = 100;
 
 export type StoredChatConversation = {
   id: string;
@@ -22,12 +24,56 @@ export type StoredChatConversation = {
   updatedAt: string;
 };
 
-export type IntelligenceChatStore = {
-  listConversations: (accountId: string, workspaceId: string) => Promise<StoredChatConversation[]>;
-  saveConversation: (conversation: StoredChatConversation) => Promise<StoredChatConversation>;
-  deleteConversation: (id: string, accountId: string, workspaceId: string) => Promise<void>;
-  clearPartition: (accountId: string, workspaceId: string) => Promise<void>;
+export type PartitionLoadResult = {
+  conversations: StoredChatConversation[];
+  generation: number;
 };
+
+export type SaveConversationOptions = {
+  expectedGeneration?: number;
+};
+
+type PartitionMetaRecord = {
+  partitionKey: string;
+  accountId: string;
+  workspaceId: string;
+  generation: number;
+  deletedIds: Array<{ id: string; deletedAt: string }>;
+  updatedAt: string;
+};
+
+export type StalePartitionReason = "generation_mismatch" | "conversation_deleted";
+
+export class StalePartitionError extends Error {
+  readonly reason: StalePartitionReason;
+  readonly currentGeneration: number;
+
+  constructor(
+    reason: StalePartitionReason,
+    message: string,
+    currentGeneration: number,
+  ) {
+    super(message);
+    this.name = "StalePartitionError";
+    this.reason = reason;
+    this.currentGeneration = currentGeneration;
+  }
+}
+
+export type IntelligenceChatStore = {
+  loadPartition: (accountId: string, workspaceId: string) => Promise<PartitionLoadResult>;
+  listConversations: (accountId: string, workspaceId: string) => Promise<StoredChatConversation[]>;
+  saveConversation: (
+    conversation: StoredChatConversation,
+    options?: SaveConversationOptions,
+  ) => Promise<StoredChatConversation>;
+  deleteConversation: (id: string, accountId: string, workspaceId: string) => Promise<void>;
+  clearPartition: (accountId: string, workspaceId: string) => Promise<number>;
+};
+
+export function makePartitionKey(accountId: string, workspaceId: string): string {
+  return JSON.stringify([accountId.trim(), workspaceId.trim()]);
+}
 
 export function isValidPartitionKey(accountId: unknown, workspaceId: unknown): boolean {
   return (
@@ -146,6 +192,54 @@ function sortConversationsDesc(items: StoredChatConversation[]): StoredChatConve
   });
 }
 
+function normalizePartitionMeta(
+  raw: unknown,
+  partitionKey: string,
+  accountId: string,
+  workspaceId: string,
+): PartitionMetaRecord {
+  if (!raw || typeof raw !== "object") {
+    return {
+      partitionKey,
+      accountId,
+      workspaceId,
+      generation: 0,
+      deletedIds: [],
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const generation =
+    typeof obj.generation === "number" && Number.isInteger(obj.generation) && obj.generation >= 0
+      ? obj.generation
+      : 0;
+  const deletedIds: Array<{ id: string; deletedAt: string }> = [];
+  if (Array.isArray(obj.deletedIds)) {
+    for (const entry of obj.deletedIds.slice(-CHAT_HISTORY_MAX_DELETED_IDS)) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof (entry as Record<string, unknown>).id === "string" &&
+        (entry as Record<string, unknown>).id
+      ) {
+        const rec = entry as Record<string, unknown>;
+        deletedIds.push({
+          id: String(rec.id).slice(0, 128),
+          deletedAt: typeof rec.deletedAt === "string" ? rec.deletedAt : "",
+        });
+      }
+    }
+  }
+  return {
+    partitionKey,
+    accountId,
+    workspaceId,
+    generation,
+    deletedIds,
+    updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt ? obj.updatedAt : new Date().toISOString(),
+  };
+}
+
 export function createIntelligenceChatStore(
   getIdbFactory: () => IDBFactory | undefined = () =>
     typeof indexedDB !== "undefined" ? indexedDB : undefined,
@@ -172,13 +266,17 @@ export function createIntelligenceChatStore(
       }
       req.onupgradeneeded = () => {
         const db = req.result;
-        const store = db.objectStoreNames.contains(CHAT_HISTORY_STORE_NAME)
+        // Preserve existing conversations store across v1 -> v2 schema upgrades without deleting history.
+        const convStore = db.objectStoreNames.contains(CHAT_HISTORY_STORE_NAME)
           ? req.transaction!.objectStore(CHAT_HISTORY_STORE_NAME)
           : db.createObjectStore(CHAT_HISTORY_STORE_NAME, { keyPath: "id" });
-        if (!store.indexNames.contains(CHAT_HISTORY_PARTITION_INDEX)) {
-          store.createIndex(CHAT_HISTORY_PARTITION_INDEX, ["accountId", "workspaceId"], {
+        if (!convStore.indexNames.contains(CHAT_HISTORY_PARTITION_INDEX)) {
+          convStore.createIndex(CHAT_HISTORY_PARTITION_INDEX, ["accountId", "workspaceId"], {
             unique: false,
           });
+        }
+        if (!db.objectStoreNames.contains(CHAT_HISTORY_PARTITION_META_STORE_NAME)) {
+          db.createObjectStore(CHAT_HISTORY_PARTITION_META_STORE_NAME, { keyPath: "partitionKey" });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -188,22 +286,41 @@ export function createIntelligenceChatStore(
     });
   }
 
-  async function listConversations(
+  async function loadPartition(
     accountId: string,
     workspaceId: string,
-  ): Promise<StoredChatConversation[]> {
-    if (!isValidPartitionKey(accountId, workspaceId)) return [];
+  ): Promise<PartitionLoadResult> {
+    if (!isValidPartitionKey(accountId, workspaceId)) {
+      return { conversations: [], generation: 0 };
+    }
     const safeAccount = accountId.trim();
     const safeWorkspace = workspaceId.trim();
+    const partKey = makePartitionKey(safeAccount, safeWorkspace);
     const db = await openDb();
     try {
-      return await new Promise<StoredChatConversation[]>((resolve, reject) => {
-        const tx = db.transaction(CHAT_HISTORY_STORE_NAME, "readonly");
-        const store = tx.objectStore(CHAT_HISTORY_STORE_NAME);
-        const index = store.index(CHAT_HISTORY_PARTITION_INDEX);
-        const req = index.getAll(IDBKeyRange.only([safeAccount, safeWorkspace]));
-        req.onsuccess = () => {
-          const raw = Array.isArray(req.result) ? req.result : [];
+      return await new Promise<PartitionLoadResult>((resolve, reject) => {
+        const tx = db.transaction(
+          [CHAT_HISTORY_STORE_NAME, CHAT_HISTORY_PARTITION_META_STORE_NAME],
+          "readonly",
+        );
+        const convStore = tx.objectStore(CHAT_HISTORY_STORE_NAME);
+        const metaStore = tx.objectStore(CHAT_HISTORY_PARTITION_META_STORE_NAME);
+        const index = convStore.index(CHAT_HISTORY_PARTITION_INDEX);
+        const metaReq = metaStore.get(partKey);
+        const listReq = index.getAll(IDBKeyRange.only([safeAccount, safeWorkspace]));
+
+        let generation = 0;
+        let conversations: StoredChatConversation[] = [];
+
+        metaReq.onsuccess = () => {
+          const meta = normalizePartitionMeta(metaReq.result, partKey, safeAccount, safeWorkspace);
+          generation = meta.generation;
+        };
+        metaReq.onerror = () =>
+          reject(metaReq.error ?? new Error("Gagal membaca metadata partisi riwayat chat."));
+
+        listReq.onsuccess = () => {
+          const raw = Array.isArray(listReq.result) ? listReq.result : [];
           const valid: StoredChatConversation[] = [];
           for (const item of raw) {
             if (
@@ -217,65 +334,125 @@ export function createIntelligenceChatStore(
               valid.push(boundConversationForStorage(item as StoredChatConversation));
             }
           }
-          resolve(sortConversationsDesc(valid).slice(0, CHAT_HISTORY_MAX_CONVERSATIONS));
+          conversations = sortConversationsDesc(valid).slice(0, CHAT_HISTORY_MAX_CONVERSATIONS);
         };
-        req.onerror = () =>
-          reject(req.error ?? new Error("Gagal memuat riwayat chat lokal dari IndexedDB."));
+        listReq.onerror = () =>
+          reject(listReq.error ?? new Error("Gagal memuat riwayat chat lokal dari IndexedDB."));
+
+        tx.oncomplete = () => resolve({ conversations, generation });
+        tx.onerror = () =>
+          reject(tx.error ?? new Error("Gagal memuat riwayat chat lokal dari IndexedDB."));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error("Pembacaan riwayat chat lokal dibatalkan."));
       });
     } finally {
       db.close();
     }
   }
 
+  async function listConversations(
+    accountId: string,
+    workspaceId: string,
+  ): Promise<StoredChatConversation[]> {
+    const { conversations } = await loadPartition(accountId, workspaceId);
+    return conversations;
+  }
+
   async function saveConversation(
     conversation: StoredChatConversation,
+    options?: SaveConversationOptions,
   ): Promise<StoredChatConversation> {
     const bounded = boundConversationForStorage(conversation);
+    const partKey = makePartitionKey(bounded.accountId, bounded.workspaceId);
+    const expectedGeneration = options?.expectedGeneration;
     const db = await openDb();
     try {
       return await new Promise<StoredChatConversation>((resolve, reject) => {
-        const tx = db.transaction(CHAT_HISTORY_STORE_NAME, "readwrite");
-        const store = tx.objectStore(CHAT_HISTORY_STORE_NAME);
-        const existingReq = store.get(bounded.id);
-        existingReq.onsuccess = () => {
-          const existing = existingReq.result as StoredChatConversation | undefined;
-          if (
-            existing &&
-            (existing.accountId !== bounded.accountId ||
-              existing.workspaceId !== bounded.workspaceId)
-          ) {
+        const tx = db.transaction(
+          [CHAT_HISTORY_STORE_NAME, CHAT_HISTORY_PARTITION_META_STORE_NAME],
+          "readwrite",
+        );
+        const convStore = tx.objectStore(CHAT_HISTORY_STORE_NAME);
+        const metaStore = tx.objectStore(CHAT_HISTORY_PARTITION_META_STORE_NAME);
+
+        let rejectionError: Error | null = null;
+
+        const metaReq = metaStore.get(partKey);
+        metaReq.onsuccess = () => {
+          const meta = normalizePartitionMeta(
+            metaReq.result,
+            partKey,
+            bounded.accountId,
+            bounded.workspaceId,
+          );
+          if (expectedGeneration !== undefined && meta.generation !== expectedGeneration) {
+            rejectionError = new StalePartitionError(
+              "generation_mismatch",
+              "Riwayat percakapan pada workspace ini telah dibersihkan di tab lain. Tampilan disinkronkan ulang.",
+              meta.generation,
+            );
             tx.abort();
             return;
           }
-          store.put(bounded);
-
-          const index = store.index(CHAT_HISTORY_PARTITION_INDEX);
-          const listReq = index.getAll(IDBKeyRange.only([bounded.accountId, bounded.workspaceId]));
-          listReq.onsuccess = () => {
-            const raw = Array.isArray(listReq.result) ? listReq.result : [];
-            const inPartition = raw.filter(
-              (item): item is StoredChatConversation =>
-                !!item &&
-                typeof item === "object" &&
-                item.accountId === bounded.accountId &&
-                item.workspaceId === bounded.workspaceId &&
-                typeof item.id === "string",
+          if (meta.deletedIds.some((entry) => entry.id === bounded.id)) {
+            rejectionError = new StalePartitionError(
+              "conversation_deleted",
+              "Percakapan ini telah dihapus di tab lain. Tampilan disinkronkan ulang.",
+              meta.generation,
             );
-            if (inPartition.length > CHAT_HISTORY_MAX_CONVERSATIONS) {
-              const sorted = sortConversationsDesc(inPartition);
-              for (const stale of sorted.slice(CHAT_HISTORY_MAX_CONVERSATIONS)) {
-                store.delete(stale.id);
-              }
+            tx.abort();
+            return;
+          }
+
+          const existingReq = convStore.get(bounded.id);
+          existingReq.onsuccess = () => {
+            const existing = existingReq.result as StoredChatConversation | undefined;
+            if (
+              existing &&
+              (existing.accountId !== bounded.accountId ||
+                existing.workspaceId !== bounded.workspaceId)
+            ) {
+              rejectionError = new Error(
+                "Penyimpanan riwayat chat dibatalkan karena konflik partisi.",
+              );
+              tx.abort();
+              return;
             }
+            convStore.put(bounded);
+
+            const index = convStore.index(CHAT_HISTORY_PARTITION_INDEX);
+            const listReq = index.getAll(
+              IDBKeyRange.only([bounded.accountId, bounded.workspaceId]),
+            );
+            listReq.onsuccess = () => {
+              const raw = Array.isArray(listReq.result) ? listReq.result : [];
+              const inPartition = raw.filter(
+                (item): item is StoredChatConversation =>
+                  !!item &&
+                  typeof item === "object" &&
+                  item.accountId === bounded.accountId &&
+                  item.workspaceId === bounded.workspaceId &&
+                  typeof item.id === "string",
+              );
+              if (inPartition.length > CHAT_HISTORY_MAX_CONVERSATIONS) {
+                const sorted = sortConversationsDesc(inPartition);
+                for (const stale of sorted.slice(CHAT_HISTORY_MAX_CONVERSATIONS)) {
+                  convStore.delete(stale.id);
+                }
+              }
+            };
           };
         };
 
         tx.oncomplete = () => resolve(bounded);
         tx.onerror = () =>
-          reject(tx.error ?? new Error("Gagal menyimpan riwayat chat ke IndexedDB."));
+          reject(
+            rejectionError ?? tx.error ?? new Error("Gagal menyimpan riwayat chat ke IndexedDB."),
+          );
         tx.onabort = () =>
           reject(
-            tx.error ??
+            rejectionError ??
+              tx.error ??
               new Error("Penyimpanan riwayat chat dibatalkan karena konflik partisi atau transaksi."),
           );
       });
@@ -292,12 +469,18 @@ export function createIntelligenceChatStore(
     if (!id || !isValidPartitionKey(accountId, workspaceId)) return;
     const safeAccount = accountId.trim();
     const safeWorkspace = workspaceId.trim();
+    const partKey = makePartitionKey(safeAccount, safeWorkspace);
     const db = await openDb();
     try {
       await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(CHAT_HISTORY_STORE_NAME, "readwrite");
-        const store = tx.objectStore(CHAT_HISTORY_STORE_NAME);
-        const getReq = store.get(id);
+        const tx = db.transaction(
+          [CHAT_HISTORY_STORE_NAME, CHAT_HISTORY_PARTITION_META_STORE_NAME],
+          "readwrite",
+        );
+        const convStore = tx.objectStore(CHAT_HISTORY_STORE_NAME);
+        const metaStore = tx.objectStore(CHAT_HISTORY_PARTITION_META_STORE_NAME);
+
+        const getReq = convStore.get(id);
         getReq.onsuccess = () => {
           const existing = getReq.result as StoredChatConversation | undefined;
           if (
@@ -305,9 +488,23 @@ export function createIntelligenceChatStore(
             existing.accountId === safeAccount &&
             existing.workspaceId === safeWorkspace
           ) {
-            store.delete(id);
+            convStore.delete(id);
           }
         };
+
+        const metaReq = metaStore.get(partKey);
+        metaReq.onsuccess = () => {
+          const meta = normalizePartitionMeta(metaReq.result, partKey, safeAccount, safeWorkspace);
+          const nowIso = new Date().toISOString();
+          const filtered = meta.deletedIds.filter((entry) => entry.id !== id);
+          filtered.push({ id: id.slice(0, 128), deletedAt: nowIso });
+          metaStore.put({
+            ...meta,
+            deletedIds: filtered.slice(-CHAT_HISTORY_MAX_DELETED_IDS),
+            updatedAt: nowIso,
+          });
+        };
+
         tx.oncomplete = () => resolve();
         tx.onerror = () =>
           reject(tx.error ?? new Error("Gagal menghapus percakapan dari IndexedDB."));
@@ -319,16 +516,38 @@ export function createIntelligenceChatStore(
     }
   }
 
-  async function clearPartition(accountId: string, workspaceId: string): Promise<void> {
-    if (!isValidPartitionKey(accountId, workspaceId)) return;
+  async function clearPartition(accountId: string, workspaceId: string): Promise<number> {
+    if (!isValidPartitionKey(accountId, workspaceId)) return 0;
     const safeAccount = accountId.trim();
     const safeWorkspace = workspaceId.trim();
+    const partKey = makePartitionKey(safeAccount, safeWorkspace);
     const db = await openDb();
     try {
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(CHAT_HISTORY_STORE_NAME, "readwrite");
-        const store = tx.objectStore(CHAT_HISTORY_STORE_NAME);
-        const index = store.index(CHAT_HISTORY_PARTITION_INDEX);
+      return await new Promise<number>((resolve, reject) => {
+        const tx = db.transaction(
+          [CHAT_HISTORY_STORE_NAME, CHAT_HISTORY_PARTITION_META_STORE_NAME],
+          "readwrite",
+        );
+        const convStore = tx.objectStore(CHAT_HISTORY_STORE_NAME);
+        const metaStore = tx.objectStore(CHAT_HISTORY_PARTITION_META_STORE_NAME);
+        const index = convStore.index(CHAT_HISTORY_PARTITION_INDEX);
+
+        let nextGeneration = 1;
+
+        const metaReq = metaStore.get(partKey);
+        metaReq.onsuccess = () => {
+          const meta = normalizePartitionMeta(metaReq.result, partKey, safeAccount, safeWorkspace);
+          nextGeneration = meta.generation + 1;
+          metaStore.put({
+            partitionKey: partKey,
+            accountId: safeAccount,
+            workspaceId: safeWorkspace,
+            generation: nextGeneration,
+            deletedIds: [],
+            updatedAt: new Date().toISOString(),
+          });
+        };
+
         const req = index.getAll(IDBKeyRange.only([safeAccount, safeWorkspace]));
         req.onsuccess = () => {
           const raw = Array.isArray(req.result) ? req.result : [];
@@ -340,11 +559,12 @@ export function createIntelligenceChatStore(
               item.workspaceId === safeWorkspace &&
               typeof item.id === "string"
             ) {
-              store.delete(item.id);
+              convStore.delete(item.id);
             }
           }
         };
-        tx.oncomplete = () => resolve();
+
+        tx.oncomplete = () => resolve(nextGeneration);
         tx.onerror = () =>
           reject(tx.error ?? new Error("Gagal membersihkan riwayat chat partisi aktif."));
         tx.onabort = () =>
@@ -356,6 +576,7 @@ export function createIntelligenceChatStore(
   }
 
   return {
+    loadPartition,
     listConversations,
     saveConversation,
     deleteConversation,
