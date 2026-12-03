@@ -84,7 +84,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
       "Warung Padi",
     );
-    const worksheetCanvas = page.getByLabel("Editor lembar kerja").locator("canvas:visible").first();
+    const worksheetCanvas = page.getByLabel("Editor lembar kerja").locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     const openWorksheet = async () => {
       await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
       await expect(page).toHaveURL(`${origin}/worksheet`);
@@ -163,7 +163,10 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     expect(keys[0]).toBe(keys[1]);
 
     const values = async () => {
-      await bizSub.getByRole("button", { name: "Ringkasan" }).click();
+      const ringkasanBtn = bizSub.getByRole("button", { name: "Ringkasan" });
+      if ((await ringkasanBtn.getAttribute("aria-current")) !== "page") {
+        await ringkasanBtn.click();
+      }
       const summary = page.locator(".bento-card", { hasText: "Ringkasan Keuangan" });
       for (const [label, value] of [
         ["Pendapatan (Omzet)", /Rp\s?29\.000/],
@@ -184,17 +187,21 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     expect(sql(db, "SELECT total_revenue_idr,total_cogs_idr FROM sales")).toBe("[(29000, 24000)]");
     expect(sql(db, "SELECT amount_idr FROM cash_movements ORDER BY direction")).toBe("[(29000,), (120000,)]");
 
-    const aiReviewPanel = page.getByRole("heading", { name: "AI Business Review" }).locator("..");
-    await expect(aiReviewPanel.getByRole("button", { name: "Jalankan AI Review" })).toBeVisible();
-    await aiReviewPanel.getByRole("button", { name: "Jalankan AI Review" }).click();
-    await expect(aiReviewPanel.getByLabel("Hasil AI Business Review")).toBeVisible();
-    await expect(aiReviewPanel.getByText("Ringkasan Analisis")).toBeVisible();
-    await expect(aiReviewPanel.getByText(/Omzet Rp\s?29[,.]000/)).toBeVisible();
-    await expect(aiReviewPanel.getByText(/Fallback Deterministik|AI Terhubung/)).toBeVisible();
-    await expect(aiReviewPanel.getByText(/read-only dan tidak mengubah transaksi/)).toBeVisible();
-    const aiScreenshot = testInfo.outputPath("business-ai-review-1440.png");
-    await page.screenshot({ path: aiScreenshot, fullPage: true });
-    await testInfo.attach("Hasil AI Business Review", { path: aiScreenshot, contentType: "image/png" });
+    if (process.env.NEXT_PUBLIC_ENABLE_AI === "true") {
+      const aiReviewPanel = page.getByRole("heading", { name: "AI Business Review" }).locator("..");
+      await expect(aiReviewPanel.getByRole("button", { name: "Jalankan AI Review" })).toBeVisible();
+      await aiReviewPanel.getByRole("button", { name: "Jalankan AI Review" }).click();
+      await expect(aiReviewPanel.getByLabel("Hasil AI Business Review")).toBeVisible();
+      await expect(aiReviewPanel.getByText("Ringkasan Analisis")).toBeVisible();
+      await expect(aiReviewPanel.getByText(/Omzet Rp\s?29[,.]000/)).toBeVisible();
+      await expect(aiReviewPanel.getByText(/Fallback Deterministik|AI Terhubung/)).toBeVisible();
+      await expect(aiReviewPanel.getByText(/read-only dan tidak mengubah transaksi/)).toBeVisible();
+      const aiScreenshot = testInfo.outputPath("business-ai-review-1440.png");
+      await page.screenshot({ path: aiScreenshot, fullPage: true });
+      await testInfo.attach("Hasil AI Business Review", { path: aiScreenshot, contentType: "image/png" });
+    } else {
+      await expect(page.getByRole("heading", { name: "AI Business Review" })).toHaveCount(0);
+    }
 
     const ledger = () => ["sales", "purchases", "cash_movements", "stock_movements"]
       .map(table => sql(db, `SELECT * FROM ${table} ORDER BY rowid`));
@@ -252,7 +259,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     await startBackend();
     await login(page, "owner-test", owner);
     await values();
-    await expect(page.locator(".astryx-card.business-panel").first()).toHaveCSS("border-radius", "14px");
+    await expect(page.locator(".bento-card").first()).toHaveCSS("border-radius", "14px");
     await page.keyboard.press("Tab");
     await page.getByRole("button", { name: "Ringkas sidebar" }).focus();
     await expect(page.getByRole("button", { name: "Ringkas sidebar" })).toHaveCSS("outline-style", "solid");

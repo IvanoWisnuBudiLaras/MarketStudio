@@ -499,7 +499,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
       return;
     }
     let cancelled = false;
-    const endDate = report?.period?.date ?? new Date().toISOString().slice(0, 10);
+    const endDate = date || report?.period?.date || new Date().toISOString().slice(0, 10);
     fetch(
       `/api/workspaces/${encodeURIComponent(workspace.workspace_id)}/reports/range?end_date=${encodeURIComponent(endDate)}&days=${rangeDays}&offering_id=${encodeURIComponent(selectedOffering.offering_id)}`
     )
@@ -536,6 +536,17 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <GlossarySlideButton />
+          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text-secondary)]">
+            <Calendar size={14} className="text-[var(--text-muted)] shrink-0" aria-hidden />
+            <span className="sr-only">Tanggal ({workspace.timezone})</span>
+            <input
+              type="date"
+              aria-label={`Tanggal (${workspace.timezone})`}
+              value={date}
+              onChange={(e) => e.target.value && onDateChange(e.target.value)}
+              className="!border-0 !p-0 !min-h-[32px] !w-auto text-xs bg-transparent text-[var(--text-primary)]"
+            />
+          </label>
           <div className="segmented-toggle" role="group" aria-label="Rentang grafik">
             {periodOptions.map((opt) => (
               <button
@@ -903,6 +914,17 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         )}
       </div>
 
+      {process.env.NEXT_PUBLIC_ENABLE_AI === "true" && (
+        <div className="bento-card">
+          <AIReviewPanel
+            review={aiReview}
+            loading={loadingReview}
+            error={reviewError}
+            onRun={onRunAiReview}
+            disabled={!report}
+          />
+        </div>
+      )}
     </div>
   );
 }
