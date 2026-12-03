@@ -227,7 +227,8 @@ class WorkbookPersistenceTest(unittest.TestCase):
         )
         self.assertTrue(all(s["read_only"] and s["server_owned"] for s in init_item["linked_sheets"]))
         self.assertTrue(init_item["linked_sheets"][0]["materialized"])
-        self.assertTrue(all(not s["materialized"] for s in init_item["linked_sheets"][1:]))
+        self.assertTrue(init_item["linked_sheets"][1]["materialized"])
+        self.assertTrue(all(not s["materialized"] for s in init_item["linked_sheets"][2:]))
 
         before_ledger = self._ledger_counts(ws_id)
 
@@ -671,6 +672,175 @@ class WorkbookPersistenceTest(unittest.TestCase):
         for cell in inv_row.values():
             self.assertNotEqual(cell["v"], 5)
             self.assertNotEqual(cell["v"], "5")
+
+    def test_produk_jasa_empty_goods_service_archived_zero_price_truncation_and_isolation(self) -> None:
+        headers_a = self._headers_for("tenant_a")
+        headers_b = self._headers_for("tenant_b")
+        ws_a = self._create_workspace(headers_a, "Katalog Lengkap A")
+        ws_b = self._create_workspace(headers_b, "Katalog Kosong B")
+        wb_path_a = f"/v1/workspaces/{ws_a}/workbook"
+        wb_path_b = f"/v1/workspaces/{ws_b}/workbook"
+
+        # 1. Empty catalog: header only, materialized=True, truncated=False
+        empty_res = self.client.get(wb_path_a, headers=headers_a)
+        self.assertEqual(empty_res.status_code, 200, empty_res.text)
+        pj_empty = next(s for s in empty_res.json()["item"]["linked_sheets"] if s["id"] == "produk-jasa")
+        self.assertTrue(pj_empty["materialized"])
+        self.assertTrue(pj_empty["read_only"])
+        self.assertTrue(pj_empty["server_owned"])
+        self.assertEqual(pj_empty["columns"], ["Kode", "Nama", "Jenis", "Satuan", "HPP", "Harga Jual", "Status"])
+        self.assertEqual(list(pj_empty["cellData"].keys()), ["0"])
+        self.assertEqual(
+            [pj_empty["cellData"]["0"][str(i)]["v"] for i in range(7)],
+            ["Kode", "Nama", "Jenis", "Satuan", "HPP", "Harga Jual", "Status"],
+        )
+        self.assertEqual(pj_empty["total_rows"], 0)
+        self.assertEqual(pj_empty["returned_rows"], 0)
+        self.assertFalse(pj_empty["truncated"])
+
+        # 2. Populate goods (with & without WA), service (with & without estimate), hybrid, zero price, archived
+        g_wa_res = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={"name": "Beras Premium", "offering_type": "goods", "unit": "kg", "unit_price_idr": 15000},
+        )
+        self.assertEqual(g_wa_res.status_code, 201, g_wa_res.text)
+        g_wa_id = g_wa_res.json()["item"]["offering_id"]
+        self.assertEqual(
+            self.client.post(
+                f"/v1/workspaces/{ws_a}/purchases",
+                headers=headers_a,
+                json={"offering_id": g_wa_id, "qty": "10", "total_cost_idr": 120000, "occurred_at": "2026-12-01T08:00:00+07:00"},
+            ).status_code,
+            201,
+        )
+
+        g_nowa_res = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={"name": "Sampel Gratis", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 0},
+        )
+        self.assertEqual(g_nowa_res.status_code, 201, g_nowa_res.text)
+        g_nowa_id = g_nowa_res.json()["item"]["offering_id"]
+
+        svc_est_res = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={
+                "name": "Jasa Jahit",
+                "offering_type": "service",
+                "unit": "potong",
+                "unit_price_idr": 50000,
+                "service_cost_idr": 18000,
+            },
+        )
+        self.assertEqual(svc_est_res.status_code, 201, svc_est_res.text)
+        svc_est_id = svc_est_res.json()["item"]["offering_id"]
+
+        svc_open_res = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={"name": "Konsultasi Gratis", "offering_type": "service", "unit": "sesi", "unit_price_idr": 0},
+        )
+        self.assertEqual(svc_open_res.status_code, 201, svc_open_res.text)
+        svc_open_id = svc_open_res.json()["item"]["offering_id"]
+        self.assertEqual(
+            self.client.post(
+                f"/v1/workspaces/{ws_a}/offerings/{svc_open_id}/archive",
+                headers=headers_a,
+            ).status_code,
+            200,
+        )
+
+        hyb_res = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={
+                "name": "Paket Ganti Oli",
+                "offering_type": "hybrid",
+                "unit": "paket",
+                "unit_price_idr": 95000,
+                "service_cost_idr": 15000,
+            },
+        )
+        self.assertEqual(hyb_res.status_code, 201, hyb_res.text)
+        hyb_id = hyb_res.json()["item"]["offering_id"]
+        self.assertEqual(
+            self.client.post(
+                f"/v1/workspaces/{ws_a}/purchases",
+                headers=headers_a,
+                json={"offering_id": hyb_id, "qty": "2", "total_cost_idr": 100000, "occurred_at": "2026-12-01T08:30:00+07:00"},
+            ).status_code,
+            201,
+        )
+
+        ledger_before = self._ledger_counts(ws_a)
+        wb_a = self.client.get(f"{wb_path_a}?date=2026-12-01", headers=headers_a)
+        self.assertEqual(wb_a.status_code, 200, wb_a.text)
+        item_a = wb_a.json()["item"]
+        self.assertEqual(item_a["linked_projections_status"], "partial")
+        self.assertEqual(self._ledger_counts(ws_a), ledger_before)
+
+        # Ringkasan & Produk & Jasa both materialized
+        ring_a = next(s for s in item_a["linked_sheets"] if s["id"] == "ringkasan")
+        self.assertTrue(ring_a["materialized"])
+        pj_a = next(s for s in item_a["linked_sheets"] if s["id"] == "produk-jasa")
+        self.assertTrue(pj_a["materialized"])
+        self.assertEqual(pj_a["total_rows"], 5)
+        self.assertEqual(pj_a["returned_rows"], 5)
+        self.assertFalse(pj_a["truncated"])
+
+        rows_by_id = {
+            pj_a["cellData"][str(i)]["0"]["v"]: pj_a["cellData"][str(i)]
+            for i in range(1, 6)
+        }
+        # Goods with WA cost -> numeric HPP 12000, Harga Jual 15000, Aktif
+        self.assertEqual(rows_by_id[g_wa_id]["1"], {"v": "Beras Premium", "t": 1})
+        self.assertEqual(rows_by_id[g_wa_id]["2"], {"v": "Barang", "t": 1})
+        self.assertEqual(rows_by_id[g_wa_id]["3"], {"v": "kg", "t": 1})
+        self.assertEqual(rows_by_id[g_wa_id]["4"], {"v": 12000, "t": 2})
+        self.assertEqual(rows_by_id[g_wa_id]["5"], {"v": 15000, "t": 2})
+        self.assertEqual(rows_by_id[g_wa_id]["6"], {"v": "Aktif", "t": 1})
+
+        # Goods without WA cost & valid price 0 -> HPP Belum tersedia, Harga Jual numeric 0
+        self.assertEqual(rows_by_id[g_nowa_id]["4"], {"v": "Belum tersedia", "t": 1})
+        self.assertEqual(rows_by_id[g_nowa_id]["5"], {"v": 0, "t": 2})
+        self.assertEqual(rows_by_id[g_nowa_id]["6"], {"v": "Aktif", "t": 1})
+
+        # Service with estimate -> NEVER numeric historical HPP, explicitly labeled Estimasi jasa
+        self.assertEqual(rows_by_id[svc_est_id]["2"], {"v": "Jasa", "t": 1})
+        self.assertEqual(rows_by_id[svc_est_id]["4"], {"v": "Estimasi jasa: 18000", "t": 1})
+        self.assertEqual(rows_by_id[svc_est_id]["5"], {"v": 50000, "t": 2})
+
+        # Archived service with price 0 -> Arsip, HPP Belum tersedia, Harga Jual numeric 0
+        self.assertEqual(rows_by_id[svc_open_id]["4"], {"v": "Belum tersedia", "t": 1})
+        self.assertEqual(rows_by_id[svc_open_id]["5"], {"v": 0, "t": 2})
+        self.assertEqual(rows_by_id[svc_open_id]["6"], {"v": "Arsip", "t": 1})
+
+        # Hybrid with WA (50000) + service estimate (15000) -> Estimasi (WA+Jasa): 65000, not pure numeric HPP
+        self.assertEqual(rows_by_id[hyb_id]["2"], {"v": "Kombinasi", "t": 1})
+        self.assertEqual(rows_by_id[hyb_id]["4"], {"v": "Estimasi (WA+Jasa): 65000", "t": 1})
+        self.assertEqual(rows_by_id[hyb_id]["5"], {"v": 95000, "t": 2})
+
+        # 3. Explicit truncation metadata when bounded
+        with patch("app.workbook.MAX_LINKED_DATA_ROWS", 2):
+            trunc_res = self.client.get(wb_path_a, headers=headers_a)
+        self.assertEqual(trunc_res.status_code, 200, trunc_res.text)
+        pj_trunc = next(s for s in trunc_res.json()["item"]["linked_sheets"] if s["id"] == "produk-jasa")
+        self.assertTrue(pj_trunc["truncated"])
+        self.assertEqual(pj_trunc["total_rows"], 5)
+        self.assertEqual(pj_trunc["returned_rows"], 2)
+        self.assertEqual(pj_trunc["max_rows"], 2)
+        self.assertIn("2 dari 5", pj_trunc["limit_notice"])
+        self.assertEqual(set(pj_trunc["cellData"].keys()), {"0", "1", "2"})
+
+        # 4. Tenant isolation: B cannot read A's workbook, and B's own catalog stays empty
+        self.assertEqual(self.client.get(wb_path_a, headers=headers_b).status_code, 404)
+        wb_b = self.client.get(wb_path_b, headers=headers_b)
+        self.assertEqual(wb_b.status_code, 200, wb_b.text)
+        pj_b = next(s for s in wb_b.json()["item"]["linked_sheets"] if s["id"] == "produk-jasa")
+        self.assertEqual(pj_b["total_rows"], 0)
+        self.assertEqual(list(pj_b["cellData"].keys()), ["0"])
 
 
 @unittest.skipUnless(PG_TEST_URL, "Set MARKETSTUDIO_TEST_POSTGRES_URL to run live PostgreSQL 17 integration tests")
