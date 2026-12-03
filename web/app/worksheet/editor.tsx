@@ -339,7 +339,7 @@ export default function Worksheet({ path, token }: { path: string; token: string
     <p className="mb-3">
       {isLegacyMode
         ? "Menampilkan lembar kerja versi sebelumnya (data terpisah tanpa mengubah workbook baru)."
-        : "Simpan nilai dan rumus sel pada tab kustom. Tab Ringkasan dan Produk & Jasa bersifat baca-saja dari Business Studio."}
+        : "Simpan nilai dan rumus sel pada tab kustom. Tab Ringkasan, Produk & Jasa, Pembelian, dan Penjualan bersifat baca-saja dari Business Studio."}
     </p>
     {!ready && !error && <p role="status">Memuat lembar kerja…</p>}
     <div className="worksheet-editor relative h-[420px] min-w-0 overflow-hidden rounded-lg border border-slate-200"

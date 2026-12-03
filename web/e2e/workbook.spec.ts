@@ -155,6 +155,8 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     // Verify linked tabs appear in Univer footer sheet bar; no legacy button when v3_worksheets is empty
     await expect(editorRegion.getByText("Ringkasan", { exact: true })).toBeVisible();
     await expect(editorRegion.getByText("Produk & Jasa", { exact: true })).toBeVisible();
+    await expect(editorRegion.getByText("Pembelian", { exact: true })).toBeVisible();
+    await expect(editorRegion.getByText("Penjualan", { exact: true })).toBeVisible();
     await expect(editorRegion.getByText("Lembar Kustom", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);
 
@@ -178,6 +180,18 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await worksheetCanvas.click({ position: { x: 160, y: 52 } }); // B2 (Row 1, Col 1)
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Beras Medium");
+
+    // Switch to Pembelian & Penjualan tabs, verify live purchase/sale rows and read-only guard
+    for (const tabName of ["Pembelian", "Penjualan"]) {
+      await editorRegion.getByText(tabName, { exact: true }).click();
+      await worksheetCanvas.click({ position: { x: 245, y: 52 } }); // C2 (Produk / Bahan or Produk / Jasa)
+      await page.keyboard.press("Control+c");
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Beras Medium");
+      await worksheetCanvas.dblclick({ position: { x: 245, y: 52 } });
+      const linkedAlert = page.getByRole("dialog", { name: "Alert" });
+      await expect(linkedAlert).toBeVisible();
+      await linkedAlert.getByRole("button", { name: "ok" }).click();
+    }
 
     // Switch back to Lembar Kustom and enter cross-sheet formula in A1
     await editorRegion.getByText("Lembar Kustom", { exact: true }).click();

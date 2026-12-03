@@ -228,7 +228,9 @@ class WorkbookPersistenceTest(unittest.TestCase):
         self.assertTrue(all(s["read_only"] and s["server_owned"] for s in init_item["linked_sheets"]))
         self.assertTrue(init_item["linked_sheets"][0]["materialized"])
         self.assertTrue(init_item["linked_sheets"][1]["materialized"])
-        self.assertTrue(all(not s["materialized"] for s in init_item["linked_sheets"][2:]))
+        self.assertTrue(init_item["linked_sheets"][2]["materialized"])
+        self.assertTrue(init_item["linked_sheets"][3]["materialized"])
+        self.assertTrue(all(not s["materialized"] for s in init_item["linked_sheets"][4:]))
 
         before_ledger = self._ledger_counts(ws_id)
 
@@ -841,6 +843,244 @@ class WorkbookPersistenceTest(unittest.TestCase):
         pj_b = next(s for s in wb_b.json()["item"]["linked_sheets"] if s["id"] == "produk-jasa")
         self.assertEqual(pj_b["total_rows"], 0)
         self.assertEqual(list(pj_b["cellData"].keys()), ["0"])
+
+    def test_pembelian_penjualan_period_multiline_mixed_zero_null_isolation_cas_and_non_mutation(self) -> None:
+        headers_a = self._headers_for("tenant_a")
+        headers_b = self._headers_for("tenant_b")
+        ws_res = self.client.post(
+            "/v1/workspaces",
+            headers=headers_a,
+            json={"name": "Toko Multi Line", "timezone": "Asia/Makassar"},
+        )
+        self.assertEqual(ws_res.status_code, 201, ws_res.text)
+        ws_a = ws_res.json()["item"]["workspace_id"]
+        ws_b = self._create_workspace(headers_b, "Tenant B Terpisah")
+        wb_a = f"/v1/workspaces/{ws_a}/workbook"
+        wb_b = f"/v1/workspaces/{ws_b}/workbook"
+
+        day1 = "2026-12-01"
+        day2 = "2026-12-02"
+
+        # Empty period -> materialized=True, header only, total_rows=0, explicit period/max_rows
+        empty_res = self.client.get(f"{wb_a}?date={day1}", headers=headers_a)
+        self.assertEqual(empty_res.status_code, 200, empty_res.text)
+        empty_sheets = {s["id"]: s for s in empty_res.json()["item"]["linked_sheets"]}
+        self.assertTrue(empty_sheets["pembelian"]["materialized"])
+        self.assertTrue(empty_sheets["penjualan"]["materialized"])
+        self.assertEqual(empty_sheets["pembelian"]["period"], empty_sheets["ringkasan"]["period"])
+        self.assertEqual(empty_sheets["penjualan"]["period"], empty_sheets["ringkasan"]["period"])
+        self.assertEqual(empty_sheets["pembelian"]["total_rows"], 0)
+        self.assertEqual(empty_sheets["penjualan"]["total_rows"], 0)
+        self.assertEqual(list(empty_sheets["pembelian"]["cellData"].keys()), ["0"])
+        self.assertEqual(list(empty_sheets["penjualan"]["cellData"].keys()), ["0"])
+
+        # Seed offerings: goods (kg), service open HPP (sesi), service zero direct_cost (paket), hybrid (botol)
+        g_off = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={"name": "Beras Medium", "offering_type": "goods", "unit": "kg", "unit_price_idr": 15000},
+        ).json()["item"]["offering_id"]
+        s_open_off = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={"name": "Jasa Antar", "offering_type": "service", "unit": "kali", "unit_price_idr": 10000},
+        ).json()["item"]["offering_id"]
+        s_zero_off = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={"name": "Konsultasi Gratis", "offering_type": "service", "unit": "sesi", "unit_price_idr": 0},
+        ).json()["item"]["offering_id"]
+        h_off = self.client.post(
+            f"/v1/workspaces/{ws_a}/offerings",
+            headers=headers_a,
+            json={"name": "Oli Mesin", "offering_type": "hybrid", "unit": "botol", "unit_price_idr": 60000},
+        ).json()["item"]["offering_id"]
+
+        # Day 1 purchases (including zero-cost sample purchase & normal purchase)
+        p1 = self.client.post(
+            f"/v1/workspaces/{ws_a}/purchases",
+            headers=headers_a,
+            json={"offering_id": g_off, "qty": "10", "total_cost_idr": 120000, "occurred_at": f"{day1}T08:00:00+08:00"},
+        )
+        self.assertEqual(p1.status_code, 201, p1.text)
+        p2 = self.client.post(
+            f"/v1/workspaces/{ws_a}/purchases",
+            headers=headers_a,
+            json={"offering_id": h_off, "qty": "2", "total_cost_idr": 0, "occurred_at": f"{day1}T08:30:00+08:00"},
+        )
+        self.assertEqual(p2.status_code, 201, p2.text)
+
+        # Day 1 multi-line sale (goods + service open + service zero direct_cost)
+        # Note: occurred_at 23:30+08:00 is 15:30Z (still day1 in Asia/Makassar!)
+        s1 = self.client.post(
+            f"/v1/workspaces/{ws_a}/sales",
+            headers=headers_a,
+            json={
+                "lines": [
+                    {"offering_id": g_off, "qty": "2", "total_price_idr": 30000},
+                    {"offering_id": s_open_off, "qty": "1", "total_price_idr": 10000},
+                    {"offering_id": s_zero_off, "qty": "1", "total_price_idr": 0, "direct_cost_idr": 0},
+                ],
+                "occurred_at": f"{day1}T23:30:00+08:00",
+            },
+        )
+        self.assertEqual(s1.status_code, 201, s1.text)
+
+        # Day 2 purchase & sale (at 00:30+08:00 -> day2 local, must NOT appear in day1)
+        self.assertEqual(
+            self.client.post(
+                f"/v1/workspaces/{ws_a}/purchases",
+                headers=headers_a,
+                json={"offering_id": g_off, "qty": "5", "total_cost_idr": 70000, "occurred_at": f"{day2}T00:30:00+08:00"},
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/v1/workspaces/{ws_a}/sales",
+                headers=headers_a,
+                json={
+                    "lines": [{"offering_id": h_off, "qty": "1", "total_price_idr": 60000}],
+                    "occurred_at": f"{day2}T09:00:00+08:00",
+                },
+            ).status_code,
+            201,
+        )
+        # Update offering unit price AFTER day1 sale -> day1 historical revenue_idr must remain 30000!
+        self.assertEqual(
+            self.client.post(
+                f"/v1/workspaces/{ws_a}/offerings/{g_off}/pricing",
+                headers=headers_a,
+                json={"unit_price_idr": 25000, "reason": "Kenaikan harga"},
+            ).status_code,
+            200,
+        )
+
+        ledger_before = self._ledger_counts(ws_a)
+        daily_d1 = self.client.get(f"/v1/workspaces/{ws_a}/reports/daily?date={day1}", headers=headers_a).json()["report"]
+        wb_d1 = self.client.get(f"{wb_a}?date={day1}", headers=headers_a)
+        self.assertEqual(wb_d1.status_code, 200, wb_d1.text)
+        sheets_d1 = {s["id"]: s for s in wb_d1.json()["item"]["linked_sheets"]}
+
+        # Period & timezone match Ringkasan
+        self.assertEqual(sheets_d1["pembelian"]["period"], daily_d1["period"])
+        self.assertEqual(sheets_d1["penjualan"]["period"], daily_d1["period"])
+
+        # Pembelian assertions: 2 rows on day1, local timestamps, units preserved, zero cost numeric 0, no NPWP/actor leak
+        pem = sheets_d1["pembelian"]
+        self.assertEqual(pem["total_rows"], 2)
+        self.assertEqual(pem["returned_rows"], 2)
+        self.assertFalse(pem["truncated"])
+        self.assertEqual(pem["cellData"]["1"]["0"]["v"], f"{day1} 08:00")
+        self.assertEqual(pem["cellData"]["1"]["2"]["v"], "Beras Medium")
+        self.assertEqual(pem["cellData"]["1"]["3"], {"v": 10, "t": 2})
+        self.assertEqual(pem["cellData"]["1"]["4"], {"v": "kg", "t": 1})
+        self.assertEqual(pem["cellData"]["1"]["5"], {"v": 120000, "t": 2})
+        self.assertEqual(pem["cellData"]["2"]["4"], {"v": "botol", "t": 1})
+        self.assertEqual(pem["cellData"]["2"]["5"], {"v": 0, "t": 2})
+
+        # Penjualan assertions: 3 line-level rows on day1, sum(Omzet) == Ringkasan Omzet (40000, NO double-counting!)
+        pen = sheets_d1["penjualan"]
+        self.assertEqual(pen["total_rows"], 3)
+        self.assertEqual(pen["returned_rows"], 3)
+        self.assertFalse(pen["truncated"])
+        line_rows = [pen["cellData"][str(i)] for i in range(1, 4)]
+        self.assertEqual(sum(r["6"]["v"] for r in line_rows), daily_d1["revenue_idr"])
+        self.assertEqual(sum(r["6"]["v"] for r in line_rows), 40000)
+
+        by_name = {r["2"]["v"]: r for r in line_rows}
+        # Goods line: historical revenue 30000 (not 50000 after price update), assessed HPP 24000, tax not_assessed
+        self.assertEqual(by_name["Beras Medium"]["0"]["v"], f"{day1} 23:30")
+        self.assertEqual(by_name["Beras Medium"]["3"]["v"], "Barang")
+        self.assertEqual(by_name["Beras Medium"]["5"]["v"], "kg")
+        self.assertEqual(by_name["Beras Medium"]["6"], {"v": 30000, "t": 2})
+        self.assertEqual(by_name["Beras Medium"]["7"], {"v": 24000, "t": 2})
+        self.assertEqual(by_name["Beras Medium"]["8"], {"v": "assessed", "t": 1})
+        self.assertEqual(by_name["Beras Medium"]["9"], {"v": "not_assessed", "t": 1})
+
+        # Service open HPP line: HPP is "Belum tersedia" (NEVER 0!), Status HPP "open"
+        self.assertEqual(by_name["Jasa Antar"]["3"]["v"], "Jasa")
+        self.assertEqual(by_name["Jasa Antar"]["6"], {"v": 10000, "t": 2})
+        self.assertEqual(by_name["Jasa Antar"]["7"], {"v": "Belum tersedia", "t": 1})
+        self.assertEqual(by_name["Jasa Antar"]["8"], {"v": "open", "t": 1})
+
+        # Service zero direct_cost line: Omzet numeric 0, HPP numeric 0, Status HPP "assessed"
+        self.assertEqual(by_name["Konsultasi Gratis"]["6"], {"v": 0, "t": 2})
+        self.assertEqual(by_name["Konsultasi Gratis"]["7"], {"v": 0, "t": 2})
+        self.assertEqual(by_name["Konsultasi Gratis"]["8"], {"v": "assessed", "t": 1})
+
+        # Period switch to day2 shows only day2 transactions
+        wb_d2 = self.client.get(f"{wb_a}?date={day2}", headers=headers_a)
+        self.assertEqual(wb_d2.status_code, 200, wb_d2.text)
+        sheets_d2 = {s["id"]: s for s in wb_d2.json()["item"]["linked_sheets"]}
+        self.assertEqual(sheets_d2["pembelian"]["period"]["date"], day2)
+        self.assertEqual(sheets_d2["pembelian"]["total_rows"], 1)
+        self.assertEqual(sheets_d2["pembelian"]["cellData"]["1"]["5"], {"v": 70000, "t": 2})
+        self.assertEqual(sheets_d2["penjualan"]["total_rows"], 1)
+        self.assertEqual(sheets_d2["penjualan"]["cellData"]["1"]["2"]["v"], "Oli Mesin")
+        self.assertEqual(sheets_d2["penjualan"]["cellData"]["1"]["3"]["v"], "Kombinasi")
+        self.assertEqual(sheets_d2["penjualan"]["cellData"]["1"]["6"], {"v": 60000, "t": 2})
+        self.assertEqual(sheets_d2["penjualan"]["cellData"]["1"]["7"], {"v": 0, "t": 2})
+
+        # Explicit row-bound truncation metadata on Penjualan
+        with patch("app.workbook.MAX_LINKED_DATA_ROWS", 2):
+            trunc_res = self.client.get(f"{wb_a}?date={day1}", headers=headers_a)
+        self.assertEqual(trunc_res.status_code, 200, trunc_res.text)
+        pen_trunc = next(s for s in trunc_res.json()["item"]["linked_sheets"] if s["id"] == "penjualan")
+        self.assertTrue(pen_trunc["truncated"])
+        self.assertEqual(pen_trunc["total_rows"], 3)
+        self.assertEqual(pen_trunc["returned_rows"], 2)
+        self.assertEqual(pen_trunc["max_rows"], 2)
+        self.assertIn("2 dari 3", pen_trunc["limit_notice"])
+
+        # No NPWP / actor identity leakage anywhere in Pembelian & Penjualan JSON
+        serialized_pp = json.dumps({"pembelian": pem, "penjualan": pen})
+        self.assertNotIn("tenant_a", serialized_pp)
+        self.assertNotIn("npwp", serialized_pp.lower())
+
+        # Tenant isolation
+        self.assertEqual(self.client.get(f"{wb_a}?date={day1}", headers=headers_b).status_code, 404)
+        wb_b_res = self.client.get(f"{wb_b}?date={day1}", headers=headers_b).json()["item"]
+        sheets_b = {s["id"]: s for s in wb_b_res["linked_sheets"]}
+        self.assertEqual(sheets_b["pembelian"]["total_rows"], 0)
+        self.assertEqual(sheets_b["penjualan"]["total_rows"], 0)
+
+        # Read-only enforcement & CAS custom formula referencing Pembelian & Penjualan
+        for locked_id, locked_name in (("pembelian", "Pembelian"), ("penjualan", "Penjualan")):
+            ro_put = self.client.put(
+                wb_a,
+                headers=headers_a,
+                json={
+                    "workbook": {
+                        "sheetOrder": [locked_id],
+                        "sheets": {locked_id: {"id": locked_id, "name": locked_name, "cellData": {}}},
+                    },
+                    "revision": 0,
+                },
+            )
+            self.assertEqual(ro_put.status_code, 422, ro_put.text)
+            self.assertEqual(ro_put.json()["code"], "linked_sheet_read_only")
+
+        cas_put = self.client.put(
+            wb_a,
+            headers=headers_a,
+            json={
+                "workbook": {
+                    "sheetOrder": ["lembar-kustom"],
+                    "sheets": {
+                        "lembar-kustom": {
+                            "id": "lembar-kustom",
+                            "name": "Lembar Kustom",
+                            "cellData": {"0": {"0": {"f": "=SUM(Penjualan!G2:G4)-Pembelian!F2"}}},
+                        }
+                    },
+                },
+                "revision": 0,
+            },
+        )
+        self.assertEqual(cas_put.status_code, 200, cas_put.text)
+        self.assertEqual(cas_put.json()["item"], {"revision": 1})
+        self.assertEqual(self._ledger_counts(ws_a), ledger_before)
 
 
 @unittest.skipUnless(PG_TEST_URL, "Set MARKETSTUDIO_TEST_POSTGRES_URL to run live PostgreSQL 17 integration tests")
