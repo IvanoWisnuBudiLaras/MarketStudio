@@ -153,7 +153,7 @@ export function AuthOnboardingModal({
     setBusy(true);
     try {
       const res = await api<{
-        item: { user_id: string; email: string; verification_token: string; pending_business_name?: string };
+        item: { user_id: string; email: string; verification_token?: string; pending_business_name?: string };
       }>("auth/register", "", {
         full_name: fullName,
         npwp,
@@ -164,8 +164,13 @@ export function AuthOnboardingModal({
 
       const savedBname = res.item.pending_business_name || regBusinessName.trim();
       if (savedBname) setBusinessName(savedBname);
-      setVerificationToken(res.item.verification_token);
-      setSuccess("Pendaftaran berhasil! Token verifikasi email telah dibuat.");
+      if (res.item.verification_token) {
+        setVerificationToken(res.item.verification_token);
+        setSuccess("Pendaftaran berhasil! Token verifikasi email telah dibuat.");
+      } else {
+        setVerificationToken("");
+        setSuccess("Pendaftaran berhasil! Periksa kotak masuk email Anda untuk kode verifikasi.");
+      }
       setMode("verify-email");
     } catch (err) {
       setError(formatUserError(err, "Pendaftaran gagal. Periksa format isian Anda."));
@@ -184,7 +189,10 @@ export function AuthOnboardingModal({
     try {
       const res = await api<{
         item: { verified: boolean; user_id: string; email: string; full_name: string; pending_business_name?: string | null };
-      }>("auth/verify-email", "", { token: verificationToken });
+      }>("auth/verify-email", "", {
+        token: verificationToken,
+        ...(email.trim() ? { email: email.trim() } : {}),
+      });
 
       setCurrentActorId(res.item.user_id);
       if (res.item.pending_business_name) setBusinessName(res.item.pending_business_name);
@@ -205,16 +213,14 @@ export function AuthOnboardingModal({
     resetFeedback();
     setBusy(true);
     try {
-      const res = await api<{ item: { message: string; reset_token: string | null } }>(
+      const res = await api<{ item: { message: string; reset_token?: string | null } }>(
         "auth/forgot-password",
         "",
         { email }
       );
       setSuccess(res.item.message);
-      if (res.item.reset_token) {
-        setResetToken(res.item.reset_token);
-        setMode("reset-password");
-      }
+      setResetToken(res.item.reset_token ?? "");
+      setMode("reset-password");
     } catch (err) {
       setError(formatUserError(err, "Permintaan reset password gagal."));
     } finally {
@@ -233,7 +239,11 @@ export function AuthOnboardingModal({
       const res = await api<{ item: { message: string } }>(
         "auth/reset-password",
         "",
-        { token: resetToken, new_password: newPassword }
+        {
+          token: resetToken,
+          new_password: newPassword,
+          ...(email.trim() ? { email: email.trim() } : {}),
+        }
       );
       setSuccess(res.item.message);
       setMode("login");
@@ -796,7 +806,9 @@ export function AuthOnboardingModal({
                   />
                 </div>
                 <p className="field-tip">
-                  Di lingkungan lokal/pengembangan, token otomatis terisi dari pembuatan akun.
+                  {devAuthEnabled && verificationToken
+                    ? "Di lingkungan lokal/pengembangan, token otomatis terisi."
+                    : "Masukkan kode verifikasi yang dikirimkan ke alamat email Anda."}
                 </p>
               </div>
 

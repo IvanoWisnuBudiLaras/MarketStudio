@@ -82,6 +82,10 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _is_production_env() -> bool:
+    return (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower() == "production"
+
+
 def _normalize_occurred_at(raw: Any, provided: bool = False) -> str:
     if not provided and raw is None:
         return _utc_now()
@@ -302,7 +306,8 @@ class BaselineService:
         return db_transaction(self.db_config, immediate=immediate, pool=self._pool)
 
     def create_session(self, actor_id: str, passcode: str = "") -> dict[str, Any]:
-        import os
+        if _is_production_env():
+            raise DomainError(403, "dev_auth_disabled", "Login identitas pengembang dinonaktifkan pada mode produksi.")
         clean_actor = actor_id.strip() if isinstance(actor_id, str) else ""
         expected = self._session_principals.get(clean_actor)
         is_dev_superadmin = (
@@ -338,7 +343,17 @@ class BaselineService:
                     created_ts = created_ts.replace(tzinfo=timezone.utc)
                 if (datetime.now(timezone.utc) - created_ts).total_seconds() > 604800:
                     raise DomainError(401, "session_expired", "Session telah kedaluwarsa. Silakan masuk kembali.")
-            return str(row["actor_id"])
+            actor_id = str(row["actor_id"])
+            if _is_production_env() and not actor_id.startswith("usr_"):
+                raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
+            if actor_id.startswith("usr_"):
+                user = conn.execute(
+                    "SELECT status, is_email_verified FROM users WHERE user_id = ?",
+                    (actor_id,),
+                ).fetchone()
+                if not user or user["status"] != "active" or not bool(user["is_email_verified"]):
+                    raise DomainError(401, "unauthenticated", "Session tidak valid atau akun belum terverifikasi.")
+            return actor_id
 
     def revoke_session(self, token: str) -> None:
         """Revoke active session token."""
@@ -351,6 +366,7 @@ class BaselineService:
             )
 
     def _check_rate_limit(self, conn: Any, key: str, max_attempts: int = 5, window_seconds: int = 300, block_seconds: int = 900) -> None:
+        conn.acquire_write_lock(f"rate:{key}")
         now_dt = datetime.now(timezone.utc)
         now_str = now_dt.isoformat()
         row = conn.execute("SELECT attempt_count, last_attempt_at, blocked_until FROM auth_rate_limits WHERE key = ?", (key,)).fetchone()
@@ -389,7 +405,10 @@ class BaselineService:
         payload: dict[str, Any],
         post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Register a new user with 4 mandatory fields: full_name, npwp, email, password."""
+        """Register a new local user with 4 mandatory fields: full_name, npwp, email, password."""
+        if _is_production_env():
+            raise DomainError(503, "auth_provider_unconfigured", "Registrasi lokal dinonaktifkan di produksi; gunakan Supabase Auth.")
+
         full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(payload)
         password_hash = _hash_password(password)
         npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
@@ -438,7 +457,7 @@ class BaselineService:
                 (token, user_id, email, expires_at, now),
             )
 
-            result = {
+            result: dict[str, Any] = {
                 "user_id": user_id,
                 "full_name": full_name,
                 "email": email,
@@ -517,6 +536,13 @@ class BaselineService:
             if user["status"] != "active":
                 raise DomainError(403, "account_suspended", "Akun Anda telah dinonaktifkan.")
 
+            if not bool(user["is_email_verified"]):
+                raise DomainError(
+                    403,
+                    "email_not_verified",
+                    "Email belum diverifikasi. Periksa kotak masuk Anda untuk kode verifikasi.",
+                )
+
             self._clear_rate_limit(conn, rate_key)
 
             user_id = str(user["user_id"])
@@ -564,7 +590,10 @@ class BaselineService:
             }
 
     def request_password_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Request a password reset token. Anti-enumeration: returns identical message even if email not found."""
+        """Request a local password reset token. Anti-enumeration: returns identical message even if email not found."""
+        if _is_production_env():
+            raise DomainError(503, "auth_provider_unconfigured", "Reset password lokal dinonaktifkan di produksi; gunakan Supabase Auth.")
+
         email_raw = payload.get("email")
         if not isinstance(email_raw, str) or not email_raw.strip():
             raise DomainError(422, "validation_error", "Email wajib diisi.", {"email": "Email wajib diisi."})
@@ -585,10 +614,127 @@ class BaselineService:
                     """,
                     (token, user_id, expires_at, now),
                 )
+            expose_test_token = os.getenv("MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN", "") == "1"
             return {
                 "message": "Jika alamat email terdaftar, instruksi reset password telah dikirimkan.",
-                **({"reset_token": token} if os.getenv("MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN", "") == "1" else {}),
+                **({"reset_token": token} if expose_test_token else {}),
             }
+
+    def check_registration_conflicts(self, email: str, npwp_digits: str) -> None:
+        """Check email and NPWP uniqueness before external Supabase GoTrue sign-up."""
+        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
+        with self._tx() as conn:
+            if conn.execute("SELECT user_id FROM users WHERE email = ?", (email,)).fetchone():
+                raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
+            if conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone():
+                raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
+
+    def record_supabase_user(
+        self,
+        *,
+        supabase_uid: str,
+        full_name: str,
+        npwp_digits: str,
+        npwp_masked: str,
+        email: str,
+        post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Persist local user + tax identity record bound to an external Supabase Auth UUID."""
+        user_id = f"usr_{supabase_uid}"
+        tax_identity_id = f"tax_{uuid.uuid4().hex[:12]}"
+        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
+        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii")
+        now = _utc_now()
+
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"auth_user:{email}")
+            if conn.execute("SELECT user_id FROM users WHERE email = ? OR user_id = ?", (email, user_id)).fetchone():
+                raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
+            if conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone():
+                raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
+
+            conn.execute(
+                """
+                INSERT INTO users (user_id, full_name, email, password_hash, is_email_verified, status, created_at, updated_at)
+                VALUES (?, ?, ?, 'supabase_gotrue_managed', 0, 'active', ?, ?)
+                """,
+                (user_id, full_name, email, now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO tax_identities (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, issuing_country, identity_type, validation_status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'ID', 'individual', 'format_valid', ?)
+                """,
+                (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
+            )
+            result: dict[str, Any] = {
+                "user_id": user_id,
+                "full_name": full_name,
+                "email": email,
+                "npwp_masked": npwp_masked,
+                "is_email_verified": False,
+                "verification_sent": True,
+                "created_at": now,
+            }
+            if post_insert_hook is not None:
+                post_insert_hook(conn, result)
+            return result
+
+    def sync_supabase_verified_user(self, *, supabase_uid: str) -> dict[str, Any]:
+        """Mark Supabase-verified user as verified locally and return profile + active workspace."""
+        user_id = f"usr_{supabase_uid}"
+        now = _utc_now()
+        with self._tx(immediate=True) as conn:
+            user = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if not user:
+                raise DomainError(401, "unauthenticated", "Profil akun MarketStudio tidak ditemukan.")
+            if user["status"] != "active":
+                raise DomainError(403, "account_suspended", "Akun Anda telah dinonaktifkan.")
+            if not bool(user["is_email_verified"]):
+                conn.execute("UPDATE users SET is_email_verified = 1, updated_at = ? WHERE user_id = ?", (now, user_id))
+
+            tax = conn.execute("SELECT npwp_masked FROM tax_identities WHERE user_id = ?", (user_id,)).fetchone()
+            ws_membership = conn.execute(
+                """
+                SELECT w.workspace_id, w.name, w.business_type, m.role
+                FROM workspace_memberships m
+                JOIN workspaces w ON w.workspace_id = m.workspace_id
+                WHERE m.actor_id = ? AND m.revoked_at IS NULL
+                LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+            workspace_info = (
+                {
+                    "workspace_id": ws_membership["workspace_id"],
+                    "name": ws_membership["name"],
+                    "business_type": ws_membership["business_type"],
+                    "role": ws_membership["role"],
+                }
+                if ws_membership
+                else None
+            )
+            return {
+                "user_id": user_id,
+                "actor_id": user_id,
+                "full_name": user["full_name"],
+                "email": user["email"],
+                "npwp_masked": tax["npwp_masked"] if tax else None,
+                "is_email_verified": True,
+                "workspace": workspace_info,
+                "created_at": now,
+            }
+
+    def ensure_supabase_actor_active(self, *, supabase_uid: str) -> str:
+        """Ensure an authenticated Supabase GoTrue user exists locally and is active."""
+        user_id = f"usr_{supabase_uid}"
+        with self._tx(immediate=True) as conn:
+            user = conn.execute("SELECT status, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if not user or user["status"] != "active":
+                raise DomainError(401, "unauthenticated", "Session tidak valid atau akun telah dinonaktifkan.")
+            if not bool(user["is_email_verified"]):
+                conn.execute("UPDATE users SET is_email_verified = 1, updated_at = ? WHERE user_id = ?", (_utc_now(), user_id))
+        return user_id
 
     def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Reset password using valid reset token."""
@@ -673,6 +819,8 @@ class BaselineService:
             user = conn.execute("SELECT user_id, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
             if not user:
                 raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
+            if not bool(user["is_email_verified"]):
+                raise DomainError(403, "email_not_verified", "Email harus diverifikasi sebelum membuat profil usaha.")
 
             # Rule: One Account, One Business
             existing_ws = conn.execute(

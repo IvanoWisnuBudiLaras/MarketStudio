@@ -1,5 +1,5 @@
 # VPS production compose: Python/FastAPI backend only (Next.js runs on Vercel).
-# Keep MARKETSTUDIO_ENV=production fail-closed until production auth is available.
+# Requires PostgreSQL/Supabase (DB + GoTrue Auth) and HTTPS allowed origins (fail-closed).
 services:
   backend:
     container_name: ${MARKETSTUDIO_BACKEND_CONTAINER:-marketstudio-backend}
@@ -15,6 +15,11 @@ services:
       - DIRECT_DATABASE_URL=${DIRECT_DATABASE_URL:-}
       - MARKETSTUDIO_PG_SSLMODE=${MARKETSTUDIO_PG_SSLMODE:-require}
       - MARKETSTUDIO_AUTO_MIGRATE=0
+      - SUPABASE_URL=${SUPABASE_URL:-}
+      - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY:-}
+      - MARKETSTUDIO_ALLOWED_ORIGINS=${MARKETSTUDIO_ALLOWED_ORIGINS:-}
+      - MARKETSTUDIO_PROXY_SECRET=${MARKETSTUDIO_PROXY_SECRET:-}
+      - MARKETSTUDIO_APP_BASE_URL=${MARKETSTUDIO_APP_BASE_URL:-}
       - PYTHONPATH=/app
     ports:
       - "127.0.0.1:${MARKETSTUDIO_API_PORT:-8101}:8101"
