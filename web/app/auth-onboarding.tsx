@@ -189,7 +189,10 @@ export function AuthOnboardingModal({
     try {
       const res = await api<{
         item: { verified: boolean; user_id: string; email: string; full_name: string; pending_business_name?: string | null };
-      }>("auth/verify-email", "", { token: verificationToken });
+      }>("auth/verify-email", "", {
+        token: verificationToken,
+        ...(email.trim() ? { email: email.trim() } : {}),
+      });
 
       setCurrentActorId(res.item.user_id);
       if (res.item.pending_business_name) setBusinessName(res.item.pending_business_name);
@@ -236,7 +239,11 @@ export function AuthOnboardingModal({
       const res = await api<{ item: { message: string } }>(
         "auth/reset-password",
         "",
-        { token: resetToken, new_password: newPassword }
+        {
+          token: resetToken,
+          new_password: newPassword,
+          ...(email.trim() ? { email: email.trim() } : {}),
+        }
       );
       setSuccess(res.item.message);
       setMode("login");
@@ -800,7 +807,7 @@ export function AuthOnboardingModal({
                 </div>
                 <p className="field-tip">
                   {devAuthEnabled && verificationToken
-                    ? "Di lingkungan lokal/pengembangan tanpa SMTP, token otomatis terisi."
+                    ? "Di lingkungan lokal/pengembangan, token otomatis terisi."
                     : "Masukkan kode verifikasi yang dikirimkan ke alamat email Anda."}
                 </p>
               </div>
