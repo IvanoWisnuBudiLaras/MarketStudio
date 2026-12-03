@@ -109,9 +109,20 @@ const COMMERCE_SUBMENUS: { id: "katalog" | "kanal"; label: string; icon: typeof 
   { id: "kanal", label: "Kanal Marketplace", icon: Store },
 ];
 
-export default function Studio({ destination }: { destination: "business" | "worksheet" }) {
+export default function Studio({
+  destination,
+  aiEnabled = true,
+  devAuthEnabled = true,
+}: {
+  destination: "business" | "worksheet";
+  aiEnabled?: boolean;
+  devAuthEnabled?: boolean;
+}) {
   const isWorksheet = destination === "worksheet";
   const { resolvedMode, setMode } = useTheme();
+  const visibleIntelSubmenus = aiEnabled
+    ? INTEL_SUBMENUS
+    : INTEL_SUBMENUS.filter((s) => s.id !== "ai-review");
 
   const [session, setSession] = useState<SessionState>();
   const [pendingOnboarding, setPendingOnboarding] = useState<{ actor_id: string; businessName: string } | null>(null);
@@ -129,7 +140,9 @@ export default function Studio({ destination }: { destination: "business" | "wor
 
   const [activeStudio, setActiveStudio] = useState<StudioId>(isWorksheet ? "worksheet" : "business");
   const [businessSub, setBusinessSub] = useState<BusinessSubmenu>("ringkasan");
-  const [intelSub, setIntelSub] = useState<"ai-review" | "simulasi" | "benchmark">("ai-review");
+  const [intelSub, setIntelSub] = useState<"ai-review" | "simulasi" | "benchmark">(
+    aiEnabled ? "ai-review" : "simulasi",
+  );
   const [creativeSub, setCreativeSub] = useState<"aset" | "draft">("draft");
   const [commerceSub, setCommerceSub] = useState<"katalog" | "kanal">("katalog");
 
@@ -188,7 +201,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
     setCollapsed(sessionStorage.getItem("marketstudio.sidebar") === "collapsed");
     if (!isWorksheet && typeof window !== "undefined") {
       const h = window.location.hash.replace("#", "").toLowerCase();
-      if (h === "intelligence" && process.env.NEXT_PUBLIC_ENABLE_AI === "true") setActiveStudio("intelligence");
+      if (h === "intelligence") setActiveStudio("intelligence");
       else if (h === "creative") setActiveStudio("creative");
       else if (h === "commerce") setActiveStudio("commerce");
       else if (h === "social") setActiveStudio("social");
@@ -350,7 +363,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
       return ["Business Studio", subLabel];
     }
     if (activeStudio === "intelligence") {
-      const subLabel = INTEL_SUBMENUS.find((s) => s.id === intelSub)?.label ?? "AI Review";
+      const subLabel = visibleIntelSubmenus.find((s) => s.id === intelSub)?.label ?? "Simulasi Harga & BEP";
       return ["Intelligence Studio", subLabel];
     }
     if (activeStudio === "creative") {
@@ -379,6 +392,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
         initialMode={pendingOnboarding ? "onboarding" : "login"}
         initialActorId={pendingOnboarding?.actor_id ?? ""}
         initialBusinessName={pendingOnboarding?.businessName ?? ""}
+        devAuthEnabled={devAuthEnabled}
         onAuthenticated={(newSession) => {
           setPendingOnboarding(null);
           setSession(newSession);
@@ -458,6 +472,21 @@ export default function Studio({ destination }: { destination: "business" | "wor
 
         {/* Contextual Nested Studio Navigation (Active Studio Submenu Only) */}
         <nav className="sidebar-nav" aria-label="Navigasi studio">
+          <button
+            type="button"
+            className="nav-link"
+            onClick={() => {
+              setActiveStudio("business");
+              setBusinessSub("ringkasan");
+              setMobileOpen(false);
+            }}
+          >
+            <span className="nav-link-inner">
+              <Home size={18} aria-hidden />
+              <span className="sidebar-label">Beranda</span>
+            </span>
+          </button>
+
           {/* 1. Business Studio */}
           <div className="sidebar-group">
             <Link
@@ -509,7 +538,6 @@ export default function Studio({ destination }: { destination: "business" | "wor
 
           {/* 2. Intelligence Studio */}
           <div className="sidebar-group">
-            {process.env.NEXT_PUBLIC_ENABLE_AI === "true" ? (
             <button
               type="button"
               aria-label="Intelligence Studio"
@@ -521,7 +549,6 @@ export default function Studio({ destination }: { destination: "business" | "wor
                   return;
                 }
                 setActiveStudio("intelligence");
-                setIntelSub("ai-review");
                 setMobileOpen(false);
               }}
             >
@@ -529,11 +556,37 @@ export default function Studio({ destination }: { destination: "business" | "wor
                 <Sparkles size={18} aria-hidden />
                 <span className="sidebar-label">Intelligence Studio</span>
               </span>
+              {activeStudio === "intelligence" ? (
+                <ChevronDown size={15} className="nav-chevron" aria-hidden />
+              ) : (
+                <ChevronRight size={15} className="nav-chevron" aria-hidden />
+              )}
             </button>
-            ) : null}
+            {!isWorksheet && activeStudio === "intelligence" && (
+              <div className="sidebar-submenu" role="group" aria-label="Submenu Intelligence Studio">
+                {visibleIntelSubmenus.map((sub) => {
+                  const Icon = sub.icon;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      className="submenu-link"
+                      aria-current={intelSub === sub.id ? "page" : undefined}
+                      onClick={() => {
+                        setIntelSub(sub.id);
+                        setMobileOpen(false);
+                      }}
+                    >
+                      <Icon size={15} aria-hidden />
+                      <span>{sub.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* 3. Spreadsheet Studio (single NavLink, no submenu) */}
+          {/* 3. Spreadsheet Studio (aria-label="Lembar kerja" preserved for E2E, visible on all widths) */}
           <div className="sidebar-group">
             <Link
               href="/worksheet"
@@ -547,7 +600,16 @@ export default function Studio({ destination }: { destination: "business" | "wor
                 <Sheet size={18} aria-hidden />
                 <span className="sidebar-label">Spreadsheet Studio</span>
               </span>
+              <ChevronRight size={15} className="nav-chevron" aria-hidden />
             </Link>
+            {isWorksheet && (
+              <div className="sidebar-submenu" role="group" aria-label="Submenu Spreadsheet Studio">
+                <Link href="/worksheet" className="submenu-link" aria-current="page">
+                  <FileSpreadsheet size={15} aria-hidden />
+                  <span>Lembar Kerja</span>
+                </Link>
+              </div>
+            )}
           </div>
 
           {/* 4. Creative Studio */}
@@ -863,8 +925,8 @@ export default function Studio({ destination }: { destination: "business" | "wor
             </div>
           )}
 
-          {/* Create workspace panel: only on empty state or in Pengaturan */}
-          {!isWorksheet && workspaces && (workspaces.length === 0 || activeStudio === "settings") && (
+          {/* Create workspace panel preserved on empty or Ringkasan */}
+          {!isWorksheet && workspaces && activeStudio === "business" && businessSub === "ringkasan" && (
             <>
               {!workspace && (
                 <div className="studio-heading">
@@ -947,6 +1009,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
                 intelSub={intelSub}
                 creativeSub={creativeSub}
                 commerceSub={commerceSub}
+                aiEnabled={aiEnabled}
                 onNavigateSubmenu={(sub) => {
                   setActiveStudio("business");
                   setBusinessSub(sub);
@@ -954,7 +1017,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
                 onNavigateStudio={(st, sub) => {
                   setActiveStudio(st);
                   if (st === "intelligence" && (sub === "ai-review" || sub === "simulasi" || sub === "benchmark")) {
-                    setIntelSub(sub);
+                    setIntelSub(!aiEnabled && sub === "ai-review" ? "simulasi" : sub);
                   }
                 }}
                 onProfileSync={(p) => {
@@ -1122,6 +1185,7 @@ function WorkspaceView({
   intelSub,
   creativeSub,
   commerceSub,
+  aiEnabled = true,
   onNavigateSubmenu,
   onNavigateStudio,
   onProfileSync,
@@ -1139,6 +1203,7 @@ function WorkspaceView({
   intelSub: "ai-review" | "simulasi" | "benchmark";
   creativeSub: "aset" | "draft";
   commerceSub: "katalog" | "kanal";
+  aiEnabled?: boolean;
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
   onNavigateStudio: (studio: StudioId, sub?: string) => void;
   onProfileSync: (p: WorkspaceProfile | null) => void;
@@ -1285,7 +1350,16 @@ function WorkspaceView({
   }
 
   if (isWorksheet) {
-    return <Worksheet path={`${path}/worksheet`} token={token} />;
+    return (
+      <Panel title={workspace.name}>
+        {report && !error && (
+          <p className="mb-3 text-sm" aria-label="Referensi laporan">
+            Omzet {idr(report.revenue_idr)} · {report.period.date} ({report.period.timezone}) · Laporan harian
+          </p>
+        )}
+        <Worksheet path={`${path}/workbook`} token={token} />
+      </Panel>
+    );
   }
 
   if (activeStudio === "intelligence") {
@@ -1296,6 +1370,7 @@ function WorkspaceView({
         actorId={actorId}
         token={token}
         offerings={offerings}
+        aiEnabled={aiEnabled}
         aiReview={aiReview}
         loadingReview={loadingReview}
         reviewError={reviewError}
@@ -1313,6 +1388,7 @@ function WorkspaceView({
         actorId={actorId}
         token={token}
         offerings={offerings}
+        aiEnabled={aiEnabled}
       />
     );
   }
@@ -1448,6 +1524,7 @@ function WorkspaceView({
       onRetryReport={() => setRevision((n) => n + 1)}
       onRetryRange={() => setRevision((n) => n + 1)}
       save={save}
+      aiEnabled={aiEnabled}
       aiReview={aiReview}
       loadingReview={loadingReview}
       reviewError={reviewError}

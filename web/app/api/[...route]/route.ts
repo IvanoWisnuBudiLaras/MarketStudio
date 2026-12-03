@@ -1,9 +1,14 @@
 import type { NextRequest } from "next/server";
+import { isLocalAiEnabled, isLocalDevMode, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
 const routes = {
-  GET: /^(?:workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session)|models\/chat)$/, 
-  PUT: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|profile)$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
+  GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
+  PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|workbook|profile)$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|chat\/completions|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|worksheet\/export|catalog\/(?:preview|publish|unpublish)))?)$/,
+};
+const AI_ROUTES = {
+  GET: /^(?:models\/(?:chat|image)|workspaces\/ws_[a-f0-9]{12}\/ai-review\/config)$/,
+  POST: /^workspaces\/ws_[a-f0-9]{12}\/(?:reports\/daily\/ai-review|chat\/completions|images\/generations|creative-drafts\/caption)$/,
 };
 const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/chat\/completions$/;
 const IMAGE_GENERATION_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/images\/generations$/;
@@ -32,10 +37,21 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   const path = (await context.params).route.join("/");
   if (!routes[method]?.test(path)) return failure(404, "not_found", "Endpoint tidak ditemukan.");
 
-  const port = process.env.MARKETSTUDIO_V3_API_PORT ?? "8101";
-  if (!["development", "test"].includes(process.env.MARKETSTUDIO_ENV ?? "") ||
-      !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
-    return failure(503, "configuration_error", "Konfigurasi API lokal tidak tersedia.");
+  if (!isLocalDevMode() && method === "POST" && path === "sessions") {
+    return failure(403, "dev_auth_disabled", "Login identitas pengembang dinonaktifkan pada mode publik.");
+  }
+
+  if (!isLocalAiEnabled() && (method === "GET" || method === "POST") && AI_ROUTES[method].test(path)) {
+    return failure(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.");
+  }
+
+  const upstreamBaseUrl = resolveUpstreamApiBaseUrl();
+  if (!upstreamBaseUrl) {
+    return failure(
+      503,
+      "configuration_error",
+      isLocalDevMode() ? "Konfigurasi API lokal tidak tersedia." : "Konfigurasi upstream HTTPS API belum tersedia.",
+    );
   }
 
   const headers = new Headers();
@@ -100,20 +116,23 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     if (length) body = buffer.subarray(0, length);
   }
 
-  const host = process.env.MARKETSTUDIO_V3_API_HOST ?? "127.0.0.1";
   const isChatStream = method === "POST" && CHAT_STREAM_ROUTE.test(path);
   const isImageGeneration = method === "POST" && IMAGE_GENERATION_ROUTE.test(path);
   const timeoutMs = resolveProxyTimeoutMs(isChatStream, isImageGeneration);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
   try {
     const upstream = await fetch(
-      `http://${host}:${port}/v1/${path}${request.nextUrl.search}`,
-      { method, headers, body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(path.endsWith("/chat/completions") ? 60000 : 15000) },
+      `${upstreamBaseUrl}/v1/${path}${request.nextUrl.search}`,
+      { method, headers, body, redirect: "manual", cache: "no-store", signal },
     );
     const respHeaders = new Headers(noStore);
-    respHeaders.set("Content-Type", upstream.headers.get("content-type") ?? "application/json");
+    const contentType = upstream.headers.get("content-type") ?? "application/json";
+    respHeaders.set("Content-Type", contentType);
     const contentDisp = upstream.headers.get("content-disposition");
     if (contentDisp) respHeaders.set("Content-Disposition", contentDisp);
+    if (isChatStream || contentType.toLowerCase().includes("text/event-stream")) {
+      respHeaders.set("X-Accel-Buffering", "no");
+    }
     const setCookies = typeof upstream.headers.getSetCookie === "function"
       ? upstream.headers.getSetCookie()
       : (upstream.headers.get("set-cookie") ? [upstream.headers.get("set-cookie") as string] : []);
