@@ -7,6 +7,7 @@ import math
 import re
 from datetime import datetime, timezone
 from typing import Any, Callable
+from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, Request
 
@@ -108,12 +109,122 @@ def ensure_workbook_table(service: Any) -> None:
         )
 
 
-def build_linked_sheets_metadata() -> list[dict[str, Any]]:
-    """Return fresh server-owned read-only descriptors for linked business sheets."""
-    return [
-        {**item, "columns": list(item["columns"])}
-        for item in LINKED_SHEET_DEFS
+def _text_cell(value: str) -> dict[str, Any]:
+    return {"v": value, "t": 1}
+
+
+def _number_cell(value: int | float) -> dict[str, Any]:
+    return {"v": value, "t": 2}
+
+
+def build_ringkasan_projection(report: dict[str, Any]) -> dict[str, Any]:
+    """Project Existing Business Studio daily report into read-only Univer Ringkasan sheet."""
+    columns = list(LINKED_SHEET_DEFS[0]["columns"])
+    period = dict(report["period"])
+    period_label = f"{period['date']} ({period['timezone']})"
+
+    cogs_idr = report["cogs_idr"]
+    cogs_status = report["cogs_status"]
+    gross_profit_idr = report["gross_profit_idr"]
+    gross_profit_status = report["gross_profit_status"]
+    ending_value = int(report["ending_inventory"]["total_value_idr"])
+    currency = report["currency"]
+
+    rows: list[tuple[str, str, dict[str, Any], str, str]] = [
+        (
+            "Omzet",
+            period_label,
+            _number_cell(int(report["revenue_idr"])),
+            currency,
+            "Pendapatan penjualan periode laporan",
+        ),
+        (
+            "HPP",
+            period_label,
+            _number_cell(int(cogs_idr)) if cogs_idr is not None else _text_cell("Belum tersedia"),
+            currency,
+            "Status: assessed"
+            if cogs_status == "assessed"
+            else f"Status: {cogs_status} (ada penjualan dengan HPP terbuka)",
+        ),
+        (
+            "Laba Kotor",
+            period_label,
+            _number_cell(int(gross_profit_idr))
+            if gross_profit_idr is not None
+            else _text_cell("Belum tersedia"),
+            currency,
+            "Status: assessed (Omzet - HPP)"
+            if gross_profit_status == "assessed"
+            else f"Status: {gross_profit_status} (HPP belum dinilai penuh)",
+        ),
+        (
+            "Kas Masuk",
+            period_label,
+            _number_cell(int(report["cash_in_idr"])),
+            currency,
+            "Total arus kas masuk periode laporan",
+        ),
+        (
+            "Kas Keluar",
+            period_label,
+            _number_cell(int(report["cash_out_idr"])),
+            currency,
+            "Total arus kas keluar periode laporan",
+        ),
+        (
+            "Arus Kas Bersih",
+            period_label,
+            _number_cell(int(report["net_cash_flow_idr"])),
+            currency,
+            "Kas Masuk - Kas Keluar",
+        ),
+        (
+            "Nilai Persediaan Akhir",
+            period_label,
+            _number_cell(ending_value),
+            currency,
+            "Nilai persediaan akhir periode laporan",
+        ),
+        (
+            "Status Pajak",
+            period_label,
+            _text_cell(str(report["tax_status"])),
+            "-",
+            str(report["tax_reason"]),
+        ),
     ]
+
+    cell_data: dict[str, dict[str, dict[str, Any]]] = {
+        "0": {str(idx): _text_cell(col) for idx, col in enumerate(columns)}
+    }
+    for row_idx, (metric, period_text, value_cell, unit, note) in enumerate(rows, start=1):
+        cell_data[str(row_idx)] = {
+            "0": _text_cell(metric),
+            "1": _text_cell(period_text),
+            "2": value_cell,
+            "3": _text_cell(unit),
+            "4": _text_cell(note),
+        }
+
+    return {
+        "materialized": True,
+        "period": period,
+        "rowCount": max(20, len(rows) + 1),
+        "columnCount": len(columns),
+        "cellData": cell_data,
+    }
+
+
+def build_linked_sheets_metadata(ringkasan_report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Return fresh server-owned read-only descriptors for linked business sheets."""
+    sheets: list[dict[str, Any]] = []
+    for item in LINKED_SHEET_DEFS:
+        entry = {**item, "columns": list(item["columns"])}
+        if item["id"] == "ringkasan" and ringkasan_report is not None:
+            entry.update(build_ringkasan_projection(ringkasan_report))
+        sheets.append(entry)
+    return sheets
 
 
 def default_workbook_payload() -> dict[str, Any]:
@@ -392,12 +503,14 @@ def register_workbook_routes(
     @app.get("/v1/workspaces/{workspace_id}/workbook", response_model=item_model)
     def load_workbook(request: Request, workspace_id: str, principal: str = Depends(actor_dep)):
         service = request.app.state.service
+        date_param = parse_qs(request.url.query).get("date", [None])[0]
         with service._tx() as conn:
             role = service._assert_workspace_access(conn, workspace_id, principal)
             row = conn.execute(
                 "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
                 (workspace_id,),
             ).fetchone()
+        report = service.get_daily_report(workspace_id, principal, date_str=date_param)
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0
         return reply_fn(
@@ -405,8 +518,8 @@ def register_workbook_routes(
             200,
             item={
                 "workbook": workbook_data,
-                "linked_sheets": build_linked_sheets_metadata(),
-                "linked_projections_status": "deferred",
+                "linked_sheets": build_linked_sheets_metadata(report),
+                "linked_projections_status": "partial",
                 "revision": revision,
                 "can_edit": role == "owner",
             },
