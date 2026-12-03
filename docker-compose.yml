@@ -32,6 +32,11 @@ services:
       - MARKETSTUDIO_AUTO_MIGRATE=1
       - MARKETSTUDIO_V3_IDENTITIES=/data/identities.json
       - PYTHONPATH=/app
+      - NINE_ROUTER_BASE_URL=${NINE_ROUTER_BASE_URL:-http://host.docker.internal:20128/v1}
+      - NINE_ROUTER_API_KEY=${NINE_ROUTER_API_KEY:-}
+      - NINE_ROUTER_CHAT_MODEL=${NINE_ROUTER_CHAT_MODEL:-ag/gemini-4-hydrogen-low}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - .:/app:ro
       - marketstudio-v3-data:/data
@@ -58,7 +63,7 @@ services:
       - "127.0.0.1:${MARKETSTUDIO_PREVIEW_PORT:-8765}:3101"
     depends_on:
       - backend
-    command: ["npm", "start", "--", "-H", "0.0.0.0", "-p", "3101"]
+    command: ["npm", "run", "dev", "--", "-H", "0.0.0.0", "-p", "3101"]
     restart: unless-stopped
 
 volumes:

@@ -287,18 +287,18 @@ export function AuthOnboardingModal({
       >
         {/* Ambient Background Shapes */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-          <div className="absolute -top-24 right-10 w-[440px] h-[440px] rounded-full bg-[#3B82F6]/30 blur-3xl" />
+          <div className="absolute -top-24 right-10 w-[440px] h-[440px] rounded-full bg-[var(--primary)]/30 blur-3xl" />
           <svg className="absolute inset-0 w-full h-full opacity-25" viewBox="0 0 700 900" fill="none" preserveAspectRatio="none">
             <path d="M-80 260 C120 210, 310 120, 420 -40 L-80 -40 Z" fill="url(#topGlow)" />
             <path d="M-40 620 C160 440, 380 280, 720 120 L720 920 L-40 920 Z" fill="url(#midWave)" />
             <defs>
               <linearGradient id="topGlow" x1="0" y1="0" x2="420" y2="260" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#60A5FA" stopOpacity="0.35" />
-                <stop offset="1" stopColor="#1D4ED8" stopOpacity="0" />
+                <stop stopColor="var(--primary)" stopOpacity="0.35" />
+                <stop offset="1" stopColor="var(--primary-hover)" stopOpacity="0" />
               </linearGradient>
               <linearGradient id="midWave" x1="100" y1="300" x2="650" y2="850" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#062898" stopOpacity="0.45" />
-                <stop offset="1" stopColor="#2563EB" stopOpacity="0.1" />
+                <stop stopColor="var(--sidebar-bg)" stopOpacity="0.45" />
+                <stop offset="1" stopColor="var(--primary)" stopOpacity="0.1" />
               </linearGradient>
             </defs>
           </svg>
@@ -324,10 +324,10 @@ export function AuthOnboardingModal({
 
           <h1 className="text-[40px] xl:text-[48px] font-extrabold leading-[1.12] tracking-tight">
             <span className="block text-white">One Studio.</span>
-            <span className="relative inline-block text-[#93C5FD]">
+            <span className="relative inline-block text-[var(--primary-subtle)]">
               Every Market.
               <svg className="absolute -bottom-2.5 left-0 w-[44%] h-3 overflow-visible" viewBox="0 0 140 14" fill="none">
-                <path d="M2 11 C38 3, 95 2, 138 6" stroke="#7DD3FC" strokeWidth="3.8" strokeLinecap="round" />
+                <path d="M2 11 C38 3, 95 2, 138 6" stroke="var(--primary-subtle)" strokeWidth="3.8" strokeLinecap="round" />
               </svg>
             </span>
           </h1>
@@ -346,9 +346,9 @@ export function AuthOnboardingModal({
           </svg>
 
           <div className="relative -rotate-[5deg] origin-bottom-left bg-white/25 backdrop-blur-md p-2.5 rounded-[26px] border border-white/40 shadow-[0_24px_60px_-12px_rgba(6,26,92,0.45)] transition-transform duration-300 hover:-rotate-[3.5deg]">
-            <div className="flex rounded-[18px] overflow-hidden bg-[#F4F8FF] text-[#172033] shadow-inner">
+            <div className="flex rounded-[18px] overflow-hidden bg-[var(--canvas)] text-[var(--text-primary)] shadow-inner">
               {/* Mini Sidebar Kiri */}
-              <div className="w-[31%] bg-gradient-to-b from-[#142B52] to-[#0D1E4D] text-white p-3.5 flex flex-col justify-between">
+              <div className="w-[31%] bg-gradient-to-b from-[var(--sidebar-bg)] to-[var(--sidebar-bg)] text-white p-3.5 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center gap-2 mb-5">
                     <div className="w-6 h-6 rounded-lg overflow-hidden shrink-0">
@@ -358,7 +358,7 @@ export function AuthOnboardingModal({
                   </div>
 
                   <div className="space-y-1.5 text-[10.5px] font-medium">
-                    <div className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-gradient-to-r from-[#3B82F6]/60 to-[#60A5FA]/35 border border-white/20 text-white font-semibold shadow-sm">
+                    <div className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-gradient-to-r from-[var(--primary)]/60 to-[var(--accent)]/35 border border-white/20 text-white font-semibold shadow-sm">
                       <span>Dashboard</span>
                     </div>
                     <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-blue-200/85">
@@ -379,7 +379,7 @@ export function AuthOnboardingModal({
               </div>
 
               {/* Mini Konten Kanan */}
-              <div className="w-[69%] p-4 bg-gradient-to-br from-[#F7FAFF] to-[#EEF4FF]">
+              <div className="w-[69%] p-4 bg-gradient-to-br from-[var(--surface)] to-[var(--surface-muted)]">
                 <div className="flex items-center justify-between mb-3">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-blue-200" />
@@ -390,36 +390,36 @@ export function AuthOnboardingModal({
                 </div>
 
                 <div className="mb-3">
-                  <div className="text-[13px] xl:text-[14px] font-extrabold text-[#142B52] leading-tight">
+                  <div className="text-[13px] xl:text-[14px] font-extrabold text-[var(--text-primary)] leading-tight">
                     Halo, Pemilik Usaha!
                   </div>
                   <p className="text-[9px] text-slate-500 mt-0.5">Kelola bisnismu lebih mudah bersama MarketStudio.</p>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 mb-3">
-                  <div className="rounded-xl bg-[#DCEBFF] p-2.5 flex flex-col items-center text-center border border-blue-200/60">
-                    <span className="text-[9.5px] font-bold text-[#142B52] leading-tight">Kelola<br />Produk</span>
+                  <div className="rounded-xl bg-[var(--primary-subtle)] p-2.5 flex flex-col items-center text-center border border-[var(--border)]">
+                    <span className="text-[9.5px] font-bold text-[var(--text-primary)] leading-tight">Kelola<br />Produk</span>
                   </div>
-                  <div className="rounded-xl bg-[#EFF6FF] p-2.5 flex flex-col items-center text-center border border-blue-200/60">
-                    <span className="text-[9.5px] font-bold text-[#142B52] leading-tight">Atur<br />Harga</span>
+                  <div className="rounded-xl bg-[var(--surface-elevated)] p-2.5 flex flex-col items-center text-center border border-[var(--border)]">
+                    <span className="text-[9.5px] font-bold text-[var(--text-primary)] leading-tight">Atur<br />Harga</span>
                   </div>
-                  <div className="rounded-xl bg-[#D8F6EF] p-2.5 flex flex-col items-center text-center border border-teal-200/60">
-                    <span className="text-[9.5px] font-bold text-[#142B52] leading-tight">Buat<br />Promosi</span>
+                  <div className="rounded-xl bg-[var(--secondary)] p-2.5 flex flex-col items-center text-center border border-[var(--border)]">
+                    <span className="text-[9.5px] font-bold text-[var(--text-primary)] leading-tight">Buat<br />Promosi</span>
                   </div>
                 </div>
 
                 <div className="rounded-xl bg-white p-2.5 shadow-sm border border-slate-100">
-                  <div className="text-[10px] font-bold text-[#142B52] mb-1.5">Performa Bisnis</div>
+                  <div className="text-[10px] font-bold text-[var(--text-primary)] mb-1.5">Performa Bisnis</div>
                   <svg className="w-full h-14" viewBox="0 0 240 60" fill="none" preserveAspectRatio="none">
                     <defs>
                       <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="60" gradientUnits="userSpaceOnUse">
-                        <stop stopColor="#3B82F6" stopOpacity="0.28" />
-                        <stop offset="1" stopColor="#3B82F6" stopOpacity="0.02" />
+                        <stop stopColor="var(--chart-1)" stopOpacity="0.28" />
+                        <stop offset="1" stopColor="var(--chart-1)" stopOpacity="0.02" />
                       </linearGradient>
                     </defs>
                     <path d="M4 50 C25 46, 35 48, 52 44 C72 40, 82 24, 102 27 C122 30, 132 37, 152 29 C170 22, 180 12, 198 18 C212 22, 222 14, 234 9 L234 58 L4 58 Z" fill="url(#chartFill)" />
                     <path d="M4 50 C25 46, 35 48, 52 44 C72 40, 82 24, 102 27 C122 30, 132 37, 152 29 C170 22, 180 12, 198 18 C212 22, 222 14, 234 9" stroke="#2563EB" strokeWidth="2.2" strokeLinecap="round" />
-                    <circle cx="234" cy="9" r="3.5" fill="#2563EB" stroke="#FFFFFF" strokeWidth="1.5" />
+                    <circle cx="234" cy="9" r="3.5" fill="var(--chart-1)" stroke="var(--surface)" strokeWidth="1.5" />
                   </svg>
                 </div>
               </div>
@@ -429,8 +429,8 @@ export function AuthOnboardingModal({
 
         {/* Gelombang Biru Muda Halus di Pojok Kiri Bawah */}
         <svg aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 w-full h-36 z-20" viewBox="0 0 700 160" fill="none" preserveAspectRatio="none">
-          <path d="M-20 45 C80 25, 165 110, 290 140 C420 172, 540 125, 700 85 L700 165 L-20 165 Z" fill="#60A5FA" fillOpacity="0.42" />
-          <path d="M-20 115 C110 70, 240 125, 390 148 C520 165, 620 130, 700 105 L700 165 L-20 165 Z" fill="#93C5FD" fillOpacity="0.45" />
+          <path d="M-20 45 C80 25, 165 110, 290 140 C420 172, 540 125, 700 85 L700 165 L-20 165 Z" fill="var(--primary)" fillOpacity="0.42" />
+          <path d="M-20 115 C110 70, 240 125, 390 148 C520 165, 620 130, 700 105 L700 165 L-20 165 Z" fill="var(--primary-subtle)" fillOpacity="0.45" />
         </svg>
 
         {/* Kurva Pemisah Vertikal Melengkung */}

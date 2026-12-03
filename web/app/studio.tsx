@@ -188,7 +188,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
     setCollapsed(sessionStorage.getItem("marketstudio.sidebar") === "collapsed");
     if (!isWorksheet && typeof window !== "undefined") {
       const h = window.location.hash.replace("#", "").toLowerCase();
-      if (h === "intelligence") setActiveStudio("intelligence");
+      if (h === "intelligence" && process.env.NEXT_PUBLIC_ENABLE_AI === "true") setActiveStudio("intelligence");
       else if (h === "creative") setActiveStudio("creative");
       else if (h === "commerce") setActiveStudio("commerce");
       else if (h === "social") setActiveStudio("social");
@@ -458,21 +458,6 @@ export default function Studio({ destination }: { destination: "business" | "wor
 
         {/* Contextual Nested Studio Navigation (Active Studio Submenu Only) */}
         <nav className="sidebar-nav" aria-label="Navigasi studio">
-          <button
-            type="button"
-            className="nav-link"
-            onClick={() => {
-              setActiveStudio("business");
-              setBusinessSub("ringkasan");
-              setMobileOpen(false);
-            }}
-          >
-            <span className="nav-link-inner">
-              <Home size={18} aria-hidden />
-              <span className="sidebar-label">Beranda</span>
-            </span>
-          </button>
-
           {/* 1. Business Studio */}
           <div className="sidebar-group">
             <Link
@@ -524,6 +509,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
 
           {/* 2. Intelligence Studio */}
           <div className="sidebar-group">
+            {process.env.NEXT_PUBLIC_ENABLE_AI === "true" ? (
             <button
               type="button"
               aria-label="Intelligence Studio"
@@ -535,6 +521,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
                   return;
                 }
                 setActiveStudio("intelligence");
+                setIntelSub("ai-review");
                 setMobileOpen(false);
               }}
             >
@@ -542,37 +529,11 @@ export default function Studio({ destination }: { destination: "business" | "wor
                 <Sparkles size={18} aria-hidden />
                 <span className="sidebar-label">Intelligence Studio</span>
               </span>
-              {activeStudio === "intelligence" ? (
-                <ChevronDown size={15} className="nav-chevron" aria-hidden />
-              ) : (
-                <ChevronRight size={15} className="nav-chevron" aria-hidden />
-              )}
             </button>
-            {!isWorksheet && activeStudio === "intelligence" && (
-              <div className="sidebar-submenu" role="group" aria-label="Submenu Intelligence Studio">
-                {INTEL_SUBMENUS.map((sub) => {
-                  const Icon = sub.icon;
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      className="submenu-link"
-                      aria-current={intelSub === sub.id ? "page" : undefined}
-                      onClick={() => {
-                        setIntelSub(sub.id);
-                        setMobileOpen(false);
-                      }}
-                    >
-                      <Icon size={15} aria-hidden />
-                      <span>{sub.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            ) : null}
           </div>
 
-          {/* 3. Spreadsheet Studio (aria-label="Lembar kerja" preserved for E2E, visible on all widths) */}
+          {/* 3. Spreadsheet Studio (single NavLink, no submenu) */}
           <div className="sidebar-group">
             <Link
               href="/worksheet"
@@ -586,16 +547,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
                 <Sheet size={18} aria-hidden />
                 <span className="sidebar-label">Spreadsheet Studio</span>
               </span>
-              <ChevronRight size={15} className="nav-chevron" aria-hidden />
             </Link>
-            {isWorksheet && (
-              <div className="sidebar-submenu" role="group" aria-label="Submenu Spreadsheet Studio">
-                <Link href="/worksheet" className="submenu-link" aria-current="page">
-                  <FileSpreadsheet size={15} aria-hidden />
-                  <span>Lembar Kerja</span>
-                </Link>
-              </div>
-            )}
           </div>
 
           {/* 4. Creative Studio */}
@@ -911,8 +863,8 @@ export default function Studio({ destination }: { destination: "business" | "wor
             </div>
           )}
 
-          {/* Create workspace panel preserved on empty or Ringkasan */}
-          {!isWorksheet && workspaces && activeStudio === "business" && businessSub === "ringkasan" && (
+          {/* Create workspace panel: only on empty state or in Pengaturan */}
+          {!isWorksheet && workspaces && (workspaces.length === 0 || activeStudio === "settings") && (
             <>
               {!workspace && (
                 <div className="studio-heading">
@@ -1333,16 +1285,7 @@ function WorkspaceView({
   }
 
   if (isWorksheet) {
-    return (
-      <Panel title={workspace.name}>
-        {report && !error && (
-          <p className="mb-3 text-sm" aria-label="Referensi laporan">
-            Omzet {idr(report.revenue_idr)} · {report.period.date} ({report.period.timezone}) · Laporan harian
-          </p>
-        )}
-        <Worksheet path={`${path}/workbook`} token={token} />
-      </Panel>
-    );
+    return <Worksheet path={`${path}/worksheet`} token={token} />;
   }
 
   if (activeStudio === "intelligence") {

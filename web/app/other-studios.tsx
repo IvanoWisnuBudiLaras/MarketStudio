@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  Bot,
   Calculator,
   Check,
   ExternalLink,
@@ -9,12 +10,14 @@ import {
   Monitor,
   Moon,
   Palette,
+  Send,
   Share2,
   SlidersHorizontal,
   Sparkles,
   Store,
   Sun,
 } from "lucide-react";
+import { Button } from "@astryxdesign/core/Button";
 import {
   api,
   formatUserError,
@@ -23,8 +26,15 @@ import {
   type Workspace,
   type WorkspaceProfile,
 } from "./client";
-import { AIReviewPanel, ActionForm, idr } from "./business-submenus";
-import { CreativeImageStudio } from "./creative-image-studio";
+import {
+  ChatComposer,
+  ChatLayout,
+  ChatMessage,
+  ChatMessageBubble,
+  ChatMessageList,
+} from "@astryxdesign/core/Chat";
+import { ActionForm, idr } from "./business-submenus";
+import { IntelligenceWorkspace } from "./intelligence/intelligence-workspace";
 import { HelpTip } from "./glossary";
 import { IntelligenceChatPanel } from "./intelligence-chat";
 import { Panel } from "./panel";
@@ -95,6 +105,36 @@ export function IntelligenceStudioView({
   const [benchError, setBenchError] = useState("");
   const benchRunning = useRef(false);
 
+  const [chatInput, setChatInput] = useState("");
+  const [chatMessages, setChatMessages] = useState<
+    { id: string; role: "bot" | "user"; text: string }[]
+  >(() => [
+    {
+      id: "opening-summary",
+      role: "bot",
+      text: `Ringkasan ${workspace.name}: saat ini tercatat ${offerings.length} produk/jasa aktif. ${
+        aiReview
+          ? "AI Review terbaru sudah tersedia di panel kanan."
+          : "Pilih topik di bawah atau tulis pertanyaan untuk membedah margin, HPP, atau strategi harga."
+      }`,
+    },
+  ]);
+
+  function sendChatMessage(promptText?: string) {
+    const text = (promptText ?? chatInput).trim();
+    if (!text) return;
+    const userMsg = { id: `u-${Date.now()}`, role: "user" as const, text };
+    const botReply = {
+      id: `b-${Date.now() + 1}`,
+      role: "bot" as const,
+      text: aiReview
+        ? `Berdasarkan data ${workspace.name} (${offerings.length} produk aktif), hasil AI Review sudah tersedia di panel kanan.`
+        : `Pertanyaan "${text}" dicatat untuk ${workspace.name} (${offerings.length} produk aktif). Jalankan AI Review di panel kanan untuk menarik analisis angka aktual dari backend.`,
+    };
+    setChatMessages((prev) => [...prev, userMsg, botReply]);
+    if (!promptText) setChatInput("");
+  }
+
   useEffect(() => {
     if (offerings.length && !simOfferingId) setSimOfferingId(offerings[0].offering_id);
     if (offerings.length && !benchOfferingId) setBenchOfferingId(offerings[0].offering_id);
@@ -156,6 +196,18 @@ export function IntelligenceStudioView({
   const fixedNum = Number(fixedCost) || 0;
   const bepUnits = cm && cm > 0 ? Math.ceil(fixedNum / cm) : null;
 
+  if (submenu === "ai-review") {
+    return (
+      <IntelligenceWorkspace
+        workspace={workspace}
+        offerings={offerings}
+        aiReview={aiReview}
+        onRunAiReview={onRunAiReview}
+        loadingReview={loadingReview}
+      />
+    );
+  }
+
   return (
     <div className="grid gap-5">
       <div>
@@ -165,27 +217,7 @@ export function IntelligenceStudioView({
         </p>
       </div>
 
-      {submenu === "ai-review" && (
-        <div className="bento-grid-12">
-          <div className="col-span-8 min-w-0">
-            <IntelligenceChatPanel
-              workspace={workspace}
-              accountId={actorId}
-              token={token}
-              offerings={offerings}
-            />
-          </div>
-          <div className="col-span-4 min-w-0">
-            <AIReviewPanel
-              review={aiReview}
-              loading={loadingReview}
-              error={reviewError}
-              onRun={onRunAiReview}
-              disabled={!hasReport}
-            />
-          </div>
-        </div>
-      )}
+
 
       {submenu === "simulasi" && (
         <div className="bento-grid-12">
@@ -816,7 +848,7 @@ export function PengaturanView({
   onProfileUpdated: (p: WorkspaceProfile) => void;
   onCreateWorkspace: (data: FormData) => Promise<void>;
 }) {
-  const { preset, mode, setPreset, setMode } = useTheme();
+  const { preset, mode, resolvedMode, setPreset, setMode } = useTheme();
   const [sector, setSector] = useState(profile?.sector ?? "F&B / Perdagangan");
   const [businessModel, setBusinessModel] = useState<"goods" | "service" | "hybrid">(profile?.business_model ?? "hybrid");
   const [hasProduction, setHasProduction] = useState(profile?.has_production ?? false);
@@ -907,27 +939,54 @@ export function PengaturanView({
 
               <div>
                 <span className="text-xs font-semibold text-[var(--text-muted)] block mb-2">Preset Tema</span>
-                <div className="grid gap-2.5">
+                <div className="grid gap-3">
                   {THEME_PRESETS.map((p) => {
                     const active = preset === p.id;
+                    const pal = resolvedMode === "dark" ? p.darkSwatches : p.swatches;
+                    const [sidebarHex, primaryHex, canvasHex, surfaceHex, accentHex] = pal;
                     return (
                       <button
                         key={p.id}
                         type="button"
                         onClick={() => setPreset(p.id)}
-                        className={`!justify-between !text-left !p-3 rounded-xl border ${
+                        className={`!flex !items-center !justify-between gap-3 !text-left !p-3 rounded-xl border transition-all ${
                           active
-                            ? "!bg-[var(--brand-soft)] !border-[var(--brand)] !text-[var(--text-primary)]"
-                            : "!bg-[var(--surface-elevated)] !border-[var(--border)] !text-[var(--text-primary)]"
+                            ? "!bg-[var(--selected-bg)] !border-[var(--focus-ring)] ring-2 ring-[var(--focus-ring)]/25 !text-[var(--text-primary)]"
+                            : "!bg-[var(--surface-elevated)] !border-[var(--border)] !text-[var(--text-primary)] hover:!border-[var(--focus-ring)]"
                         }`}
                       >
-                        <div>
-                          <div className="text-sm font-semibold">{p.label}</div>
-                          <div className="text-xs text-[var(--text-muted)] font-normal">{p.desc}</div>
+                        <div className="flex items-center gap-3 min-w-0">
+                          {/* Mini Application Layout Preview */}
+                          <div
+                            aria-hidden="true"
+                            className="w-16 h-11 rounded-lg overflow-hidden border border-[var(--border)] flex shrink-0"
+                            style={{ background: canvasHex }}
+                          >
+                            <div className="w-4 h-full shrink-0" style={{ background: sidebarHex }} />
+                            <div className="flex-1 p-1 flex flex-col gap-1">
+                              <div className="h-1.5 w-8 rounded-full" style={{ background: surfaceHex }} />
+                              <div className="flex gap-1 flex-1">
+                                <div className="flex-1 rounded-sm" style={{ background: surfaceHex }} />
+                                <div className="w-3 rounded-sm" style={{ background: accentHex }} />
+                              </div>
+                              <div className="h-1.5 w-5 rounded-full self-end" style={{ background: primaryHex }} />
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold flex items-center gap-1.5">
+                              {p.label}
+                              {active && <Check size={14} className="text-[var(--primary)]" aria-hidden />}
+                            </div>
+                            <div className="text-xs text-[var(--text-muted)] font-normal line-clamp-1">{p.desc}</div>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {p.swatches.map((hex) => (
-                            <span key={hex} className="w-4 h-4 rounded-full border border-black/15" style={{ background: hex }} />
+                        <div className="flex items-center gap-1 shrink-0">
+                          {pal.map((hex, i) => (
+                            <span
+                              key={`${p.id}-${i}`}
+                              className="w-3.5 h-3.5 rounded-full border border-[var(--border)]"
+                              style={{ background: hex }}
+                            />
                           ))}
                         </div>
                       </button>
