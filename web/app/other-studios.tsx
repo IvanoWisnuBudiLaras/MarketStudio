@@ -25,6 +25,7 @@ import {
 } from "./client";
 import { AIReviewPanel, ActionForm, idr } from "./business-submenus";
 import { HelpTip } from "./glossary";
+import { IntelligenceChatPanel } from "./intelligence-chat";
 import { Panel } from "./panel";
 import { THEME_PRESETS, type ThemeMode, useTheme } from "./theme";
 
@@ -162,13 +163,24 @@ export function IntelligenceStudioView({
       </div>
 
       {submenu === "ai-review" && (
-        <AIReviewPanel
-          review={aiReview}
-          loading={loadingReview}
-          error={reviewError}
-          onRun={onRunAiReview}
-          disabled={!hasReport}
-        />
+        <div className="bento-grid-12">
+          <div className="col-span-8 min-w-0">
+            <IntelligenceChatPanel
+              workspace={workspace}
+              token={token}
+              offerings={offerings}
+            />
+          </div>
+          <div className="col-span-4 min-w-0">
+            <AIReviewPanel
+              review={aiReview}
+              loading={loadingReview}
+              error={reviewError}
+              onRun={onRunAiReview}
+              disabled={!hasReport}
+            />
+          </div>
+        </div>
       )}
 
       {submenu === "simulasi" && (
