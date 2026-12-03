@@ -427,4 +427,219 @@ class TransportParity(unittest.TestCase):
             self.assertEqual(rejected_url.status_code, 502)
             self.assertEqual(rejected_url.json()["code"], "image_output_unsupported")
 
+    def test_p0_9router_chat_slice_v3_auth_streaming_and_tools(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        seen_requests = []
+        mock_mode = ["sse_tool"]
+
+        class _MockChatRouter(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                idx = len(seen_requests)
+                seen_requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
+                if mock_mode[0] == "http_429":
+                    payload = json.dumps({"error": "rate_limited"}).encode("utf-8")
+                    self.send_response(429)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
+                if mock_mode[0] == "json_sim":
+                    if idx == 0 or not any(m.get("role") == "tool" for m in body.get("messages", [])):
+                        payload = json.dumps({
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "tool_calls": [{
+                                        "id": "call_sim_v3",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "simulate_offering_price",
+                                            "arguments": json.dumps({"selling_price_idr": 10000, "discount_percent": 20, "unit_cost_idr": 5000}),
+                                        },
+                                    }],
+                                },
+                                "finish_reason": "tool_calls",
+                            }]
+                        }).encode("utf-8")
+                    else:
+                        tool_msg = next(m for m in reversed(body["messages"]) if m.get("role") == "tool")
+                        sim = json.loads(tool_msg["content"])
+                        payload = json.dumps({
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": f"Net Rp{sim['net_price_idr']:,}"},
+                                "finish_reason": "stop",
+                            }]
+                        }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
+                if mock_mode[0] == "sse_slow":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    try:
+                        ch1 = json.dumps({"choices": [{"index": 0, "delta": {"content": "Satu "}, "finish_reason": None}]})
+                        self.wfile.write(f"data: {ch1}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        import time
+                        time.sleep(1.0)
+                        ch2 = json.dumps({"choices": [{"index": 0, "delta": {"content": "Dua"}, "finish_reason": "stop"}]})
+                        self.wfile.write(f"data: {ch2}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+                    return
+
+                # Default sse_tool
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                if not any(m.get("role") == "tool" for m in body.get("messages", [])):
+                    ch = {
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": "call_snap_v3",
+                                    "type": "function",
+                                    "function": {"name": "get_daily_business_snapshot", "arguments": "{}"},
+                                }]
+                            },
+                            "finish_reason": "tool_calls",
+                        }]
+                    }
+                    self.wfile.write(b"data: " + json.dumps(ch).encode("utf-8") + b"\n\ndata: [DONE]\n\n")
+                else:
+                    tool_msg = next(m for m in reversed(body["messages"]) if m.get("role") == "tool")
+                    snap = json.loads(tool_msg["content"])
+                    rev = snap["metrics"]["revenue_idr"]
+                    c1 = {"choices": [{"index": 0, "delta": {"content": "Omzet "}, "finish_reason": None}]}
+                    c2 = {"choices": [{"index": 0, "delta": {"content": f"Rp{rev:,}"}, "finish_reason": "stop"}]}
+                    self.wfile.write(b"data: " + json.dumps(c1).encode("utf-8") + b"\n\n")
+                    self.wfile.write(b"data: " + json.dumps(c2).encode("utf-8") + b"\n\n")
+                    self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        router = ThreadingHTTPServer(("127.0.0.1", 0), _MockChatRouter)
+        router_thread = threading.Thread(target=router.serve_forever, daemon=True)
+        router_thread.start()
+        self.addCleanup(router_thread.join, 2.0)
+        self.addCleanup(router.server_close)
+        self.addCleanup(router.shutdown)
+
+        def headers_for(identity):
+            session = self.new.post("/v1/sessions", json={
+                "actor_id": identity, "passcode": self.credentials[identity],
+            }).json()["item"]
+            return {"X-Session-Token": session["token"]}
+
+        self.assertEqual(self.new.get("/v1/models/chat").status_code, 401)
+        headers = headers_for("authorized")
+        other = headers_for("other")
+
+        with patch.dict(os.environ, {"NINE_ROUTER_CHAT_MODEL": ""}, clear=False):
+            unconfigured_models = self.new.get("/v1/models/chat", headers=headers)
+            self.assertEqual(unconfigured_models.status_code, 200)
+            self.assertFalse(unconfigured_models.json()["configured"])
+            self.assertEqual(unconfigured_models.json()["data"], [])
+
+        ws = self.new.post("/v1/workspaces", headers=headers, json={"name": "Warung Chat"}).json()["item"]
+        chat_path = f"/v1/workspaces/{ws['workspace_id']}/chat/completions"
+
+        # 401 unauthenticated, 404 non-member, 403 CSRF origin mismatch on cookie auth
+        self.assertEqual(self.new.post(chat_path, json={"messages": [{"role": "user", "content": "Halo"}]}).status_code, 401)
+        self.assertEqual(self.new.post(chat_path, headers=other, json={"messages": [{"role": "user", "content": "Halo"}]}).status_code, 404)
+        csrf_fail = self.new.post(
+            chat_path,
+            headers={"Origin": "https://evil.example", "Host": "testserver"},
+            cookies={"ms_session": headers["X-Session-Token"]},
+            json={"messages": [{"role": "user", "content": "Halo"}]},
+        )
+        self.assertEqual(csrf_fail.status_code, 403)
+        self.assertEqual(csrf_fail.json()["code"], "csrf_origin_mismatch")
+
+        # Read-only viewer membership allowed
+        app.state.service.add_membership(ws["workspace_id"], "other", role="viewer")
+
+        router_url = f"http://127.0.0.1:{router.server_port}"
+        with patch.dict(os.environ, {"NINE_ROUTER_BASE_URL": router_url, "NINE_ROUTER_CHAT_MODEL": ""}, clear=False):
+            missing_model = self.new.post(chat_path, headers=headers, json={"messages": [{"role": "user", "content": "Halo"}]})
+            self.assertEqual(missing_model.status_code, 503)
+            self.assertEqual(missing_model.json()["code"], "chat_provider_unconfigured")
+
+        with patch.dict(os.environ, {
+            "NINE_ROUTER_CHAT_MODEL": "ag/gemini-4-hydrogen-low",
+            "NINE_ROUTER_BASE_URL": router_url,
+            "NINE_ROUTER_API_KEY": "v3-chat-test-key",
+        }):
+            models = self.new.get("/v1/models/chat", headers=headers)
+            self.assertEqual(models.status_code, 200)
+            self.assertTrue(models.json()["configured"])
+            self.assertEqual(models.json()["data"], [{"id": "ag/gemini-4-hydrogen-low", "object": "model", "owned_by": "ag"}])
+
+            # Streaming SSE with tool loop (as viewer)
+            with self.new.stream(
+                "POST",
+                chat_path,
+                headers=other,
+                json={
+                    "messages": [{"role": "user", "content": "Berapa omzet hari ini?"}],
+                    "context": {"studio": "intelligence", "summary_note": "Lihat ringkasan hari ini"},
+                },
+            ) as stream_resp:
+                self.assertEqual(stream_resp.status_code, 200)
+                self.assertIn("text/event-stream", stream_resp.headers["content-type"])
+                self.assertEqual(stream_resp.headers["cache-control"], "no-store")
+                body_text = "".join(stream_resp.iter_text())
+            self.assertIn("event: tool_call", body_text)
+            self.assertIn("get_daily_business_snapshot", body_text)
+            self.assertIn("Omzet ", body_text)
+            self.assertIn("Rp0", body_text)
+            self.assertIn("event: done", body_text)
+            self.assertEqual(seen_requests[0]["path"], "/v1/chat/completions")
+            self.assertEqual(seen_requests[0]["body"]["model"], "ag/gemini-4-hydrogen-low")
+
+            # Non-streaming JSON mode with simulation tool
+            mock_mode[0] = "json_sim"
+            sim_resp = self.new.post(
+                chat_path,
+                headers=headers,
+                json={"messages": [{"role": "user", "content": "Simulasi harga"}], "stream": False},
+            )
+            self.assertEqual(sim_resp.status_code, 200, sim_resp.text)
+            self.assertEqual(sim_resp.json()["item"]["message"]["content"], "Net Rp8,000")
+            self.assertEqual(sim_resp.json()["item"]["tool_calls_executed"][0]["name"], "simulate_offering_price")
+
+            # Real 429 provider error propagation
+            mock_mode[0] = "http_429"
+            rate_limited = self.new.post(chat_path, headers=headers, json={"messages": [{"role": "user", "content": "Halo"}]})
+            self.assertEqual(rate_limited.status_code, 429)
+            self.assertEqual(rate_limited.json()["code"], "chat_provider_rate_limited")
+
+            # Early disconnect/cancel test
+            mock_mode[0] = "sse_slow"
+            with self.new.stream("POST", chat_path, headers=headers, json={"messages": [{"role": "user", "content": "Halo"}]}) as slow_resp:
+                self.assertEqual(slow_resp.status_code, 200)
+                first_chunk = ""
+                for line in slow_resp.iter_lines():
+                    if "Satu " in line:
+                        first_chunk = line
+                        break
+                self.assertIn("Satu ", first_chunk)
 

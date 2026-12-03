@@ -211,6 +211,13 @@ _UNSAFE_TAGS_PATTERN = re.compile(
 )
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects so API credentials and bodies cannot leave loopback."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
 def validate_ai_output(raw_output: Any, snapshot: dict[str, Any]) -> tuple[bool, str | None]:
     """Strictly validate AI output against authoritative snapshot; never overwrite numbers."""
     if not isinstance(raw_output, dict):

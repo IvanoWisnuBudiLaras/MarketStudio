@@ -17,7 +17,7 @@ import urllib.request
 import zlib
 from typing import Any
 
-from app.ai_review import get_9router_api_key, resolve_9router_endpoint_url
+from app.ai_review import NoRedirect, get_9router_api_key, resolve_9router_endpoint_url
 from app.domain import DomainError
 
 IMAGE_MODEL_ID = "ag/gemini-3.1-flash-image"
@@ -44,13 +44,6 @@ _JPEG_SOF_MARKERS = frozenset({
     0xCD, 0xCE, 0xCF,
 })
 _IMAGE_SLOTS = threading.BoundedSemaphore(4)
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow redirects so API credentials and bodies cannot leave loopback."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-        return None
 
 
 def list_image_models() -> dict[str, Any]:
