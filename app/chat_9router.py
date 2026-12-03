@@ -57,6 +57,18 @@ _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _OPAQUE_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 _METRIC_KEY_RE = re.compile(r"\A[a-z0-9_]{1,48}\Z")
 _CHAT_SLOTS = threading.BoundedSemaphore(4)
+_RATE_LOCK = threading.Lock()
+_RATE_HITS: dict[str, list[float]] = {}
+
+
+def check_chat_rate_limit(principal: str, limit: int = 20, window: float = 60.0) -> None:
+    now = time.monotonic()
+    with _RATE_LOCK:
+        hits = [t for t in _RATE_HITS.get(principal, []) if now - t < window]
+        if len(hits) >= limit:
+            raise DomainError(429, "rate_limited", "Batas permintaan AI per menit tercapai. Coba lagi sebentar.")
+        hits.append(now)
+        _RATE_HITS[principal] = hits
 
 _SYSTEM_PROMPT = (
     "Anda adalah asisten analitis MarketStudio yang bersifat read-only. "

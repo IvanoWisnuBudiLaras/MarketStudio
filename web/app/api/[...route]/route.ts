@@ -1,9 +1,9 @@
 import type { NextRequest } from "next/server";
 
 const routes = {
-  GET: /^(?:workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
-  PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|profile)$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|catalog\/(?:preview|publish|unpublish)))?)$/,
+  GET: /^(?:workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session)|models\/chat)$/, 
+  PUT: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|profile)$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
 };
 const noStore = { "Cache-Control": "no-store" };
 
@@ -36,7 +36,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
-  const reqHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const reqHost = request.headers.get("host");
   if (reqHost) headers.set("x-forwarded-host", reqHost);
   const reqProto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
   if (reqProto) headers.set("x-forwarded-proto", reqProto);
@@ -65,10 +65,12 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   try {
     const upstream = await fetch(
       `http://${host}:${port}/v1/${path}${request.nextUrl.search}`,
-      { method, headers, body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(15000) },
+      { method, headers, body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(path.endsWith("/chat/completions") ? 60000 : 15000) },
     );
     const respHeaders = new Headers(noStore);
     respHeaders.set("Content-Type", upstream.headers.get("content-type") ?? "application/json");
+    const contentDisp = upstream.headers.get("content-disposition");
+    if (contentDisp) respHeaders.set("Content-Disposition", contentDisp);
     const setCookies = typeof upstream.headers.getSetCookie === "function"
       ? upstream.headers.getSetCookie()
       : (upstream.headers.get("set-cookie") ? [upstream.headers.get("set-cookie") as string] : []);
