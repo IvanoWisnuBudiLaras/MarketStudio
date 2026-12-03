@@ -211,9 +211,12 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.getByLabel("Pelacakan Persediaan").check();
     await page.getByRole("button", { name: "Simpan Pengaturan Adaptif" }).click();
     await expect(page.getByText(/Pengaturan kapabilitas adaptif berhasil disimpan/)).toBeVisible();
-    await page.getByRole("button", { name: /Warm Monochrome/ }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "warm-monochrome");
-    await page.getByRole("button", { name: /Ocean Teal/ }).click();
+    await page.getByRole("button", { name: /Monochrome Coffee/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "monochrome-coffee");
+    await page.getByRole("button", { name: /Pastel Bloom/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "pastel-bloom");
+    await page.getByRole("button", { name: /Ocean Blue/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "ocean-blue");
     await page.getByRole("button", { name: "Gelap", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "dark");
 

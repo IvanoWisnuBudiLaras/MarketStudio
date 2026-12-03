@@ -510,26 +510,54 @@ export default function Studio({ destination }: { destination: "business" | "wor
           {/* 2. Intelligence Studio */}
           <div className="sidebar-group">
             {process.env.NEXT_PUBLIC_ENABLE_AI === "true" ? (
-            <button
-              type="button"
-              aria-label="Intelligence Studio"
-              aria-current={activeStudio === "intelligence" ? "page" : undefined}
-              className={`nav-link ${activeStudio === "intelligence" ? "active-studio" : ""}`}
-              onClick={() => {
-                if (isWorksheet) {
-                  window.location.href = "/#intelligence";
-                  return;
-                }
-                setActiveStudio("intelligence");
-                setIntelSub("ai-review");
-                setMobileOpen(false);
-              }}
-            >
-              <span className="nav-link-inner">
-                <Sparkles size={18} aria-hidden />
-                <span className="sidebar-label">Intelligence Studio</span>
-              </span>
-            </button>
+              <>
+                <button
+                  type="button"
+                  aria-label="Intelligence Studio"
+                  aria-current={activeStudio === "intelligence" ? "page" : undefined}
+                  className={`nav-link ${activeStudio === "intelligence" ? "active-studio" : ""}`}
+                  onClick={() => {
+                    if (isWorksheet) {
+                      window.location.href = "/#intelligence";
+                      return;
+                    }
+                    setActiveStudio("intelligence");
+                    setMobileOpen(false);
+                  }}
+                >
+                  <span className="nav-link-inner">
+                    <Sparkles size={18} aria-hidden />
+                    <span className="sidebar-label">Intelligence Studio</span>
+                  </span>
+                  {activeStudio === "intelligence" ? (
+                    <ChevronDown size={15} className="nav-chevron" aria-hidden />
+                  ) : (
+                    <ChevronRight size={15} className="nav-chevron" aria-hidden />
+                  )}
+                </button>
+                {!isWorksheet && activeStudio === "intelligence" && (
+                  <div className="sidebar-submenu" role="group" aria-label="Submenu Intelligence Studio">
+                    {INTEL_SUBMENUS.map((sub) => {
+                      const Icon = sub.icon;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          className="submenu-link"
+                          aria-current={intelSub === sub.id ? "page" : undefined}
+                          onClick={() => {
+                            setIntelSub(sub.id);
+                            setMobileOpen(false);
+                          }}
+                        >
+                          <Icon size={15} aria-hidden />
+                          <span>{sub.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             ) : null}
           </div>
 

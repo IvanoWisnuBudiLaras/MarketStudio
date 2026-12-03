@@ -640,7 +640,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
 
       {/* Row 2: Tren Penjualan + Katalog Produk Usaha (clickable filter) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <div className="lg:col-span-7 grid gap-2">
+        <div className="lg:col-span-7 grid gap-2 min-w-0">
           <SalesTrendChart
             series={trendSeries}
             loading={loadingRange}
@@ -650,7 +650,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
           />
         </div>
 
-        <div className="lg:col-span-5 bento-card">
+        <div className="lg:col-span-5 bento-card min-w-0">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="text-sm font-bold m-0 text-[var(--text-primary)]">Katalog Usaha</h3>
@@ -665,7 +665,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
               <p className="text-xs text-[var(--text-muted)]">Belum ada produk terdaftar.</p>
             </div>
           ) : (
-            <div className="max-h-64 overflow-y-auto">
+            <div className="max-h-64 overflow-x-auto overflow-y-auto">
               <table className="w-full">
                 <thead>
                   <tr>
@@ -707,7 +707,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
 
       {/* Row 3: Pemasukan & Pengeluaran (2-color chart) + Ringkasan Keuangan */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <div className="lg:col-span-7">
+        <div className="lg:col-span-7 min-w-0">
           <CashflowBarChart
             series={rangeReport?.series ?? []}
             loading={loadingRange}
@@ -716,7 +716,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
           />
         </div>
 
-        <div className="lg:col-span-5 bento-card">
+        <div className="lg:col-span-5 bento-card min-w-0">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="text-sm font-bold m-0 text-[var(--text-primary)]">Ringkasan Keuangan</h3>
@@ -821,6 +821,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
               <p className="text-xs text-[var(--text-muted)]">Belum ada transaksi tercatat.</p>
             </div>
           ) : (
+            <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
                 <tr>
@@ -847,6 +848,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
 

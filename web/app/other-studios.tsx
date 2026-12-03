@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  Bot,
   Calculator,
   Check,
   ExternalLink,
@@ -10,14 +9,12 @@ import {
   Monitor,
   Moon,
   Palette,
-  Send,
   Share2,
   SlidersHorizontal,
   Sparkles,
   Store,
   Sun,
 } from "lucide-react";
-import { Button } from "@astryxdesign/core/Button";
 import {
   api,
   formatUserError,
@@ -26,18 +23,10 @@ import {
   type Workspace,
   type WorkspaceProfile,
 } from "./client";
-import {
-  ChatComposer,
-  ChatLayout,
-  ChatMessage,
-  ChatMessageBubble,
-  ChatMessageList,
-} from "@astryxdesign/core/Chat";
 import { ActionForm, idr } from "./business-submenus";
 import { CreativeImageStudio } from "./creative-image-studio";
 import { IntelligenceWorkspace } from "./intelligence/intelligence-workspace";
 import { HelpTip } from "./glossary";
-import { IntelligenceChatPanel } from "./intelligence-chat";
 import { Panel } from "./panel";
 import { THEME_PRESETS, type ThemeMode, useTheme } from "./theme";
 
@@ -106,36 +95,6 @@ export function IntelligenceStudioView({
   const [benchError, setBenchError] = useState("");
   const benchRunning = useRef(false);
 
-  const [chatInput, setChatInput] = useState("");
-  const [chatMessages, setChatMessages] = useState<
-    { id: string; role: "bot" | "user"; text: string }[]
-  >(() => [
-    {
-      id: "opening-summary",
-      role: "bot",
-      text: `Ringkasan ${workspace.name}: saat ini tercatat ${offerings.length} produk/jasa aktif. ${
-        aiReview
-          ? "AI Review terbaru sudah tersedia di panel kanan."
-          : "Pilih topik di bawah atau tulis pertanyaan untuk membedah margin, HPP, atau strategi harga."
-      }`,
-    },
-  ]);
-
-  function sendChatMessage(promptText?: string) {
-    const text = (promptText ?? chatInput).trim();
-    if (!text) return;
-    const userMsg = { id: `u-${Date.now()}`, role: "user" as const, text };
-    const botReply = {
-      id: `b-${Date.now() + 1}`,
-      role: "bot" as const,
-      text: aiReview
-        ? `Berdasarkan data ${workspace.name} (${offerings.length} produk aktif), hasil AI Review sudah tersedia di panel kanan.`
-        : `Pertanyaan "${text}" dicatat untuk ${workspace.name} (${offerings.length} produk aktif). Jalankan AI Review di panel kanan untuk menarik analisis angka aktual dari backend.`,
-    };
-    setChatMessages((prev) => [...prev, userMsg, botReply]);
-    if (!promptText) setChatInput("");
-  }
-
   useEffect(() => {
     if (offerings.length && !simOfferingId) setSimOfferingId(offerings[0].offering_id);
     if (offerings.length && !benchOfferingId) setBenchOfferingId(offerings[0].offering_id);
@@ -197,18 +156,6 @@ export function IntelligenceStudioView({
   const fixedNum = Number(fixedCost) || 0;
   const bepUnits = cm && cm > 0 ? Math.ceil(fixedNum / cm) : null;
 
-  if (submenu === "ai-review") {
-    return (
-      <IntelligenceWorkspace
-        workspace={workspace}
-        offerings={offerings}
-        aiReview={aiReview}
-        onRunAiReview={onRunAiReview}
-        loadingReview={loadingReview}
-      />
-    );
-  }
-
   return (
     <div className="grid gap-5">
       <div>
@@ -218,7 +165,19 @@ export function IntelligenceStudioView({
         </p>
       </div>
 
-
+      {submenu === "ai-review" && (
+        <IntelligenceWorkspace
+          workspace={workspace}
+          actorId={actorId}
+          token={token}
+          offerings={offerings}
+          aiReview={aiReview}
+          loadingReview={loadingReview}
+          reviewError={reviewError}
+          onRunAiReview={onRunAiReview}
+          hasReport={hasReport}
+        />
+      )}
 
       {submenu === "simulasi" && (
         <div className="bento-grid-12">
