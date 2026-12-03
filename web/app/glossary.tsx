@@ -75,49 +75,105 @@ export const GLOSSARY: Record<
   },
 };
 
-export function HelpTip({ term }: { term: GlossaryKey }) {
+export function HelpTip({ term: _term }: { term: GlossaryKey }) {
+  return null;
+}
+
+export function GlossarySlideButton() {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement>(null);
-  const entry = GLOSSARY[term];
+  const [idx, setIdx] = useState(0);
+  const keys = Object.keys(GLOSSARY) as GlossaryKey[];
+  const activeKey = keys[idx] ?? "Omzet";
+  const entry = GLOSSARY[activeKey];
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
-    };
-    const onClickOutside = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+      if (e.key === "ArrowRight") setIdx((i) => (i + 1) % keys.length);
+      if (e.key === "ArrowLeft") setIdx((i) => (i - 1 + keys.length) % keys.length);
     };
     window.addEventListener("keydown", onKey);
-    document.addEventListener("mousedown", onClickOutside);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.removeEventListener("mousedown", onClickOutside);
-    };
-  }, [open]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, keys.length]);
 
   return (
-    <span ref={wrapRef} className="help-tip-wrap">
+    <>
       <button
         type="button"
-        className="help-tip-btn"
-        aria-label={`Penjelasan ${term}`}
-        aria-expanded={open}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
+        onClick={() => setOpen(true)}
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--brand)] transition-colors"
       >
-        <HelpCircle size={14} aria-hidden />
+        <BookOpen size={14} aria-hidden />
+        Panduan Istilah
       </button>
+
       {open && (
-        <span role="dialog" aria-label={entry.title} className="help-tip-popover">
-          <strong className="help-tip-title">{entry.title}</strong>
-          <span className="help-tip-body">{entry.summary}</span>
-          <code className="help-tip-formula">{entry.formula}</code>
-        </span>
+        <div
+          className="fixed inset-0 z-50 bg-[var(--overlay)] backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Panduan Istilah Keuangan & Usaha"
+            className="modal-card max-w-lg w-full"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <BookOpen size={16} className="text-[var(--brand)]" aria-hidden />
+                <h2 className="m-0 text-base font-bold">Panduan Istilah ({idx + 1}/{keys.length})</h2>
+              </div>
+              <button type="button" className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => setOpen(false)}>
+                <X size={14} aria-hidden />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border)] grid gap-2.5">
+              <h3 className="m-0 text-sm font-bold text-[var(--brand)]">{entry.title}</h3>
+              <p className="m-0 text-xs text-[var(--text-primary)] leading-relaxed">{entry.summary}</p>
+              <div className="p-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs font-mono text-[var(--text-secondary)]">
+                {entry.formula}
+              </div>
+              <p className="m-0 text-xs text-[var(--text-muted)]">
+                <strong>Contoh:</strong> {entry.example}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 mt-4">
+              <button
+                type="button"
+                className="btn-secondary !px-3 !py-1.5 text-xs"
+                onClick={() => setIdx((i) => (i - 1 + keys.length) % keys.length)}
+              >
+                &larr; Sebelumnya
+              </button>
+              <div className="flex items-center gap-1.5">
+                {keys.map((k, i) => (
+                  <button
+                    key={k}
+                    type="button"
+                    aria-label={`Slide ${k}`}
+                    onClick={() => setIdx(i)}
+                    className={`w-2 h-2 rounded-full transition-colors ${
+                      i === idx ? "bg-[var(--brand)]" : "bg-[var(--border)]"
+                    }`}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                className="btn-secondary !px-3 !py-1.5 text-xs"
+                onClick={() => setIdx((i) => (i + 1) % keys.length)}
+              >
+                Berikutnya &rarr;
+              </button>
+            </div>
+          </div>
+        </div>
       )}
-    </span>
+    </>
   );
 }
 

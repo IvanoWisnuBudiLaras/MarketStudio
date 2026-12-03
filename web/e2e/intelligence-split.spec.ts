@@ -117,25 +117,29 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     // Seed one product + sale so real AI Business Review report has actual workspace data
     const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
     await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
-    await page.getByLabel("Nama produk / layanan").fill("Kopi Susu");
-    await page.getByLabel("Satuan", { exact: true }).fill("cup");
-    await page.getByLabel("Harga jual per satuan (Rp)").fill("20000");
-    await page.getByRole("button", { name: "Simpan produk" }).click();
+    await page.getByRole("button", { name: "Tambah Produk / Jasa" }).click();
+    const productDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
+    await productDialog.getByLabel("Nama produk / layanan").fill("Kopi Susu");
+    await productDialog.getByLabel("Satuan", { exact: true }).fill("cup");
+    await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("20000");
+    await productDialog.getByRole("button", { name: "Simpan produk" }).click();
     await expect(page.getByText("Kopi Susu").first()).toBeVisible();
 
     await bizSub.getByRole("button", { name: "Pembelian" }).click();
-    const purchase = page.getByRole("heading", { name: "Pembelian tunai" }).locator("..");
-    await purchase.getByLabel("Jumlah").fill("10");
-    await purchase.getByLabel("Total biaya (Rp)").fill("100000");
-    await purchase.getByRole("button", { name: "Catat pembelian" }).click();
-    await expect(purchase.getByRole("status").filter({ hasText: "Tersimpan." })).toBeVisible();
+    await page.getByRole("button", { name: /^Catat Pembelian/ }).click();
+    const purchaseDialog = page.getByRole("dialog", { name: /^Catat Pembelian/ });
+    await purchaseDialog.getByLabel("Jumlah").fill("10");
+    await purchaseDialog.getByLabel("Total biaya (Rp)").fill("100000");
+    await purchaseDialog.getByRole("button", { name: "Catat pembelian" }).click();
+    await expect(purchaseDialog).toHaveCount(0);
 
     await bizSub.getByRole("button", { name: "Penjualan" }).click();
-    const sale = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
-    await sale.getByLabel("Jumlah").fill("2");
-    await sale.getByLabel("Total penjualan (Rp)").fill("40000");
-    await sale.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(sale.getByRole("status").filter({ hasText: "Tersimpan." })).toBeVisible();
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    const saleDialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
+    await saleDialog.getByLabel("Jumlah").fill("2");
+    await saleDialog.getByLabel("Total penjualan (Rp)").fill("40000");
+    await saleDialog.getByRole("button", { name: "Catat penjualan" }).click();
+    await expect(saleDialog).toHaveCount(0);
 
     // Navigate to Intelligence Studio -> AI Business Review
     await page.getByRole("button", { name: "Intelligence Studio" }).click();
@@ -214,17 +218,29 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     expect(lsAudit.values[0].raw).not.toContain("Analisis singkat siap membantu.");
     expect(JSON.parse(lsAudit.values[0].raw)).toEqual({ open: true, rightWidthPct: 48 });
 
+    // Verify Antigravity artifact tab creation + IndexedDB save without remounting chat
+    await page.getByRole("button", { name: "Tambah Artefak" }).click();
+    await page.getByRole("menuitem", { name: "Tabel Interaktif" }).click();
+    await expect(page.getByText("Belum ada baris data pada tabel ini.")).toBeVisible();
+    await page.getByRole("button", { name: "Simpan", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Artefak (1)" })).toBeVisible();
+    await page.getByRole("tab", { name: "AI Business Review" }).click();
+    await expect(reviewArticle).toBeVisible();
+    await expect(chatInput).toHaveValue("Draf belum terkirim");
+
     // Verify persistence across page reload
     await page.reload();
     await page.getByRole("button", { name: "Intelligence Studio" }).click();
     await expect(page.getByTestId("intelligence-split-handle")).toHaveAttribute("aria-valuenow", "48");
     await expect(page.getByTestId("chat-message-assistant")).toContainText("Analisis singkat siap membantu.");
+    await expect(page.getByRole("button", { name: "Artefak (1)" })).toBeVisible();
 
     // Create a second workspace to test workspace isolation of split preferences
-    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
+    await page.getByRole("button", { name: "Pengaturan" }).click();
     await page.locator("details summary", { hasText: "Buat profil usaha" }).click();
-    await page.getByLabel("Nama usaha").fill("Toko Dua");
-    await page.getByRole("button", { name: "Buat ruang kerja" }).click();
+    const createWsPanel = page.locator("details", { hasText: "Buat profil usaha" });
+    await createWsPanel.getByLabel("Nama usaha").fill("Toko Dua");
+    await createWsPanel.getByRole("button", { name: "Buat ruang kerja" }).click();
 
     const wsSelect = page.getByRole("combobox", { name: "Ruang kerja" });
     await expect(wsSelect.locator("option", { hasText: "Toko Dua" })).toHaveCount(1);

@@ -1,0 +1,8 @@
+services:
+  backend:
+    environment:
+      MARKETSTUDIO_ENV: production
+  frontend:
+    command: npm run start
+    environment:
+      NODE_ENV: production

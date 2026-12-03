@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -103,10 +104,10 @@ def _hash_payload(payload: dict[str, Any]) -> str:
 def _hash_password(password: str) -> str:
     """Hash password using PBKDF2-HMAC-SHA256 with cryptographically random salt."""
     salt = secrets.token_bytes(16)
-    key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+    key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600_000)
     salt_b64 = base64.b64encode(salt).decode("ascii")
     key_b64 = base64.b64encode(key).decode("ascii")
-    return f"pbkdf2_sha256$100000${salt_b64}${key_b64}"
+    return f"pbkdf2_sha256$600000${salt_b64}${key_b64}"
 
 
 def _verify_password(password: str, stored_hash: str) -> bool:
@@ -326,11 +327,17 @@ class BaselineService:
             raise DomainError(401, "unauthenticated", "Session token wajib disertakan.")
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT actor_id, revoked_at FROM sessions WHERE token = ?",
+                "SELECT actor_id, revoked_at, created_at FROM sessions WHERE token = ?",
                 (token,),
             ).fetchone()
             if not row or row["revoked_at"] is not None:
                 raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
+            if row["created_at"]:
+                created_ts = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+                if created_ts.tzinfo is None:
+                    created_ts = created_ts.replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - created_ts).total_seconds() > 604800:
+                    raise DomainError(401, "session_expired", "Session telah kedaluwarsa. Silakan masuk kembali.")
             return str(row["actor_id"])
 
     def revoke_session(self, token: str) -> None:
@@ -498,10 +505,11 @@ class BaselineService:
             raise DomainError(422, "validation_error", "Email dan password wajib diisi.")
         email = email_raw.strip().lower()
 
-        with self._tx(immediate=True) as conn:
-            rate_key = f"login:{email}"
-            self._check_rate_limit(conn, rate_key, max_attempts=5, window_seconds=300, block_seconds=900)
+        rate_key = f"login:{email}"
+        with self._tx(immediate=True) as rl_conn:
+            self._check_rate_limit(rl_conn, rate_key, max_attempts=5, window_seconds=300, block_seconds=900)
 
+        with self._tx(immediate=True) as conn:
             user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
             if not user or not _verify_password(password_raw, user["password_hash"]):
                 raise DomainError(401, "invalid_credentials", "Email atau password salah.")
@@ -579,7 +587,7 @@ class BaselineService:
                 )
             return {
                 "message": "Jika alamat email terdaftar, instruksi reset password telah dikirimkan.",
-                "reset_token": token,  # Provided for dev/local testing
+                **({"reset_token": token} if os.getenv("MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN", "") == "1" else {}),
             }
 
     def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:

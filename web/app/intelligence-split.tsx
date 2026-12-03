@@ -19,11 +19,15 @@ export function IntelligenceSplitWorkspace({
   workspaceId,
   primary,
   secondary,
+  toolbarLeading,
+  openSignal = 0,
 }: {
   accountId: string;
   workspaceId: string;
   primary: ReactNode;
   secondary: ReactNode;
+  toolbarLeading?: ReactNode;
+  openSignal?: number;
 }) {
   const panelId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -42,6 +46,16 @@ export function IntelligenceSplitWorkspace({
     draggingRef.current = false;
     setResizing(false);
   }, [accountId, workspaceId]);
+
+  useEffect(() => {
+    if (openSignal <= 0) return;
+    setPrefs((prev) => {
+      if (prev.open) return prev;
+      const next = { ...prev, open: true };
+      saveSplitWorkspacePrefs(accountId, workspaceId, next);
+      return next;
+    });
+  }, [openSignal, accountId, workspaceId]);
 
   useEffect(() => {
     const onPointerMove = (e: globalThis.PointerEvent) => {
@@ -124,15 +138,18 @@ export function IntelligenceSplitWorkspace({
       data-resizing={resizing}
     >
       <div className="intel-split-toolbar">
-        <div className="intel-split-status text-xs text-[var(--text-secondary)] min-w-0">
-          <span>
-            Tata letak split: <strong>{prefs.open ? "Chat + AI Review" : "Fokus Chat"}</strong>
-          </span>
-          {prefs.open && (
-            <span className="intel-split-ratio tabular-nums" data-testid="intelligence-split-ratio">
-              Panel kanan {prefs.rightWidthPct}%
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {toolbarLeading}
+          <div className="intel-split-status text-xs text-[var(--text-secondary)] min-w-0">
+            <span>
+              Tata letak split: <strong>{prefs.open ? "Chat + Panel Kanan" : "Fokus Chat"}</strong>
             </span>
-          )}
+            {prefs.open && (
+              <span className="intel-split-ratio tabular-nums" data-testid="intelligence-split-ratio">
+                Panel kanan {prefs.rightWidthPct}%
+              </span>
+            )}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {prefs.open && prefs.rightWidthPct !== SPLIT_DEFAULT_RIGHT_PCT && (

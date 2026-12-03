@@ -358,7 +358,7 @@ def is_loopback_9router_url(raw_url: str) -> bool:
         return False
     return (
         parsed.scheme in ("http", "https")
-        and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        and (parsed.hostname in ("127.0.0.1", "localhost", "::1") or (os.environ.get("MARKETSTUDIO_ENV") == "development" and parsed.hostname == "host.docker.internal"))
         and not parsed.username
         and not parsed.password
         and not parsed.query

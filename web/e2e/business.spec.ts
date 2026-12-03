@@ -80,7 +80,10 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     await page.screenshot({ path: testInfo.outputPath("business-empty-1440.png"), fullPage: true });
     await page.getByLabel("Nama usaha").fill("Warung Padi");
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();
-    await expect(page.getByRole("heading", { name: "Warung Padi" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Warung Padi",
+    );
     const worksheetCanvas = page.getByLabel("Editor lembar kerja").locator("canvas:visible").first();
     const openWorksheet = async () => {
       await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
@@ -90,24 +93,36 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     };
     await openWorksheet();
     await expect(page.getByLabel("Referensi laporan")).toHaveText(/Omzet Rp\s?0 ·/);
+    expect(sql(db, "SELECT COUNT(*) FROM v3_workbooks")).toBe("[(0,)]");
     expect(sql(db, "SELECT COUNT(*) FROM v3_worksheets")).toBe("[(0,)]");
     const openBusiness = async () => {
       await page.getByRole("link", { name: "Business Studio", exact: true }).click();
       await expect(page).toHaveURL(`${origin}/`);
     };
     await openBusiness();
-    await page.getByLabel("Nama produk").fill("Beras medium");
-    await page.getByLabel("Satuan", { exact: true }).fill("kg");
-    await page.getByLabel("Harga jual per satuan (Rp)").fill("14500");
-    await page.getByRole("button", { name: "Simpan produk" }).click();
+    const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
+    await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
+    await page.getByRole("button", { name: "Tambah Produk / Jasa" }).click();
+    const productDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
+    await productDialog.getByLabel("Nama produk / layanan").fill("Beras medium");
+    await productDialog.getByLabel("Satuan", { exact: true }).fill("kg");
+    await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("14500");
+    await productDialog.getByRole("button", { name: "Simpan produk" }).click();
+    await expect(page.getByText("Beras medium").first()).toBeVisible();
 
-    const purchase = page.getByRole("heading", { name: "Pembelian tunai" }).locator("..");
+    await bizSub.getByRole("button", { name: "Pembelian" }).click();
+    await page.getByRole("button", { name: /^Catat Pembelian/ }).click();
+    const purchase = page.getByRole("dialog", { name: /^Catat Pembelian/ });
     await purchase.getByLabel("Jumlah").fill("10");
     await purchase.getByLabel("Total biaya (Rp)").fill("120000");
     await purchase.getByRole("button", { name: "Catat pembelian" }).click();
-    await expect(page.getByText(/Rp\s?12\.000\/kg/)).toBeVisible();
+    await expect(purchase).toHaveCount(0);
+    await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
+    await expect(page.getByText(/Rp\s?12\.000\/kg/).first()).toBeVisible();
 
-    const sale = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
+    await bizSub.getByRole("button", { name: "Penjualan" }).click();
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    const sale = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
     await sale.getByLabel("Jumlah").fill("0");
     await sale.getByLabel("Total penjualan (Rp)").fill("29000");
     await sale.getByRole("button", { name: "Catat penjualan" }).click();
@@ -142,23 +157,28 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     await expect(sale.getByRole("alert")).toContainText("Koneksi terputus");
     await expect(sale.getByLabel("Jumlah")).toHaveValue("2");
     await button.click();
-    await expect(sale.getByRole("status")).toHaveText("Tersimpan.");
+    await expect(sale).toHaveCount(0);
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBeTruthy();
     expect(keys[0]).toBe(keys[1]);
 
     const values = async () => {
-      const report = page.getByRole("heading", { name: "Laporan harian" }).locator("..");
+      await bizSub.getByRole("button", { name: "Ringkasan" }).click();
+      const summary = page.locator(".bento-card", { hasText: "Ringkasan Keuangan" });
       for (const [label, value] of [
-        ["Omzet", /Rp\s?29\.000/], ["HPP", /Rp\s?24\.000/], ["Laba kotor", /Rp\s?5\.000/],
-        ["Margin kotor", /17,24\s?%/], ["Arus kas bersih", /-\s?Rp\s?91\.000/],
-        ["Nilai stok akhir", /Rp\s?96\.000/], ["Kas masuk", /Rp\s?29\.000/], ["Kas keluar", /Rp\s?120\.000/],
+        ["Pendapatan (Omzet)", /Rp\s?29\.000/],
+        ["HPP", /Rp\s?24\.000/],
+        ["Laba Kotor", /Rp\s?5\.000/],
+        ["Penerimaan Kas", /Rp\s?29\.000/],
+        ["Arus Kas Bersih", /-\s?Rp\s?91\.000/],
       ] as const) {
-        await expect(report.getByText(label, { exact: true }).locator("..").locator("dd")).toHaveText(value);
+        await expect(summary.getByText(label, { exact: true }).locator("..").locator("span").last()).toHaveText(value);
       }
-      await expect(report.getByText(/Beras medium · 8 kg · Rp\s?96\.000/)).toBeVisible();
-      await expect(report.getByText("1 pembelian · 1 penjualan")).toBeVisible();
-      await expect(page.getByText(/Rp\s?12\.000\/kg/)).toBeVisible();
+      await expect(page.getByText(/Margin 17,24\s?%/)).toBeVisible();
+      await expect(page.getByText(/Rp\s?96\.000/).first()).toBeVisible();
+      await expect(page.getByText(/Rp\s?120\.000/).first()).toBeVisible();
+      await expect(page.getByText("Beras medium").first()).toBeVisible();
+      await expect(page.getByText(/8 kg/)).toBeVisible();
     };
     await values();
     expect(sql(db, "SELECT total_revenue_idr,total_cogs_idr FROM sales")).toBe("[(29000, 24000)]");
@@ -186,7 +206,8 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     await page.keyboard.insertText("Target stok 12 kg");
     await page.getByRole("button", { name: "Simpan lembar kerja" }).click();
     await expect(page.getByText("Lembar kerja tersimpan.")).toBeVisible();
-    expect(sql(db, "SELECT cells_json FROM v3_worksheets")).toContain("Target stok 12 kg");
+    expect(sql(db, "SELECT workbook_json FROM v3_workbooks")).toContain("Target stok 12 kg");
+    expect(sql(db, "SELECT COUNT(*) FROM v3_worksheets")).toBe("[(0,)]");
 
     await page.reload();
     await expect(page).toHaveURL(`${origin}/worksheet`);
@@ -202,14 +223,17 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
     const workspace = await selector.inputValue();
     await openBusiness();
+    await page.getByRole("button", { name: "Pengaturan" }).click();
     await page.getByText("Buat profil usaha", { exact: true }).click();
-    const secondName = page.getByLabel("Nama usaha");
-    await secondName.fill("Warung Sari");
-    await page.getByRole("button", { name: "Buat ruang kerja" }).click();
+    const createWsPanel = page.locator("details", { hasText: "Buat profil usaha" });
+    await createWsPanel.getByLabel("Nama usaha").fill("Warung Sari");
+    await createWsPanel.getByRole("button", { name: "Buat ruang kerja" }).click();
     await expect(selector.getByRole("option", { name: "Warung Sari" })).toHaveCount(1);
     await selector.selectOption({ label: "Warung Sari" });
-    await expect(page.getByRole("heading", { name: "Warung Sari" })).toBeVisible();
-    await expect(page.getByText("Belum ada produk.")).toBeVisible();
+    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(selector.locator("option:checked")).toHaveText("Warung Sari");
+    await expect(page.getByText("Belum ada produk terdaftar.")).toBeVisible();
     const second = await selector.inputValue();
     await openWorksheet();
     await expect(selector).toHaveValue(second);
@@ -355,20 +379,28 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
     await login(page, "owner-4f", secret);
     await page.getByLabel("Nama usaha").fill("Usaha Uji 4F");
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();
-    await expect(page.getByRole("heading", { name: "Usaha Uji 4F" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Usaha Uji 4F",
+    );
 
-    await page.getByRole("button", { name: "Produk" }).first().click();
-    await page.getByRole("textbox", { name: "Nama produk / layanan" }).fill("Jasa Uji");
-    await page.getByLabel("Satuan", { exact: true }).fill("sesi");
-    await page.getByLabel("Harga jual per satuan (Rp)").fill("50000");
-    await page.getByRole("button", { name: "Simpan produk" }).click();
+    await page.getByRole("button", { name: "Produk & Jasa" }).first().click();
+    await page.getByRole("button", { name: "Tambah Produk / Jasa" }).click();
+    const productDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
+    await productDialog.getByLabel("Nama produk / layanan").fill("Jasa Uji");
+    await productDialog.getByLabel("Satuan", { exact: true }).fill("sesi");
+    await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("50000");
+    await productDialog.locator('select[name="offering_type"]').selectOption("service");
+    await productDialog.getByRole("button", { name: "Simpan produk" }).click();
     await expect(page.getByText("Jasa Uji").first()).toBeVisible();
 
     await page.getByRole("button", { name: "Penjualan" }).first().click();
-    const sale = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    const sale = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
     await sale.getByLabel("Jumlah").fill("1");
     await sale.getByLabel("Total penjualan (Rp)").fill("50000");
     await sale.getByRole("button", { name: "Catat penjualan" }).click();
+    await expect(sale).toHaveCount(0);
 
     await page.getByRole("button", { name: "Ringkasan" }).first().click();
     await expect(page.getByText(/Rp\s?50\.000/).first()).toBeVisible();

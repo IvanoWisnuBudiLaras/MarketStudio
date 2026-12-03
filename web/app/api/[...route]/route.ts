@@ -1,12 +1,12 @@
 import type { NextRequest } from "next/server";
 
 const routes = {
-  GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
-  PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|profile)$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|chat\/completions|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)))?)$/,
+  GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
+  PUT: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|profile)$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
 };
-const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/chat\/completions$/;
-const IMAGE_GENERATION_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/images\/generations$/;
+const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-zA-Z0-9_-]+\/chat\/completions$/;
+const IMAGE_GENERATION_ROUTE = /^workspaces\/ws_[a-zA-Z0-9_-]+\/images\/generations$/;
 const DEFAULT_PROXY_TIMEOUT_MS = 15000;
 const DEFAULT_CHAT_TIMEOUT_MS = 65000;
 const DEFAULT_IMAGE_TIMEOUT_MS = 65000;
@@ -52,7 +52,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
-  const reqHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const reqHost = request.headers.get("host");
   if (reqHost) headers.set("x-forwarded-host", reqHost);
   const reqProto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
   if (reqProto) headers.set("x-forwarded-proto", reqProto);
@@ -116,6 +116,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     if (isChatStream || contentType.toLowerCase().includes("text/event-stream")) {
       respHeaders.set("X-Accel-Buffering", "no");
     }
+    const contentDisp = upstream.headers.get("content-disposition");
+    if (contentDisp) respHeaders.set("Content-Disposition", contentDisp);
     const setCookies = typeof upstream.headers.getSetCookie === "function"
       ? upstream.headers.getSetCookie()
       : (upstream.headers.get("set-cookie") ? [upstream.headers.get("set-cookie") as string] : []);

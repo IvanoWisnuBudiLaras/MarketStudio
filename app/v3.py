@@ -752,12 +752,13 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
     qs = parse_qs(request.url.query)
     end_date_param = qs.get("end_date", [None])[0]
     days_param = qs.get("days", ["7"])[0]
+    offering_id_param = qs.get("offering_id", [None])[0]
     try:
         days = int(days_param)
-        if not 1 <= days <= 31:
+        if not 1 <= days <= 1825:
             raise ValueError
     except ValueError as exc:
-        raise DomainError(422, "validation_error", "Rentang hari harus 1..31.") from exc
+        raise DomainError(422, "validation_error", "Rentang hari harus 1..1825.") from exc
     service = request.app.state.service
     if end_date_param:
         try:
@@ -789,7 +790,7 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
         ).fetchall()
         line_rows = conn.execute(
             """
-            SELECT l.*, o.name AS offering_name, o.unit AS unit
+            SELECT l.*, s.occurred_at AS sale_occurred_at, o.name AS offering_name, o.unit AS unit
             FROM sale_lines l
             JOIN sales s ON s.sale_id = l.sale_id
             LEFT JOIN offerings o ON o.offering_id = l.offering_id
@@ -852,16 +853,33 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
         top_map[oid]["revenue_idr"] += int(ld.get("revenue_idr") or 0)
 
     recent_tx: list[dict[str, Any]] = []
+    if offering_id_param:
+        for lr in line_rows:
+            ld = dict(lr)
+            if ld["offering_id"] != offering_id_param:
+                continue
+            d = local_day(ld["sale_occurred_at"])
+            if d in buckets:
+                b = buckets[d]
+                b["revenue_idr"] += int(ld.get("revenue_idr") or 0)
+                b["sales_count"] += 1
+                if ld.get("cost_status") == "open":
+                    b["has_open_cogs"] = True
+                else:
+                    b["cogs_sum"] += int(ld.get("cogs_idr") or 0)
+    else:
+        for s in sales_rows:
+            d = local_day(s["occurred_at"])
+            if d in buckets:
+                b = buckets[d]
+                b["revenue_idr"] += int(s["total_revenue_idr"])
+                b["sales_count"] += 1
+                if s["cogs_status"] == "open":
+                    b["has_open_cogs"] = True
+                else:
+                    b["cogs_sum"] += int(s["total_cogs_idr"] or 0)
+
     for s in sales_rows:
-        d = local_day(s["occurred_at"])
-        if d in buckets:
-            b = buckets[d]
-            b["revenue_idr"] += int(s["total_revenue_idr"])
-            b["sales_count"] += 1
-            if s["cogs_status"] == "open":
-                b["has_open_cogs"] = True
-            else:
-                b["cogs_sum"] += int(s["total_cogs_idr"] or 0)
         s_lines = lines_by_sale.get(s["sale_id"], [])
         lines_desc = ", ".join(
             f"{ln.get('offering_name') or ln.get('offering_id')} ({ln.get('qty')} {ln.get('unit') or ''})".strip()
@@ -1059,6 +1077,9 @@ async def workspace_chat_completions(
     principal: str = Depends(actor),
     data: dict = Depends(payload),
 ):
+    from app.chat_9router import check_chat_rate_limit
+
+    check_chat_rate_limit(principal)
     request_id = request.state.request_id
     service = request.app.state.service
     cancel_event = threading.Event()
@@ -1218,3 +1239,100 @@ def save_worksheet(request: Request, workspace_id: str, principal: str = Depends
 
 
 register_workbook_routes(app, actor, payload, reply, body_schema, Item)
+
+
+@app.post("/v1/workspaces/{workspace_id}/worksheet/export")
+async def export_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    import io, zipfile
+    from xml.sax.saxutils import escape as xml_escape
+    from fastapi.responses import Response
+
+    service = request.app.state.service
+    with service._tx() as conn:
+        service._assert_workspace_access(conn, workspace_id, principal)
+
+    data = await request.json()
+    snapshot = data.get("snapshot") if isinstance(data, dict) else None
+    sheets_map = snapshot.get("sheets") if isinstance(snapshot, dict) else None
+    if not isinstance(sheets_map, dict) or not sheets_map:
+        raise DomainError(422, "invalid_worksheet", "Snapshot workbook tidak valid.")
+
+    order = snapshot.get("sheetOrder") if isinstance(snapshot.get("sheetOrder"), list) else list(sheets_map.keys())
+    sheet_ids = [sid for sid in order if sid in sheets_map] or list(sheets_map.keys())
+
+    def col_letter(idx: int) -> str:
+        res = ""
+        n = idx + 1
+        while n > 0:
+            n, rem = divmod(n - 1, 26)
+            res = chr(65 + rem) + res
+        return res
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        content_types = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+            '<Default Extension="xml" ContentType="application/xml"/>',
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+        ]
+        wb_sheets = []
+        wb_rels = []
+        for s_idx, sid in enumerate(sheet_ids, start=1):
+            sh = sheets_map[sid] or {}
+            sname = xml_escape(str(sh.get("name") or f"Sheet{s_idx}")[:31])
+            wb_sheets.append(f'<sheet name="{sname}" sheetId="{s_idx}" r:id="rId{s_idx}"/>')
+            wb_rels.append(f'<Relationship Id="rId{s_idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{s_idx}.xml"/>')
+            content_types.append(f'<Override PartName="/xl/worksheets/sheet{s_idx}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')
+
+            cell_data = sh.get("cellData") if isinstance(sh.get("cellData"), dict) else {}
+            row_xml = []
+            for r_key in sorted(cell_data.keys(), key=lambda x: int(x) if str(x).isdigit() else 0):
+                if not str(r_key).isdigit():
+                    continue
+                r_num = int(r_key) + 1
+                row_obj = cell_data[r_key] or {}
+                c_xml = []
+                for c_key in sorted(row_obj.keys(), key=lambda x: int(x) if str(x).isdigit() else 0):
+                    if not str(c_key).isdigit():
+                        continue
+                    cell = row_obj[c_key] or {}
+                    ref = f"{col_letter(int(c_key))}{r_num}"
+                    f_str = cell.get("f")
+                    v_val = cell.get("v")
+                    if isinstance(f_str, str) and f_str.startswith("="):
+                        f_tag = f"<f>{xml_escape(f_str[1:])}</f>"
+                        v_tag = f"<v>{xml_escape(str(v_val))}</v>" if isinstance(v_val, (int, float)) else ""
+                        c_xml.append(f'<c r="{ref}">{f_tag}{v_tag}</c>')
+                    elif isinstance(v_val, (int, float)) and not isinstance(v_val, bool):
+                        c_xml.append(f'<c r="{ref}"><v>{v_val}</v></c>')
+                    elif v_val is not None and str(v_val) != "":
+                        c_xml.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(str(v_val))}</t></is></c>')
+                if c_xml:
+                    row_xml.append(f'<row r="{r_num}">{"".join(c_xml)}</row>')
+            zf.writestr(
+                f"xl/worksheets/sheet{s_idx}.xml",
+                f'<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{"".join(row_xml)}</sheetData></worksheet>',
+            )
+
+        content_types.append("</Types>")
+        zf.writestr("[Content_Types].xml", "".join(content_types))
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        )
+        zf.writestr(
+            "xl/workbook.xml",
+            f'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>{"".join(wb_sheets)}</sheets></workbook>',
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{"".join(wb_rels)}</Relationships>',
+        )
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="marketstudio-workbook.xlsx"'},
+    )

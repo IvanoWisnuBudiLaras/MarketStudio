@@ -88,7 +88,10 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.getByLabel(/Kedaluwarsa \(FEFO\)/).check();
     await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
 
-    await expect(page.getByRole("heading", { name: "Bakso Suka Rasa" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Bakso Suka Rasa",
+    );
 
     // Verify raw session token is NEVER stored in localStorage or sessionStorage
     const storageCheck = await page.evaluate(() => ({
@@ -101,7 +104,10 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     // Verify HttpOnly session cookie persistence across cleared sessionStorage + reload
     await page.evaluate(() => sessionStorage.clear());
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Bakso Suka Rasa" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Bakso Suka Rasa",
+    );
 
     // Verify contextual nested navigation: Business Studio submenu visible, Intelligence hidden
     const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
@@ -111,28 +117,34 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     // 1. Produk & Jasa submenu
     await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
     await expect(page.getByRole("heading", { name: "Produk & Jasa" })).toBeVisible();
-    await page.getByLabel("Nama produk / layanan").fill("Daging Sapi Segar");
-    await page.getByLabel("Satuan", { exact: true }).fill("kg");
-    await page.getByLabel("Harga jual per satuan (Rp)").fill("140000");
-    await page.getByRole("button", { name: "Simpan produk" }).click();
+    await page.getByRole("button", { name: "Tambah Produk / Jasa" }).click();
+    const productDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
+    await productDialog.getByLabel("Nama produk / layanan").fill("Daging Sapi Segar");
+    await productDialog.getByLabel("Satuan", { exact: true }).fill("kg");
+    await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("140000");
+    await productDialog.getByRole("button", { name: "Simpan produk" }).click();
     await expect(page.getByText("Daging Sapi Segar").first()).toBeVisible();
 
     // 2. Pembelian submenu with FEFO expiry date
     await bizSub.getByRole("button", { name: "Pembelian" }).click();
     await expect(page.getByRole("heading", { name: "Pembelian Stok & Bahan" })).toBeVisible();
-    await page.getByLabel("Jumlah").fill("5");
-    await page.getByLabel("Total biaya (Rp)").fill("500000");
-    await page.getByLabel("Tanggal Kedaluwarsa (FEFO, opsional)").fill("2026-12-20");
-    await page.getByRole("button", { name: "Catat pembelian" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Tersimpan." })).toBeVisible();
+    await page.getByRole("button", { name: /^Catat Pembelian/ }).click();
+    const purchaseDialog = page.getByRole("dialog", { name: /^Catat Pembelian/ });
+    await purchaseDialog.getByLabel("Jumlah").fill("5");
+    await purchaseDialog.getByLabel("Total biaya (Rp)").fill("500000");
+    await purchaseDialog.getByLabel("Tanggal Kedaluwarsa (FEFO, opsional)").fill("2026-12-20");
+    await purchaseDialog.getByRole("button", { name: "Catat pembelian" }).click();
+    await expect(purchaseDialog).toHaveCount(0);
 
     // 3. Penjualan submenu
     await bizSub.getByRole("button", { name: "Penjualan" }).click();
     await expect(page.getByRole("heading", { name: "Penjualan", exact: true })).toBeVisible();
-    await page.getByLabel("Jumlah").fill("2");
-    await page.getByLabel("Total penjualan (Rp)").fill("280000");
-    await page.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Tersimpan." })).toBeVisible();
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    const saleDialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
+    await saleDialog.getByLabel("Jumlah").fill("2");
+    await saleDialog.getByLabel("Total penjualan (Rp)").fill("280000");
+    await saleDialog.getByRole("button", { name: "Catat penjualan" }).click();
+    await expect(saleDialog).toHaveCount(0);
 
     // 4. Persediaan FEFO submenu
     await bizSub.getByRole("button", { name: "Persediaan" }).click();
@@ -146,7 +158,7 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
 
     // 6. Back to Ringkasan Bento + screenshot desktop
     await bizSub.getByRole("button", { name: "Ringkasan" }).click();
-    await expect(page.getByRole("heading", { name: "Bakso Suka Rasa" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
     await expect(page.getByText("Daging Sapi Segar").first()).toBeVisible();
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: "/tmp/ms-master-1440.png", fullPage: true });
