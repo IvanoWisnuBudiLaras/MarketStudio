@@ -157,10 +157,12 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     });
     const wsA1 = await page.getByRole("combobox", { name: "Ruang kerja" }).inputValue();
 
-    // Create second workspace A2 for Account A while in Business Studio
+    // Create second workspace A2 for Account A while in Business Studio (Pengaturan)
+    await page.getByRole("button", { name: "Pengaturan" }).click();
     await page.locator("details summary", { hasText: "Buat profil usaha" }).click();
-    await page.getByLabel("Nama usaha").fill("Roti A2");
-    await page.getByRole("button", { name: "Buat ruang kerja" }).click();
+    const createWsPanel = page.locator("details", { hasText: "Buat profil usaha" });
+    await createWsPanel.getByLabel("Nama usaha").fill("Roti A2");
+    await createWsPanel.getByRole("button", { name: "Buat ruang kerja" }).click();
     await expect(page.getByRole("combobox", { name: "Ruang kerja" }).locator("option")).toHaveCount(2);
 
     // Switch back to Workspace A1 explicitly
