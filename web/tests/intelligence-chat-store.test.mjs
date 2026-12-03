@@ -255,7 +255,9 @@ test("partition isolation: accounts, workspaces, delete guard, clear active part
   assert.deepEqual(listB1.map((c) => c.id), ["c_b1"]);
 
   // Cross-partition delete must not delete or advance generation
-  const crossGen = await store.deleteConversation("c_a1_new", "usr_b", "ws_1");
+  const crossGen = await store.deleteConversation("c_a1_new", "usr_b", "ws_1", {
+    expectedGeneration: 0,
+  });
   assert.equal(crossGen, 0);
   assert.equal((await store.listConversations("usr_a", "ws_1")).length, 2);
 
@@ -413,8 +415,20 @@ test("two-connection cross-tab individual delete prevents resurrection without b
 
   const state1 = await conn1.loadPartition("usr_a", "ws_1");
 
-  const genAfterDelete = await conn2.deleteConversation("c_del", "usr_a", "ws_1");
+  const genAfterDelete = await conn2.deleteConversation("c_del", "usr_a", "ws_1", {
+    expectedGeneration: 0,
+  });
   assert.equal(genAfterDelete, 1);
+
+  // Stale delete of c_keep from conn1 at expectedGeneration=0 must ALSO fail CAS without mutating c_keep or adopting gen
+  await assert.rejects(
+    () =>
+      conn1.deleteConversation("c_keep", "usr_a", "ws_1", {
+        expectedGeneration: state1.generation,
+      }),
+    (err) => err instanceof StalePartitionError && err.currentGeneration === 1,
+  );
+  assert.deepEqual((await conn2.listConversations("usr_a", "ws_1")).map((c) => c.id), ["c_keep"]);
 
   await assert.rejects(
     () =>
@@ -444,7 +458,7 @@ test("regression (>100 deletes): stale writer cannot resurrect conversation A af
   assert.equal(loadedConn1.generation, 0);
 
   // Conn 2 deletes A, then creates and deletes 105 new conversations in the same partition
-  let gen = await conn2.deleteConversation("conv_A", "usr_a", "ws_1");
+  let gen = await conn2.deleteConversation("conv_A", "usr_a", "ws_1", { expectedGeneration: 0 });
   assert.equal(gen, 1);
 
   for (let i = 0; i < 105; i += 1) {
@@ -452,7 +466,7 @@ test("regression (>100 deletes): stale writer cannot resurrect conversation A af
     await conn2.saveConversation(makeConv({ id: tempId, accountId: "usr_a", workspaceId: "ws_1" }), {
       expectedGeneration: gen,
     });
-    gen = await conn2.deleteConversation(tempId, "usr_a", "ws_1");
+    gen = await conn2.deleteConversation(tempId, "usr_a", "ws_1", { expectedGeneration: gen });
   }
   assert.equal(gen, 106);
 

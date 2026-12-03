@@ -406,6 +406,48 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await page.getByRole("button", { name: "Intelligence Studio" }).click();
     await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
     await expect(chatPanel.getByText("Jawaban untuk: Percakapan baru pasca clear")).toBeVisible();
+
+    // 5c. Two-tab cross-tab delete race (Atlas repro):
+    // Tab 1 and Tab 2 both load X and Y at generation g; Tab 2 deletes X;
+    // Tab 1 (still seeing X+Y) deletes Y -> CAS rejects & resyncs, X is gone and cannot be continued or resurrected.
+    await chatPanel.getByRole("button", { name: "Bersihkan riwayat" }).click();
+    await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+
+    await input.fill("Percakapan X");
+    await chatPanel.getByRole("button", { name: "Kirim" }).click();
+    await expect(chatPanel.getByText("Jawaban untuk: Percakapan X")).toBeVisible();
+
+    await chatPanel.getByRole("button", { name: "Percakapan baru" }).click();
+    await input.fill("Percakapan Y");
+    await chatPanel.getByRole("button", { name: "Kirim" }).click();
+    await expect(chatPanel.getByText("Jawaban untuk: Percakapan Y")).toBeVisible();
+    await expect(chatPanel.getByText("Riwayat lokal (2/30)")).toBeVisible();
+
+    // Reload Tab 2 so both tabs hold X and Y at generation g
+    await tab2.reload();
+    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(tab2Panel.getByText("Riwayat lokal (2/30)")).toBeVisible();
+
+    // Tab 2 deletes X (generation g -> g+1)
+    await tab2Panel.getByRole("button", { name: "Hapus percakapan Percakapan X" }).click();
+    await expect(tab2Panel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+
+    // Tab 1 (still holding stale X+Y at generation g) deletes Y -> CAS rejects and resyncs Tab 1 to [Y]
+    await chatPanel.getByRole("button", { name: "Hapus percakapan Percakapan Y" }).click();
+    await expect(chatPanel.getByTestId("chat-storage-error")).toContainText("berubah atau dibersihkan di tab lain");
+    await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+    await expect(chatPanel.getByRole("button", { name: "Percakapan X", exact: true })).toHaveCount(0);
+    await expect(chatPanel.getByRole("button", { name: "Percakapan Y", exact: true })).toBeVisible();
+
+    // Tab 1 (now synced to g+1) deletes Y cleanly, and Tab 2 reload confirms X and Y are gone
+    await chatPanel.getByRole("button", { name: "Hapus percakapan Percakapan Y" }).click();
+    await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+    await tab2.reload();
+    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+    await expect(tab2Panel.getByText("Percakapan X")).toHaveCount(0);
     await tab2.close();
 
     // 6. Storage error handling keeps in-memory chat working

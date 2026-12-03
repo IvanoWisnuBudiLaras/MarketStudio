@@ -32,6 +32,10 @@ export type SaveConversationOptions = {
   expectedGeneration: number;
 };
 
+export type DeleteConversationOptions = {
+  expectedGeneration: number;
+};
+
 type PartitionMetaRecord = {
   partitionKey: string;
   accountId: string;
@@ -57,7 +61,12 @@ export type IntelligenceChatStore = {
     conversation: StoredChatConversation,
     options: SaveConversationOptions,
   ) => Promise<StoredChatConversation>;
-  deleteConversation: (id: string, accountId: string, workspaceId: string) => Promise<number>;
+  deleteConversation: (
+    id: string,
+    accountId: string,
+    workspaceId: string,
+    options: DeleteConversationOptions,
+  ) => Promise<number>;
   clearPartition: (accountId: string, workspaceId: string) => Promise<number>;
 };
 
@@ -434,11 +443,23 @@ export function createIntelligenceChatStore(
     id: string,
     accountId: string,
     workspaceId: string,
+    options: DeleteConversationOptions,
   ): Promise<number> {
-    if (!id || !isValidPartitionKey(accountId, workspaceId)) return 0;
+    if (
+      !options ||
+      typeof options.expectedGeneration !== "number" ||
+      !Number.isInteger(options.expectedGeneration) ||
+      options.expectedGeneration < 0
+    ) {
+      throw new Error(
+        "Generasi partisi (expectedGeneration) wajib disertakan saat menghapus percakapan.",
+      );
+    }
+    if (!id || !isValidPartitionKey(accountId, workspaceId)) return options.expectedGeneration;
     const safeAccount = accountId.trim();
     const safeWorkspace = workspaceId.trim();
     const partKey = makePartitionKey(safeAccount, safeWorkspace);
+    const expectedGeneration = options.expectedGeneration;
     const db = await openDb();
     try {
       return await new Promise<number>((resolve, reject) => {
@@ -449,24 +470,31 @@ export function createIntelligenceChatStore(
         const convStore = tx.objectStore(CHAT_HISTORY_STORE_NAME);
         const metaStore = tx.objectStore(CHAT_HISTORY_PARTITION_META_STORE_NAME);
 
-        let nextGeneration = 0;
+        let nextGeneration = expectedGeneration;
+        let rejectionError: Error | null = null;
 
-        const getReq = convStore.get(id);
-        getReq.onsuccess = () => {
-          const existing = getReq.result as StoredChatConversation | undefined;
-          const deleted =
-            !!existing &&
-            existing.accountId === safeAccount &&
-            existing.workspaceId === safeWorkspace;
-          if (deleted) {
-            convStore.delete(id);
+        const metaReq = metaStore.get(partKey);
+        metaReq.onsuccess = () => {
+          const meta = normalizePartitionMeta(metaReq.result, partKey, safeAccount, safeWorkspace);
+          if (meta.generation !== expectedGeneration) {
+            rejectionError = new StalePartitionError(
+              "Riwayat percakapan pada workspace ini telah berubah atau dibersihkan di tab lain. Tampilan disinkronkan ulang.",
+              meta.generation,
+            );
+            tx.abort();
+            return;
           }
 
-          const metaReq = metaStore.get(partKey);
-          metaReq.onsuccess = () => {
-            const meta = normalizePartitionMeta(metaReq.result, partKey, safeAccount, safeWorkspace);
-            nextGeneration = deleted ? meta.generation + 1 : meta.generation;
+          const getReq = convStore.get(id);
+          getReq.onsuccess = () => {
+            const existing = getReq.result as StoredChatConversation | undefined;
+            const deleted =
+              !!existing &&
+              existing.accountId === safeAccount &&
+              existing.workspaceId === safeWorkspace;
             if (deleted) {
+              convStore.delete(id);
+              nextGeneration = meta.generation + 1;
               metaStore.put({
                 partitionKey: partKey,
                 accountId: safeAccount,
@@ -480,9 +508,13 @@ export function createIntelligenceChatStore(
 
         tx.oncomplete = () => resolve(nextGeneration);
         tx.onerror = () =>
-          reject(tx.error ?? new Error("Gagal menghapus percakapan dari IndexedDB."));
+          reject(
+            rejectionError ?? tx.error ?? new Error("Gagal menghapus percakapan dari IndexedDB."),
+          );
         tx.onabort = () =>
-          reject(tx.error ?? new Error("Penghapusan percakapan dibatalkan."));
+          reject(
+            rejectionError ?? tx.error ?? new Error("Penghapusan percakapan dibatalkan."),
+          );
       });
     } finally {
       db.close();

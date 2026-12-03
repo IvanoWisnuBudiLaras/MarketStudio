@@ -84,6 +84,7 @@ export function IntelligenceChatPanel({
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(hasValidPartition);
+  const [mutatingHistory, setMutatingHistory] = useState(false);
   const [storageError, setStorageError] = useState("");
   const [modelStatus, setModelStatus] = useState<ChatModelStatus | null>(null);
   const [modelStatusError, setModelStatusError] = useState("");
@@ -259,6 +260,7 @@ export function IntelligenceChatPanel({
     setActiveConversationId(nextId("chat"));
     setInput("");
     setIsStreaming(false);
+    setMutatingHistory(false);
     setStorageError("");
 
     if (!hasValidPartition) {
@@ -527,7 +529,7 @@ export function IntelligenceChatPanel({
   }
 
   function handleSend(rawText?: string) {
-    if (isStreaming || loadingHistory || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || mutatingHistory || !hasValidPartition) return;
     const text = (rawText ?? input).trim();
     if (!text) return;
 
@@ -585,7 +587,7 @@ export function IntelligenceChatPanel({
   }
 
   function handleRetry(failedAssistantId: string) {
-    if (isStreaming || loadingHistory || !hasValidPartition || !activeConversation) return;
+    if (isStreaming || loadingHistory || mutatingHistory || !hasValidPartition || !activeConversation) return;
     const idx = activeConversation.messages.findIndex((m) => m.id === failedAssistantId);
     if (idx <= 0) return;
 
@@ -617,52 +619,72 @@ export function IntelligenceChatPanel({
   }
 
   function handleNewConversation() {
-    if (isStreaming || loadingHistory || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || mutatingHistory || !hasValidPartition) return;
     setActiveConversationId(nextId("chat"));
     setInput("");
   }
 
   function handleSelectConversation(convId: string) {
-    if (isStreaming || loadingHistory || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || mutatingHistory || !hasValidPartition) return;
     setActiveConversationId(convId);
     setInput("");
   }
 
   async function handleDeleteConversation(convId: string) {
-    if (isStreaming || loadingHistory || !hasValidPartition) return;
-    deletedConvIdsRef.current.add(convId);
+    if (isStreaming || loadingHistory || mutatingHistory || !hasValidPartition) return;
 
     const reqPartition = partitionKey;
     const reqAccount = safeAccountId;
     const reqWorkspace = safeWorkspaceId;
+    const reqGeneration = partitionGenerationRef.current;
 
+    setMutatingHistory(true);
     try {
-      const nextGeneration = await store.deleteConversation(convId, reqAccount, reqWorkspace);
-      if (mountedRef.current && activePartitionRef.current === reqPartition) {
-        partitionGenerationRef.current = nextGeneration;
-        setStorageError("");
+      const nextGeneration = await store.deleteConversation(convId, reqAccount, reqWorkspace, {
+        expectedGeneration: reqGeneration,
+      });
+      if (!mountedRef.current || activePartitionRef.current !== reqPartition) return;
+      deletedConvIdsRef.current.add(convId);
+      partitionGenerationRef.current = nextGeneration;
+      setStorageError("");
+      const remaining = conversationsRef.current.filter((item) => item.id !== convId);
+      setConversationsSync(remaining);
+      if (activeConversationId === convId) {
+        setActiveConversationId(remaining[0]?.id ?? nextId("chat"));
       }
     } catch (err) {
-      if (mountedRef.current && activePartitionRef.current === reqPartition) {
+      if (!mountedRef.current || activePartitionRef.current !== reqPartition) return;
+      if (err instanceof StalePartitionError) {
+        partitionGenerationRef.current = err.currentGeneration;
+        await syncPartitionFromStore({
+          reqAccountId: reqAccount,
+          reqWorkspaceId: reqWorkspace,
+          reqPartition,
+          staleMessage: err.message,
+        });
+      } else {
+        deletedConvIdsRef.current.add(convId);
         setStorageError(
           formatStorageError(
             err,
             "Gagal menghapus percakapan dari IndexedDB. Perubahan tetap berlaku di sesi ini.",
           ),
         );
+        const remaining = conversationsRef.current.filter((item) => item.id !== convId);
+        setConversationsSync(remaining);
+        if (activeConversationId === convId) {
+          setActiveConversationId(remaining[0]?.id ?? nextId("chat"));
+        }
       }
-    }
-
-    if (!mountedRef.current || activePartitionRef.current !== reqPartition) return;
-    const remaining = conversationsRef.current.filter((item) => item.id !== convId);
-    setConversationsSync(remaining);
-    if (activeConversationId === convId) {
-      setActiveConversationId(remaining[0]?.id ?? nextId("chat"));
+    } finally {
+      if (mountedRef.current && activePartitionRef.current === reqPartition) {
+        setMutatingHistory(false);
+      }
     }
   }
 
   async function handleClearPartition() {
-    if (isStreaming || loadingHistory || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || mutatingHistory || !hasValidPartition) return;
     const reqPartition = partitionKey;
     const reqAccount = safeAccountId;
     const reqWorkspace = safeWorkspaceId;
@@ -671,20 +693,23 @@ export function IntelligenceChatPanel({
       deletedConvIdsRef.current.add(c.id);
     }
 
+    setMutatingHistory(true);
     try {
       const nextGeneration = await store.clearPartition(reqAccount, reqWorkspace);
-      if (mountedRef.current && activePartitionRef.current === reqPartition) {
-        partitionGenerationRef.current = nextGeneration;
-        setStorageError("");
-      }
+      if (!mountedRef.current || activePartitionRef.current !== reqPartition) return;
+      partitionGenerationRef.current = nextGeneration;
+      setStorageError("");
     } catch (err) {
+      if (!mountedRef.current || activePartitionRef.current !== reqPartition) return;
+      setStorageError(
+        formatStorageError(
+          err,
+          "Gagal membersihkan riwayat lokal di IndexedDB. Daftar chat sesi ini telah dikosongkan.",
+        ),
+      );
+    } finally {
       if (mountedRef.current && activePartitionRef.current === reqPartition) {
-        setStorageError(
-          formatStorageError(
-            err,
-            "Gagal membersihkan riwayat lokal di IndexedDB. Daftar chat sesi ini telah dikosongkan.",
-          ),
-        );
+        setMutatingHistory(false);
       }
     }
 
@@ -705,6 +730,8 @@ export function IntelligenceChatPanel({
       handleSend();
     }
   }
+
+  const actionsDisabled = isStreaming || loadingHistory || mutatingHistory || !hasValidPartition;
 
   return (
     <Panel title="Asisten Chat Intelligence (Read-Only)">
@@ -746,7 +773,7 @@ export function IntelligenceChatPanel({
               <button
                 type="button"
                 className="btn-secondary !text-xs !px-2.5 !py-1.5"
-                disabled={isStreaming || loadingHistory || !hasValidPartition}
+                disabled={actionsDisabled}
                 onClick={handleNewConversation}
               >
                 <MessageSquarePlus size={14} aria-hidden />
@@ -755,9 +782,7 @@ export function IntelligenceChatPanel({
               <button
                 type="button"
                 className="btn-secondary !text-xs !px-2.5 !py-1.5"
-                disabled={
-                  isStreaming || loadingHistory || !hasValidPartition || conversations.length === 0
-                }
+                disabled={actionsDisabled || conversations.length === 0}
                 onClick={handleClearPartition}
               >
                 <Trash2 size={14} aria-hidden />
@@ -788,7 +813,7 @@ export function IntelligenceChatPanel({
                     <button
                       type="button"
                       aria-pressed={isActive}
-                      disabled={isStreaming || loadingHistory || !hasValidPartition}
+                      disabled={actionsDisabled}
                       onClick={() => handleSelectConversation(conv.id)}
                       className="!bg-transparent !border-0 !text-inherit !font-medium !px-2.5 !py-1.5 min-w-0 max-w-[200px] sm:max-w-[240px] truncate text-left"
                       title={conv.title}
@@ -799,7 +824,7 @@ export function IntelligenceChatPanel({
                       type="button"
                       aria-label={`Hapus percakapan ${conv.title}`}
                       title={`Hapus percakapan ${conv.title}`}
-                      disabled={isStreaming || loadingHistory || !hasValidPartition}
+                      disabled={actionsDisabled}
                       onClick={() => handleDeleteConversation(conv.id)}
                       className="!bg-transparent !border-0 !text-[var(--text-muted)] hover:!text-[var(--danger-text)] !px-1.5 !py-1.5 shrink-0"
                     >
@@ -851,7 +876,7 @@ export function IntelligenceChatPanel({
                     key={prompt}
                     type="button"
                     className="!bg-[var(--surface)] !text-[var(--text-primary)] !border !border-[var(--border)] hover:!border-[var(--ai-accent)] !text-xs !font-medium !px-3 !py-1.5"
-                    disabled={isStreaming || loadingHistory || !hasValidPartition}
+                    disabled={actionsDisabled}
                     onClick={() => handleSend(prompt)}
                   >
                     {prompt}
@@ -942,7 +967,7 @@ export function IntelligenceChatPanel({
                         <div>
                           <button
                             type="button"
-                            disabled={isStreaming || loadingHistory}
+                            disabled={actionsDisabled}
                             onClick={() => handleRetry(msg.id)}
                             className="!text-xs !px-2.5 !py-1 !bg-[var(--surface)] !text-[var(--text-primary)] !border !border-[var(--border)]"
                           >
@@ -971,7 +996,7 @@ export function IntelligenceChatPanel({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
-              disabled={isStreaming || loadingHistory || !hasValidPartition}
+              disabled={actionsDisabled}
               className="w-full resize-y"
             />
           </label>
@@ -992,7 +1017,7 @@ export function IntelligenceChatPanel({
               ) : (
                 <button
                   type="submit"
-                  disabled={!input.trim() || loadingHistory || !hasValidPartition}
+                  disabled={!input.trim() || actionsDisabled}
                 >
                   <Send size={14} aria-hidden />
                   Kirim
