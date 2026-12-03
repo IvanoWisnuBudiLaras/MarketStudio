@@ -1350,6 +1350,7 @@ function WorkspaceView({
       <IntelligenceStudioView
         submenu={intelSub}
         workspace={workspace}
+        actorId={actorId}
         token={token}
         offerings={offerings}
         aiReview={aiReview}

@@ -42,6 +42,7 @@ export type StudioId =
 export function IntelligenceStudioView({
   submenu,
   workspace,
+  actorId,
   token,
   offerings,
   aiReview,
@@ -52,6 +53,7 @@ export function IntelligenceStudioView({
 }: {
   submenu: "ai-review" | "simulasi" | "benchmark";
   workspace: Workspace;
+  actorId: string;
   token: string;
   offerings: Offering[];
   aiReview?: AIReviewItem;
@@ -168,6 +170,7 @@ export function IntelligenceStudioView({
           <div className="col-span-8 min-w-0">
             <IntelligenceChatPanel
               workspace={workspace}
+              accountId={actorId}
               token={token}
               offerings={offerings}
             />
