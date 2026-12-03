@@ -15,6 +15,7 @@ from app.domain import DomainError
 
 MAX_CUSTOM_SHEETS = 20
 MAX_ROWS = 500
+MAX_LINKED_DATA_ROWS = MAX_ROWS - 1
 MAX_COLUMNS = 52
 MAX_TOTAL_CELLS = 10_000
 MAX_CELL_TEXT_LEN = 4096
@@ -216,13 +217,86 @@ def build_ringkasan_projection(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_linked_sheets_metadata(ringkasan_report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+_OFFERING_TYPE_LABELS: dict[str, str] = {
+    "goods": "Barang",
+    "service": "Jasa",
+    "hybrid": "Kombinasi",
+}
+
+
+def build_produk_jasa_projection(
+    offerings: list[dict[str, Any]],
+    *,
+    max_data_rows: int | None = None,
+) -> dict[str, Any]:
+    """Project authoritative BaselineService.list_offerings catalog into read-only Univer Produk & Jasa sheet."""
+    limit = MAX_LINKED_DATA_ROWS if max_data_rows is None else max_data_rows
+    columns = list(LINKED_SHEET_DEFS[1]["columns"])
+    total_rows = len(offerings)
+    truncated = total_rows > limit
+    visible_offerings = offerings[:limit] if truncated else offerings
+
+    cell_data: dict[str, dict[str, dict[str, Any]]] = {
+        "0": {str(idx): _text_cell(col) for idx, col in enumerate(columns)}
+    }
+    for row_idx, item in enumerate(visible_offerings, start=1):
+        offering_type_raw = str(item["offering_type"])
+        jenis = _OFFERING_TYPE_LABELS.get(offering_type_raw, offering_type_raw)
+        cost_source = item.get("cost_source")
+        wa_unit_cost = item.get("wa_unit_cost_idr")
+        service_cost = item.get("service_cost_idr")
+        unit_cost = item.get("unit_cost_idr")
+
+        if cost_source == "inventory_wa" and wa_unit_cost is not None:
+            hpp_cell = _number_cell(int(wa_unit_cost))
+        elif cost_source == "service_input" and service_cost is not None:
+            hpp_cell = _text_cell(f"Estimasi jasa: {int(service_cost)}")
+        elif cost_source == "hybrid" and unit_cost is not None:
+            hpp_cell = _text_cell(f"Estimasi (WA+Jasa): {int(unit_cost)}")
+        else:
+            hpp_cell = _text_cell("Belum tersedia")
+
+        status_label = "Arsip" if item.get("is_archived") or item.get("status") == "archived" else "Aktif"
+        cell_data[str(row_idx)] = {
+            "0": _text_cell(str(item["offering_id"])),
+            "1": _text_cell(str(item["name"])),
+            "2": _text_cell(jenis),
+            "3": _text_cell(str(item["unit"])),
+            "4": hpp_cell,
+            "5": _number_cell(int(item["unit_price_idr"])),
+            "6": _text_cell(status_label),
+        }
+
+    result: dict[str, Any] = {
+        "materialized": True,
+        "rowCount": max(20, len(visible_offerings) + 1),
+        "columnCount": len(columns),
+        "cellData": cell_data,
+        "total_rows": total_rows,
+        "returned_rows": len(visible_offerings),
+        "truncated": truncated,
+    }
+    if truncated:
+        result["max_rows"] = limit
+        result["limit_notice"] = (
+            f"Menampilkan {len(visible_offerings)} dari {total_rows} item katalog "
+            f"(batas {limit} baris)."
+        )
+    return result
+
+
+def build_linked_sheets_metadata(
+    ringkasan_report: dict[str, Any] | None = None,
+    offerings: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Return fresh server-owned read-only descriptors for linked business sheets."""
     sheets: list[dict[str, Any]] = []
     for item in LINKED_SHEET_DEFS:
         entry = {**item, "columns": list(item["columns"])}
         if item["id"] == "ringkasan" and ringkasan_report is not None:
             entry.update(build_ringkasan_projection(ringkasan_report))
+        elif item["id"] == "produk-jasa" and offerings is not None:
+            entry.update(build_produk_jasa_projection(offerings))
         sheets.append(entry)
     return sheets
 
@@ -511,6 +585,7 @@ def register_workbook_routes(
                 (workspace_id,),
             ).fetchone()
         report = service.get_daily_report(workspace_id, principal, date_str=date_param)
+        offerings = service.list_offerings(workspace_id, principal)
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0
         return reply_fn(
@@ -518,7 +593,7 @@ def register_workbook_routes(
             200,
             item={
                 "workbook": workbook_data,
-                "linked_sheets": build_linked_sheets_metadata(report),
+                "linked_sheets": build_linked_sheets_metadata(report, offerings),
                 "linked_projections_status": "partial",
                 "revision": revision,
                 "can_edit": role == "owner",
