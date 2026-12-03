@@ -36,6 +36,7 @@ import {
 import { ActionForm, idr } from "./business-submenus";
 import { IntelligenceWorkspace } from "./intelligence/intelligence-workspace";
 import { HelpTip } from "./glossary";
+import { IntelligenceChatPanel } from "./intelligence-chat";
 import { Panel } from "./panel";
 import { THEME_PRESETS, type ThemeMode, useTheme } from "./theme";
 
@@ -51,6 +52,7 @@ export type StudioId =
 export function IntelligenceStudioView({
   submenu,
   workspace,
+  actorId,
   token,
   offerings,
   aiReview,
@@ -61,6 +63,7 @@ export function IntelligenceStudioView({
 }: {
   submenu: "ai-review" | "simulasi" | "benchmark";
   workspace: Workspace;
+  actorId: string;
   token: string;
   offerings: Offering[];
   aiReview?: AIReviewItem;
@@ -379,11 +382,13 @@ export function IntelligenceStudioView({
 export function CreativeStudioView({
   submenu,
   workspace,
+  actorId,
   token,
   offerings,
 }: {
   submenu: "aset" | "draft";
   workspace: Workspace;
+  actorId: string;
   token: string;
   offerings: Offering[];
 }) {
@@ -485,7 +490,10 @@ export function CreativeStudioView({
           )}
         </Panel>
       ) : (
-        <div className="bento-grid-12">
+        <div className="grid gap-5">
+          <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} />
+
+          <div className="bento-grid-12">
           <div className="col-span-5">
             <Panel title="Buat Draft Poster Promosi">
               {loading ? (
@@ -570,6 +578,7 @@ export function CreativeStudioView({
                 <img src={previewUrl} alt="Pratinjau poster draft" className="max-w-full rounded-xl border border-[var(--border)]" />
               </Panel>
             )}
+          </div>
           </div>
         </div>
       )}

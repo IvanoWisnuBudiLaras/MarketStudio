@@ -42,8 +42,23 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
   const [syncState, setSyncState] = useState<SpreadsheetSyncState>("not_integrated");
   const [exportState, setExportState] = useState<SpreadsheetExportState>("idle");
 
+  const apiPath = toWorkbookApiPath(path);
+  const legacyPath = toLegacyWorksheetApiPath(path);
+  const isLegacyMode = legacyModeForPath === apiPath;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
+    const sessionId = ++sessionSeqRef.current;
+    activeSessionRef.current = sessionId;
+    const isCurrent = () => active && activeSessionRef.current === sessionId;
+
     let dispose: (() => void) | undefined;
     const container = document.createElement("div");
     container.style.height = "100%";

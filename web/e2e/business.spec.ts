@@ -90,6 +90,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     };
     await openWorksheet();
     await expect(page.getByLabel("Referensi laporan")).toHaveText(/Omzet Rp\s?0 ·/);
+    expect(sql(db, "SELECT COUNT(*) FROM v3_workbooks")).toBe("[(0,)]");
     expect(sql(db, "SELECT COUNT(*) FROM v3_worksheets")).toBe("[(0,)]");
     const openBusiness = async () => {
       await page.getByRole("link", { name: "Business Studio", exact: true }).click();
@@ -186,7 +187,8 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     await page.keyboard.insertText("Target stok 12 kg");
     await page.getByRole("button", { name: "Simpan lembar kerja" }).click();
     await expect(page.getByText("Lembar kerja tersimpan.")).toBeVisible();
-    expect(sql(db, "SELECT cells_json FROM v3_worksheets")).toContain("Target stok 12 kg");
+    expect(sql(db, "SELECT workbook_json FROM v3_workbooks")).toContain("Target stok 12 kg");
+    expect(sql(db, "SELECT COUNT(*) FROM v3_worksheets")).toBe("[(0,)]");
 
     await page.reload();
     await expect(page).toHaveURL(`${origin}/worksheet`);
