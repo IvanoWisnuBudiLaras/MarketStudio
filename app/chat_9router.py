@@ -19,6 +19,7 @@ from app.ai_review import (
     _UNSAFE_TAGS_PATTERN,
     build_metric_snapshot,
     get_9router_api_key,
+    is_public_mode,
     resolve_9router_endpoint_url,
 )
 from app.domain import DomainError
@@ -145,6 +146,8 @@ def resolve_configured_chat_model() -> str:
 
 def list_chat_models() -> dict[str, Any]:
     """Return configured local 9Router chat model metadata without exposing secrets."""
+    if is_public_mode():
+        return {"object": "list", "configured": False, "data": []}
     model = resolve_configured_chat_model()
     if not model:
         return {"object": "list", "configured": False, "data": []}
@@ -171,6 +174,8 @@ def _resolve_chat_timeout_seconds() -> float:
 
 def require_configured_9router_chat() -> tuple[str, str, str, float]:
     """Resolve and validate server-only 9Router chat config; fail closed when incomplete."""
+    if is_public_mode():
+        raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
     model = resolve_configured_chat_model()
     if not model:
         raise DomainError(

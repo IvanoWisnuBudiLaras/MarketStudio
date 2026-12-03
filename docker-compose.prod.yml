@@ -1,8 +1,21 @@
+# VPS production compose: Python/FastAPI backend only (Next.js runs on Vercel).
+# Keep MARKETSTUDIO_ENV=production fail-closed until production auth is available.
 services:
   backend:
+    container_name: ${MARKETSTUDIO_BACKEND_CONTAINER:-marketstudio-backend}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    image: marketstudio-backend:v3-pg
     environment:
-      MARKETSTUDIO_ENV: production
-  frontend:
-    command: npm run start
-    environment:
-      NODE_ENV: production
+      - MARKETSTUDIO_ENV=production
+      - MARKETSTUDIO_PUBLIC_MODE=1
+      - MARKETSTUDIO_DB_BACKEND=postgres
+      - DATABASE_URL=${DATABASE_URL:-}
+      - DIRECT_DATABASE_URL=${DIRECT_DATABASE_URL:-}
+      - MARKETSTUDIO_PG_SSLMODE=${MARKETSTUDIO_PG_SSLMODE:-require}
+      - MARKETSTUDIO_AUTO_MIGRATE=0
+      - PYTHONPATH=/app
+    ports:
+      - "127.0.0.1:${MARKETSTUDIO_API_PORT:-8101}:8101"
+    restart: unless-stopped

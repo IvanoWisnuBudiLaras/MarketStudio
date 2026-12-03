@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException
 
+from app.ai_review import is_public_mode
 from app.chat_9router import (
     chat_9router_completion,
     format_sse_event,
@@ -979,8 +980,16 @@ def create_creative_draft(request: Request, workspace_id: str, principal: str = 
     return reply(request, status, item=result)
 
 
+def _require_local_ai() -> None:
+    env = (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower()
+    if env not in {"development", "test"} or is_public_mode():
+        raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+
+
 @app.post("/v1/workspaces/{workspace_id}/creative-drafts/caption", response_model=Item, status_code=201)
 def create_caption_draft(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    if data.get("mode", "ai") != "manual":
+        _require_local_ai()
     _require_write_role(request.app.state.service, workspace_id, principal)
     status, result = request.app.state.service.create_caption_draft(
         workspace_id, principal, data, request.headers.get("idempotency-key")
@@ -1021,6 +1030,7 @@ def unpublish_catalog(request: Request, workspace_id: str, principal: str = Depe
 @app.post("/v1/workspaces/{workspace_id}/reports/daily/ai-review", response_model=Item, status_code=200,
           openapi_extra=body_schema("date", "stub_mode", "timeout_seconds"))
 def daily_ai_review(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_local_ai()
     result = request.app.state.service.run_daily_ai_review(
         workspace_id, actor_id=principal, payload=data
     )
@@ -1029,6 +1039,7 @@ def daily_ai_review(request: Request, workspace_id: str, principal: str = Depend
 
 @app.get("/v1/workspaces/{workspace_id}/ai-review/config", response_model=Item)
 def ai_review_config(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    _require_local_ai()
     result = request.app.state.service.get_ai_review_config(
         workspace_id, actor_id=principal
     )
@@ -1037,6 +1048,7 @@ def ai_review_config(request: Request, workspace_id: str, principal: str = Depen
 
 @app.get("/v1/models/image")
 def image_models(request: Request, principal: str = Depends(actor)):
+    _require_local_ai()
     return reply(request, 200, **list_image_models())
 
 
@@ -1052,6 +1064,7 @@ def generate_workspace_image(
     principal: str = Depends(actor),
     data: dict = Depends(payload),
 ):
+    _require_local_ai()
     _require_write_role(request.app.state.service, workspace_id, principal)
     result = generate_9router_image(data)
     return reply(request, 200, item=result)
@@ -1063,6 +1076,7 @@ def _queue_get_poll(event_queue: queue.Queue[tuple[str, Any]]) -> tuple[str, Any
 
 @app.get("/v1/models/chat")
 def chat_models(request: Request, principal: str = Depends(actor)):
+    _require_local_ai()
     return reply(request, 200, **list_chat_models())
 
 
@@ -1077,6 +1091,7 @@ async def workspace_chat_completions(
     principal: str = Depends(actor),
     data: dict = Depends(payload),
 ):
+    _require_local_ai()
     from app.chat_9router import check_chat_rate_limit
 
     check_chat_rate_limit(principal)

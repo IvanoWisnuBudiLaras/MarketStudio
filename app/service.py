@@ -2456,8 +2456,10 @@ class BaselineService:
         workspace_id: str,
         actor_id: str | None,
     ) -> dict[str, Any]:
-        from app.ai_review import get_ai_provider_config_status
+        from app.ai_review import get_ai_provider_config_status, is_public_mode
 
+        if is_public_mode():
+            raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
         with self._tx() as conn:
             self._assert_workspace_access(conn, workspace_id, actor_id)
         return {
@@ -2472,7 +2474,10 @@ class BaselineService:
         payload: dict[str, Any] | None = None,
         provider_callable: Any = None,
     ) -> dict[str, Any]:
-        from app.ai_review import STUB_MODES, execute_ai_review
+        from app.ai_review import STUB_MODES, execute_ai_review, is_public_mode
+
+        if is_public_mode():
+            raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
 
         with self._tx() as conn:
             self._assert_workspace_access(conn, workspace_id, actor_id)
@@ -2553,6 +2558,10 @@ class BaselineService:
         self, workspace_id: str, actor_id: str, asset_id: str, payload: dict[str, Any],
         *, provider: ImageProvider | None = None,
     ) -> dict[str, Any]:
+        from app.ai_review import is_public_mode
+
+        if is_public_mode():
+            raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
         with self._tx(immediate=True) as conn:
             self._assert_poster_access(conn, workspace_id, actor_id)
             if not isinstance(payload, dict) or set(payload) != {"offering_id", "style"}:
@@ -2986,6 +2995,11 @@ class BaselineService:
         asset_id = payload.get("asset_id")
         tone = payload.get("tone")
         mode = payload.get("mode", "ai")
+        if mode == "ai":
+            from app.ai_review import is_public_mode
+
+            if is_public_mode():
+                raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
         with self._tx() as conn:
             self._assert_poster_access(conn, workspace_id, actor_id)
             if (not isinstance(offering_id, str) or not offering_id
