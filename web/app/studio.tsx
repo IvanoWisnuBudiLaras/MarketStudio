@@ -985,6 +985,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
               <WorkspaceView
                 key={workspace.workspace_id}
                 workspace={workspace}
+                actorId={session.actor_id}
                 userName={displayName}
                 token={session.token}
                 write={write}
@@ -1159,6 +1160,7 @@ export default function Studio({ destination }: { destination: "business" | "wor
 
 function WorkspaceView({
   workspace,
+  actorId,
   userName,
   token,
   write,
@@ -1175,6 +1177,7 @@ function WorkspaceView({
   onWorkspaceCreated,
 }: {
   workspace: Workspace;
+  actorId: string;
   userName: string;
   token: string;
   write: (path: string, body: object) => Promise<void>;
@@ -1363,6 +1366,7 @@ function WorkspaceView({
       <CreativeStudioView
         submenu={creativeSub}
         workspace={workspace}
+        actorId={actorId}
         token={token}
         offerings={offerings}
       />

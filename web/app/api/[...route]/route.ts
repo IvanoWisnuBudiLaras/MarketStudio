@@ -1,18 +1,21 @@
 import type { NextRequest } from "next/server";
 
 const routes = {
-  GET: /^(?:models\/chat|workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
+  GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
   PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|profile)$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|chat\/completions|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|catalog\/(?:preview|publish|unpublish)))?)$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|chat\/completions|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)))?)$/,
 };
 const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/chat\/completions$/;
+const IMAGE_GENERATION_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/images\/generations$/;
 const DEFAULT_PROXY_TIMEOUT_MS = 15000;
 const DEFAULT_CHAT_TIMEOUT_MS = 65000;
+const DEFAULT_IMAGE_TIMEOUT_MS = 65000;
 const MIN_CHAT_TIMEOUT_MS = 1000;
 const MAX_CHAT_TIMEOUT_MS = 65000;
 const noStore = { "Cache-Control": "no-store" };
 
-function resolveProxyTimeoutMs(isChatStream: boolean): number {
+function resolveProxyTimeoutMs(isChatStream: boolean, isImageGeneration: boolean): number {
+  if (isImageGeneration) return DEFAULT_IMAGE_TIMEOUT_MS;
   if (!isChatStream) return DEFAULT_PROXY_TIMEOUT_MS;
   const raw = (process.env.MARKETSTUDIO_CHAT_TIMEOUT_MS ?? "").trim();
   if (!/^\d+$/.test(raw)) return DEFAULT_CHAT_TIMEOUT_MS;
@@ -99,7 +102,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
 
   const host = process.env.MARKETSTUDIO_V3_API_HOST ?? "127.0.0.1";
   const isChatStream = method === "POST" && CHAT_STREAM_ROUTE.test(path);
-  const timeoutMs = resolveProxyTimeoutMs(isChatStream);
+  const isImageGeneration = method === "POST" && IMAGE_GENERATION_ROUTE.test(path);
+  const timeoutMs = resolveProxyTimeoutMs(isChatStream, isImageGeneration);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
   try {
     const upstream = await fetch(
