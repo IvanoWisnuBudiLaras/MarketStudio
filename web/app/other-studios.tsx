@@ -27,6 +27,7 @@ import { AIReviewPanel, ActionForm, idr } from "./business-submenus";
 import { CreativeImageStudio } from "./creative-image-studio";
 import { HelpTip } from "./glossary";
 import { IntelligenceChatPanel } from "./intelligence-chat";
+import { IntelligenceSplitWorkspace } from "./intelligence-split";
 import { Panel } from "./panel";
 import { THEME_PRESETS, type ThemeMode, useTheme } from "./theme";
 
@@ -166,16 +167,18 @@ export function IntelligenceStudioView({
       </div>
 
       {submenu === "ai-review" && (
-        <div className="bento-grid-12">
-          <div className="col-span-8 min-w-0">
+        <IntelligenceSplitWorkspace
+          accountId={actorId}
+          workspaceId={workspace.workspace_id}
+          primary={
             <IntelligenceChatPanel
               workspace={workspace}
               accountId={actorId}
               token={token}
               offerings={offerings}
             />
-          </div>
-          <div className="col-span-4 min-w-0">
+          }
+          secondary={
             <AIReviewPanel
               review={aiReview}
               loading={loadingReview}
@@ -183,8 +186,8 @@ export function IntelligenceStudioView({
               onRun={onRunAiReview}
               disabled={!hasReport}
             />
-          </div>
-        </div>
+          }
+        />
       )}
 
       {submenu === "simulasi" && (
