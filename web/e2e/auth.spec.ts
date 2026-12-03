@@ -94,7 +94,10 @@ test("production-first auth, email verification, business onboarding, and sessio
     await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
 
     // 5. Arrive at Business Studio Main Workspace
-    await expect(page.getByRole("heading", { name: "Warung Kopi Berkah" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Warung Kopi Berkah",
+    );
     await expect(page.getByRole("button", { name: "Keluar" })).toBeVisible();
 
     // 6. Sign out
@@ -105,7 +108,10 @@ test("production-first auth, email verification, business onboarding, and sessio
     await page.getByLabel("Email", { exact: true }).fill("budi.santoso@warungberkah.id");
     await page.getByLabel("Password", { exact: true }).fill("SandiAman123!");
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Warung Kopi Berkah" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Warung Kopi Berkah",
+    );
   } finally {
     await stop(backend);
     await stop(web);

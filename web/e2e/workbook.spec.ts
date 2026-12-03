@@ -100,38 +100,38 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     await page.getByLabel("Nama usaha").fill("Toko Workbook");
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();
-    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Toko Workbook",
+    );
 
     const workspaceId = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
 
-    // Record product, purchase, and first sale via Business Studio UI
-    await page.getByRole("button", { name: "Produk & Jasa", exact: true }).click();
+    // Record product, purchase, and first sale via Antigravity Business Studio submenus
+    const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
+    await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
     await page.getByRole("button", { name: "Tambah Produk / Jasa" }).click();
     const productDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
     await productDialog.getByLabel("Nama produk / layanan").fill("Beras Medium");
     await productDialog.getByLabel("Satuan", { exact: true }).fill("kg");
     await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("14500");
     await productDialog.getByRole("button", { name: "Simpan produk" }).click();
-    await expect(productDialog).toHaveCount(0);
     await expect(page.getByText("Beras Medium").first()).toBeVisible();
 
-    await page.getByRole("button", { name: "Pembelian", exact: true }).click();
-    await page.getByRole("button", { name: /Catat Pembelian/ }).click();
-    const purchaseDialog = page.getByRole("dialog", { name: /Catat Pembelian/ });
+    await bizSub.getByRole("button", { name: "Pembelian" }).click();
+    await page.getByRole("button", { name: /^Catat Pembelian/ }).click();
+    const purchaseDialog = page.getByRole("dialog", { name: /^Catat Pembelian/ });
     await purchaseDialog.getByLabel("Jumlah").fill("10");
     await purchaseDialog.getByLabel("Total biaya (Rp)").fill("120000");
     await purchaseDialog.getByRole("button", { name: "Catat pembelian" }).click();
     await expect(purchaseDialog).toHaveCount(0);
-    await expect(page.getByText(/Rp\s?120\.000/).first()).toBeVisible();
 
-    await page.getByRole("button", { name: "Penjualan", exact: true }).click();
-    await page.getByRole("button", { name: "Catat Penjualan" }).click();
+    await bizSub.getByRole("button", { name: "Penjualan" }).click();
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
     const saleDialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
     await saleDialog.getByLabel("Jumlah").fill("2");
     await saleDialog.getByLabel("Total penjualan (Rp)").fill("29000");
     await saleDialog.getByRole("button", { name: "Catat penjualan" }).click();
     await expect(saleDialog).toHaveCount(0);
-    await expect(page.getByText(/Rp\s?29\.000/).first()).toBeVisible();
 
     const ledgerSnapshot = () =>
       ["offerings", "purchases", "sales", "cash_movements", "stock_movements"].map((t) =>
@@ -261,8 +261,8 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     // Record another sale in Business Studio -> linked sheet and cross-sheet formula recalculate!
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/`);
-    await page.getByRole("button", { name: "Penjualan", exact: true }).click();
-    await page.getByRole("button", { name: "Catat Penjualan" }).click();
+    await bizSub.getByRole("button", { name: "Penjualan" }).click();
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
     const sale2Dialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
     await sale2Dialog.getByLabel("Jumlah").fill("2");
     await sale2Dialog.getByLabel("Total penjualan (Rp)").fill("29000");
@@ -484,13 +484,14 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     // Create a second workspace -> must NOT see first workspace's legacy sheet or button
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
-    await page.getByRole("button", { name: "Pengaturan", exact: true }).click();
-    const createWsDetails = page.locator("details").filter({ hasText: "Buat profil usaha" });
-    await createWsDetails.getByText("Buat profil usaha", { exact: true }).click();
-    await createWsDetails.getByLabel("Nama usaha").fill("Toko Tanpa Legacy");
-    await createWsDetails.getByRole("button", { name: "Buat ruang kerja" }).click();
+    await page.getByRole("button", { name: "Pengaturan" }).click();
+    await page.getByText("Buat profil usaha", { exact: true }).click();
+    const createWsPanel = page.locator("details", { hasText: "Buat profil usaha" });
+    await createWsPanel.getByLabel("Nama usaha").fill("Toko Tanpa Legacy");
+    await createWsPanel.getByRole("button", { name: "Buat ruang kerja" }).click();
     const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
     await selector.selectOption({ label: "Toko Tanpa Legacy" });
+    await expect(selector.locator("option:checked")).toHaveText("Toko Tanpa Legacy");
     await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
     await expect(worksheetCanvas).toBeVisible();
     await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);

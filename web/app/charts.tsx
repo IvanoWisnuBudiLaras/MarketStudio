@@ -162,7 +162,7 @@ export function SalesTrendChart({
           ) : null}
         </div>
       ) : (
-        <div className="w-full h-52">
+        <div className="w-full h-52 min-w-0 overflow-hidden">
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={chartData} margin={{ top: 12, right: 12, left: -12, bottom: 0 }}>
               <defs>
@@ -278,7 +278,7 @@ export function CashflowBarChart({
         </div>
       </div>
 
-      <div className="w-full h-52">
+      <div className="w-full h-52 min-w-0 overflow-hidden">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={chartData} margin={{ top: 12, right: 12, left: -12, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
