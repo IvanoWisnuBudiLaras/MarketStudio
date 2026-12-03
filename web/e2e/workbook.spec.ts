@@ -100,28 +100,38 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     await page.getByLabel("Nama usaha").fill("Toko Workbook");
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();
-    await expect(page.getByRole("heading", { name: "Toko Workbook" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Toko Workbook",
+    );
 
     const workspaceId = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
 
-    // Record product, purchase, and first sale
-    await page.getByLabel("Nama produk").fill("Beras Medium");
-    await page.getByLabel("Satuan", { exact: true }).fill("kg");
-    await page.getByLabel("Harga jual per satuan (Rp)").fill("14500");
-    await page.getByRole("button", { name: "Simpan produk" }).click();
+    // Record product, purchase, and first sale via Antigravity Business Studio submenus
+    const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
+    await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
+    await page.getByRole("button", { name: "Tambah Produk / Jasa" }).click();
+    const productDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
+    await productDialog.getByLabel("Nama produk / layanan").fill("Beras Medium");
+    await productDialog.getByLabel("Satuan", { exact: true }).fill("kg");
+    await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("14500");
+    await productDialog.getByRole("button", { name: "Simpan produk" }).click();
     await expect(page.getByText("Beras Medium").first()).toBeVisible();
 
-    const purchase = page.getByRole("heading", { name: "Pembelian tunai" }).locator("..");
-    await purchase.getByLabel("Jumlah").fill("10");
-    await purchase.getByLabel("Total biaya (Rp)").fill("120000");
-    await purchase.getByRole("button", { name: "Catat pembelian" }).click();
-    await expect(page.getByText(/Rp\s?12\.000\/kg/)).toBeVisible();
+    await bizSub.getByRole("button", { name: "Pembelian" }).click();
+    await page.getByRole("button", { name: /^Catat Pembelian/ }).click();
+    const purchaseDialog = page.getByRole("dialog", { name: /^Catat Pembelian/ });
+    await purchaseDialog.getByLabel("Jumlah").fill("10");
+    await purchaseDialog.getByLabel("Total biaya (Rp)").fill("120000");
+    await purchaseDialog.getByRole("button", { name: "Catat pembelian" }).click();
+    await expect(purchaseDialog).toHaveCount(0);
 
-    const sale = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
-    await sale.getByLabel("Jumlah").fill("2");
-    await sale.getByLabel("Total penjualan (Rp)").fill("29000");
-    await sale.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(sale.getByRole("status")).toHaveText("Tersimpan.");
+    await bizSub.getByRole("button", { name: "Penjualan" }).click();
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    const saleDialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
+    await saleDialog.getByLabel("Jumlah").fill("2");
+    await saleDialog.getByLabel("Total penjualan (Rp)").fill("29000");
+    await saleDialog.getByRole("button", { name: "Catat penjualan" }).click();
+    await expect(saleDialog).toHaveCount(0);
 
     const ledgerSnapshot = () =>
       ["offerings", "purchases", "sales", "cash_movements", "stock_movements"].map((t) =>
@@ -237,11 +247,13 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     // Record another sale in Business Studio -> linked sheet and cross-sheet formula recalculate!
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/`);
-    const sale2 = page.getByRole("heading", { name: "Penjualan tunai" }).locator("..");
-    await sale2.getByLabel("Jumlah").fill("2");
-    await sale2.getByLabel("Total penjualan (Rp)").fill("29000");
-    await sale2.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(sale2.getByRole("status")).toHaveText("Tersimpan.");
+    await bizSub.getByRole("button", { name: "Penjualan" }).click();
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    const sale2Dialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
+    await sale2Dialog.getByLabel("Jumlah").fill("2");
+    await sale2Dialog.getByLabel("Total penjualan (Rp)").fill("29000");
+    await sale2Dialog.getByRole("button", { name: "Catat penjualan" }).click();
+    await expect(sale2Dialog).toHaveCount(0);
 
     const ledgerAfterSale2 = ledgerSnapshot();
     await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
@@ -458,12 +470,14 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     // Create a second workspace -> must NOT see first workspace's legacy sheet or button
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
+    await page.getByRole("button", { name: "Pengaturan" }).click();
     await page.getByText("Buat profil usaha", { exact: true }).click();
-    await page.getByLabel("Nama usaha").fill("Toko Tanpa Legacy");
-    await page.getByRole("button", { name: "Buat ruang kerja" }).click();
+    const createWsPanel = page.locator("details", { hasText: "Buat profil usaha" });
+    await createWsPanel.getByLabel("Nama usaha").fill("Toko Tanpa Legacy");
+    await createWsPanel.getByRole("button", { name: "Buat ruang kerja" }).click();
     const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
     await selector.selectOption({ label: "Toko Tanpa Legacy" });
-    await expect(page.getByRole("heading", { name: "Toko Tanpa Legacy" })).toBeVisible();
+    await expect(selector.locator("option:checked")).toHaveText("Toko Tanpa Legacy");
     await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
     await expect(worksheetCanvas).toBeVisible();
     await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);

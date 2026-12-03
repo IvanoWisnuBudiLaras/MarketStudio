@@ -34,6 +34,7 @@ import {
   ChatMessageList,
 } from "@astryxdesign/core/Chat";
 import { ActionForm, idr } from "./business-submenus";
+import { CreativeImageStudio } from "./creative-image-studio";
 import { IntelligenceWorkspace } from "./intelligence/intelligence-workspace";
 import { HelpTip } from "./glossary";
 import { IntelligenceChatPanel } from "./intelligence-chat";

@@ -1285,7 +1285,11 @@ function WorkspaceView({
   }
 
   if (isWorksheet) {
-    return <Worksheet path={`${path}/worksheet`} token={token} />;
+    const reportSummary =
+      report && !error
+        ? `Omzet ${idr(report.revenue_idr)} · ${report.period.date} (${report.period.timezone}) · Laporan harian`
+        : undefined;
+    return <Worksheet path={`${path}/workbook`} token={token} reportSummary={reportSummary} />;
   }
 
   if (activeStudio === "intelligence") {

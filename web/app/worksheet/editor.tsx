@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import {
@@ -16,9 +16,25 @@ import { createUniver, LocaleType, type IWorkbookData } from "@univerjs/presets"
 import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import enUS from "@univerjs/preset-sheets-core/locales/en-US";
 import "@univerjs/preset-sheets-core/lib/index.css";
-import { createInitialWorkbookData, WORKSHEET_TABS } from "./sheets-schema";
+import { api, ApiError } from "../client";
 import { useTheme } from "../theme";
-import { buildUniverTheme } from "./univer-theme";
+import { buildUniverTheme, UNIVER_PRESET_PALETTES } from "./univer-theme";
+import {
+  LEGACY_SHEET_ID,
+  buildUniverLegacyWorksheet,
+  buildUniverWorkbookFromResponse,
+  collectLinkedSheetIds,
+  extractCustomWorkbookForSave,
+  extractLegacyWorksheetCells,
+  getFirstCustomSheetId,
+  hasLegacyWorksheetCells,
+  isLinkedSheetId,
+  isProtectedLinkedCommand,
+  toLegacyWorksheetApiPath,
+  toWorkbookApiPath,
+  type LegacyWorksheetDocument,
+  type WorkbookDocumentResponse,
+} from "./workbook-adapter";
 import type {
   SpreadsheetExportFormat,
   SpreadsheetExportState,
@@ -26,32 +42,132 @@ import type {
   SpreadsheetSyncState,
 } from "./types";
 
-export default function Worksheet({ path: _path, token: _token }: { path: string; token: string }) {
+type ConfirmTarget = "legacy" | "workbook" | null;
+
+const AUTOSAVE_DEBOUNCE_MS = 15_000;
+
+export default function Worksheet({
+  path,
+  token,
+  reportSummary,
+}: {
+  path: string;
+  token: string;
+  reportSummary?: string;
+}) {
   const { preset, resolvedMode } = useTheme();
   const hostRef = useRef<HTMLDivElement>(null);
   const univerApiRef = useRef<ReturnType<typeof createUniver>["univerAPI"] | null>(null);
   const snapshotRef = useRef<(() => Promise<IWorkbookData>) | null>(null);
+  const linkedIdsRef = useRef<Set<string>>(new Set());
+  const revisionRef = useRef<number>(0);
+  const savingRef = useRef(false);
+  const baselineRef = useRef("");
+  const sessionSeqRef = useRef(0);
+  const activeSessionRef = useRef(0);
+  const canEditRef = useRef(false);
+  const mountedRef = useRef(true);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const conflictRef = useRef(false);
+  const confirmSwitchRef = useRef<ConfirmTarget>(null);
+
+  const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
-  const [initError, setInitError] = useState("");
+  const [canEdit, setCanEdit] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [hasLegacy, setHasLegacy] = useState(false);
+  const [legacyProbeError, setLegacyProbeError] = useState("");
+  const [probingLegacy, setProbingLegacy] = useState(false);
+  const [confirmSwitch, setConfirmSwitch] = useState<ConfirmTarget>(null);
+  const [legacyModeForPath, setLegacyModeForPath] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [notice, setNotice] = useState("");
-
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
   const [saveState, setSaveState] = useState<SpreadsheetSaveState>("idle");
-  const revisionRef = useRef<number>(0);
   const [syncState, setSyncState] = useState<SpreadsheetSyncState>("not_integrated");
   const [exportState, setExportState] = useState<SpreadsheetExportState>("idle");
+
+  conflictRef.current = conflict;
+  confirmSwitchRef.current = confirmSwitch;
 
   const apiPath = toWorkbookApiPath(path);
   const legacyPath = toLegacyWorksheetApiPath(path);
   const isLegacyMode = legacyModeForPath === apiPath;
 
+  const clearAutosaveTimer = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = undefined;
+    }
+  }, []);
+
+  const save = useCallback(
+    async (opts?: { isAutosave?: boolean }) => {
+      clearAutosaveTimer();
+      if (savingRef.current || !snapshotRef.current || !canEditRef.current) return;
+      const sessionId = activeSessionRef.current;
+      const expectedRevision = revisionRef.current;
+      const targetPath = isLegacyMode ? legacyPath : apiPath;
+      const modeWasLegacy = isLegacyMode;
+      const linkedIdsAtStart = linkedIdsRef.current;
+      const snapFn = snapshotRef.current;
+
+      savingRef.current = true;
+      setBusy(true);
+      setSaveState("saving");
+      setConfirmSwitch(null);
+      setError("");
+      if (!opts?.isAutosave) setMessage("");
+      setConflict(false);
+      try {
+        const snap = await snapFn();
+        if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+        const body = modeWasLegacy
+          ? { cells: extractLegacyWorksheetCells(snap), revision: expectedRevision }
+          : extractCustomWorkbookForSave(snap, expectedRevision, linkedIdsAtStart);
+        const savedBaseline = modeWasLegacy
+          ? JSON.stringify((body as { cells: unknown }).cells)
+          : JSON.stringify((body as { workbook: unknown }).workbook);
+        const { item } = await api<{ item: { revision: number } }>(targetPath, token, body, undefined, "PUT");
+        if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+        revisionRef.current = item.revision;
+        baselineRef.current = savedBaseline;
+        setSaveState("saved");
+        if (!opts?.isAutosave) setMessage("Lembar kerja tersimpan.");
+      } catch (failure) {
+        if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+        setSaveState("error");
+        if (failure instanceof ApiError) {
+          if (failure.status === 409) setConflict(true);
+          setError(failure.message);
+        } else {
+          setError(
+            failure instanceof Error && failure.message
+              ? failure.message
+              : "Penyimpanan gagal. Coba simpan kembali.",
+          );
+        }
+      } finally {
+        savingRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    },
+    [apiPath, clearAutosaveTimer, isLegacyMode, legacyPath, token],
+  );
+
+  const saveRef = useRef(save);
+  saveRef.current = save;
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearAutosaveTimer();
     };
-  }, []);
+  }, [clearAutosaveTimer]);
 
   useEffect(() => {
     let active = true;
@@ -59,6 +175,7 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
     activeSessionRef.current = sessionId;
     const isCurrent = () => active && activeSessionRef.current === sessionId;
 
+    clearAutosaveTimer();
     let dispose: (() => void) | undefined;
     const container = document.createElement("div");
     container.style.height = "100%";
@@ -66,9 +183,104 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
     container.style.position = "relative";
     hostRef.current?.append(container);
 
-    try {
-      const { univer, univerAPI } = createUniver({
+    setReady(false);
+    setConflict(false);
+    setConfirmSwitch(null);
+    setLegacyProbeError("");
+    setProbingLegacy(false);
+    setSaveState("idle");
+    canEditRef.current = false;
+    baselineRef.current = "";
+    if (!isLegacyMode) setHasLegacy(false);
 
+    const loadWorkbook = async () => {
+      if (isLegacyMode) {
+        const { item } = await api<{ item: LegacyWorksheetDocument }>(legacyPath, token);
+        if (!isCurrent()) return;
+        const { univer, univerAPI } = createUniver({
+          locale: LocaleType.EN_US,
+          locales: { [LocaleType.EN_US]: enUS },
+          presets: [
+            UniverSheetsCorePreset({
+              container,
+              header: false,
+              toolbar: false,
+              footer: false,
+              contextMenu: false,
+              disableAutoFocus: true,
+            }),
+          ],
+        });
+        univerApiRef.current = univerAPI;
+        univerAPI.setTheme(buildUniverTheme(preset));
+        univerAPI.toggleDarkMode(resolvedMode === "dark");
+
+        const workbook = univerAPI.createWorkbook(buildUniverLegacyWorksheet(item));
+        workbook.setEditable(item.can_edit);
+        const commandGuard = univerAPI.addEvent(univerAPI.Event.BeforeCommandExecute, (event) => {
+          if (!item.can_edit && isProtectedLinkedCommand(event.id, LEGACY_SHEET_ID, new Set(), false)) {
+            event.cancel = true;
+          }
+        });
+        const valueSub = univerAPI.addEvent(univerAPI.Event.SheetValueChanged, () => {
+          if (!isCurrent() || !item.can_edit) return;
+          setSaveState("unsaved");
+          clearAutosaveTimer();
+          saveTimerRef.current = setTimeout(() => {
+            if (!isCurrent() || savingRef.current || conflictRef.current || confirmSwitchRef.current) return;
+            void saveRef.current({ isAutosave: true });
+          }, AUTOSAVE_DEBOUNCE_MS);
+        });
+        dispose = () => {
+          clearAutosaveTimer();
+          valueSub?.dispose?.();
+          commandGuard.dispose();
+          univerApiRef.current = null;
+          univer.dispose();
+        };
+        snapshotRef.current = async () => {
+          if (workbook.isCellEditing() && !(await workbook.endEditingAsync())) {
+            throw new Error("Active cell edit could not be committed.");
+          }
+          return workbook.save();
+        };
+        baselineRef.current = JSON.stringify(extractLegacyWorksheetCells(workbook.save()));
+        revisionRef.current = item.revision;
+        canEditRef.current = item.can_edit;
+        setHasLegacy(true);
+        setCanEdit(item.can_edit);
+        setSaveState("saved");
+        setReady(true);
+        return;
+      }
+
+      const [wbResult, legacyProbe] = await Promise.allSettled([
+        api<{ item: WorkbookDocumentResponse }>(apiPath, token),
+        api<{ item: LegacyWorksheetDocument }>(legacyPath, token),
+      ]);
+      if (!isCurrent()) return;
+      if (wbResult.status === "rejected") {
+        throw wbResult.reason;
+      }
+      const { item } = wbResult.value;
+      if (legacyProbe.status === "fulfilled") {
+        setHasLegacy(hasLegacyWorksheetCells(legacyProbe.value.item?.cells));
+        setLegacyProbeError("");
+      } else {
+        setHasLegacy(false);
+        const probeErr = legacyProbe.reason;
+        setLegacyProbeError(
+          probeErr instanceof ApiError && probeErr.message
+            ? `Gagal memeriksa lembar lama: ${probeErr.message}`
+            : "Gagal memeriksa data lembar kerja versi sebelumnya.",
+        );
+      }
+
+      const linkedIds = collectLinkedSheetIds(item);
+      linkedIdsRef.current = linkedIds;
+      const pal = UNIVER_PRESET_PALETTES[preset];
+
+      const { univer, univerAPI } = createUniver({
         locale: LocaleType.EN_US,
         locales: { [LocaleType.EN_US]: enUS },
         presets: [
@@ -83,6 +295,7 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
               zoomSlider: true,
             },
             contextMenu: true,
+            disableAutoFocus: true,
           }),
         ],
       });
@@ -91,93 +304,90 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
       univerAPI.setTheme(buildUniverTheme(preset));
       univerAPI.toggleDarkMode(resolvedMode === "dark");
 
-      const workbook = univerAPI.createWorkbook(createInitialWorkbookData(preset));
-      const protectedIds = new Set(WORKSHEET_TABS.map((t) => t.id));
-      const beforeDisposable = univerAPI.addEvent(univerAPI.Event.BeforeCommandExecute, (event) => {
-        if (event.id === "sheet.command.remove-sheet") {
-          const targetId =
-            (event.params as { subUnitId?: string } | undefined)?.subUnitId ??
-            workbook.getActiveSheet()?.getSheetId();
-          if (targetId && protectedIds.has(targetId)) {
-            if (active) setNotice("Sheet template bawaan tidak dapat dihapus.");
-            event.cancel = true;
+      const workbook = univerAPI.createWorkbook(
+        buildUniverWorkbookFromResponse(item, {
+          tabColors: { linkedTab: pal.linkedTab, customTab: pal.customTab },
+        }),
+      );
+      const firstCustomId = getFirstCustomSheetId(item);
+      if (firstCustomId) {
+        const customSheet = workbook.getSheetBySheetId(firstCustomId);
+        if (customSheet) workbook.setActiveSheet(customSheet);
+      }
+
+      workbook.setEditable(item.can_edit);
+
+      const commandGuard = univerAPI.addEvent(univerAPI.Event.BeforeCommandExecute, (event) => {
+        const params = event.params as { subUnitId?: string } | undefined;
+        const targetSheetId = params?.subUnitId ?? workbook.getActiveSheet()?.getSheetId();
+        if (isProtectedLinkedCommand(event.id, targetSheetId, linkedIds, item.can_edit)) {
+          event.cancel = true;
+          if (isCurrent() && item.can_edit && targetSheetId && isLinkedSheetId(targetSheetId, linkedIds)) {
+            setMessage("Sheet terhubung Business Studio bersifat baca-saja.");
           }
         }
       });
-      univerApiRef.current = univerAPI;
-      const authHdrs: Record<string, string> = _token
-        ? { Authorization: `Bearer ${_token}`, "x-session-token": _token }
-        : {};
-      if (_path) {
-        fetch(`${_path}/worksheet`, { headers: authHdrs })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((res) => {
-            if (!active || !res?.data) return;
-            if (typeof res.data.revision === "number") revisionRef.current = res.data.revision;
-            if (res.data.cells_json) {
-              try {
-                const parsed = JSON.parse(res.data.cells_json);
-                if (parsed?.sheets) univerAPI.createWorkbook(parsed);
-              } catch {
-                // ignore invalid snapshot
-              }
-            }
-            setSaveState("saved");
-          })
-          .catch(() => {});
-      }
 
-      let saveTimer: ReturnType<typeof setTimeout> | undefined;
       const valueSub = univerAPI.addEvent(univerAPI.Event.SheetValueChanged, () => {
-        if (!_path) return;
+        if (!isCurrent() || !item.can_edit) return;
         setSaveState("unsaved");
-        if (saveTimer) clearTimeout(saveTimer);
-        saveTimer = setTimeout(async () => {
-          const snap = univerAPI.getActiveWorkbook()?.save();
-          if (!snap) return;
-          setSaveState("saving");
-          try {
-            const putRes = await fetch(`${_path}/worksheet`, {
-              method: "PUT",
-              headers: { "Content-Type": "application/json", ...authHdrs },
-              body: JSON.stringify({ expected_revision: revisionRef.current, cells_json: JSON.stringify(snap) }),
-            });
-            if (putRes.ok) {
-              const json = (await putRes.json().catch(() => null)) as { data?: { revision?: number } } | null;
-              if (typeof json?.data?.revision === "number") revisionRef.current = json.data.revision;
-              setSaveState("saved");
-            } else {
-              setSaveState("error");
-            }
-          } catch {
-            setSaveState("error");
-          }
-        }, 1200);
+        clearAutosaveTimer();
+        saveTimerRef.current = setTimeout(() => {
+          if (!isCurrent() || savingRef.current || conflictRef.current || confirmSwitchRef.current) return;
+          void saveRef.current({ isAutosave: true });
+        }, AUTOSAVE_DEBOUNCE_MS);
       });
 
       dispose = () => {
-        if (saveTimer) clearTimeout(saveTimer);
+        clearAutosaveTimer();
         valueSub?.dispose?.();
+        commandGuard.dispose();
         univerApiRef.current = null;
-        beforeDisposable.dispose();
         univer.dispose();
       };
+
+      for (const sheet of workbook.getSheets()) {
+        if (isLinkedSheetId(sheet.getSheetId(), linkedIds)) {
+          try {
+            const perm = sheet.getWorksheetPermission();
+            if (!perm.isProtected()) {
+              await perm.protect({ name: "Sheet terhubung Business Studio (Baca-saja)" });
+            }
+            await perm.setReadOnly();
+            await perm.setPoint(univerAPI.Enum.WorksheetPermissionPoint.SelectProtectedCells, true);
+            await perm.setPoint(univerAPI.Enum.WorksheetPermissionPoint.Copy, true);
+          } catch {
+            // BeforeCommandExecute guard remains active synchronously.
+          }
+        }
+      }
+      if (!isCurrent()) return;
+
       snapshotRef.current = async () => {
         if (workbook.isCellEditing() && !(await workbook.endEditingAsync())) {
           throw new Error("Active cell edit could not be committed.");
         }
         return workbook.save();
       };
+      baselineRef.current = JSON.stringify(
+        extractCustomWorkbookForSave(workbook.save(), 0, linkedIds).workbook,
+      );
+      revisionRef.current = item.revision;
+      canEditRef.current = item.can_edit;
+      setCanEdit(item.can_edit);
+      setSaveState("saved");
+      setReady(true);
+    };
 
-      if (active) setReady(true);
-    } catch (err) {
-      if (active) {
-        setInitError(err instanceof Error ? err.message : "Gagal memuat editor spreadsheet.");
+    loadWorkbook().catch((failure) => {
+      if (isCurrent()) {
+        setError(failure instanceof ApiError ? failure.message : "Lembar kerja gagal dimuat.");
+        setSaveState("error");
       }
-    }
-
+    });
     return () => {
       active = false;
+      clearAutosaveTimer();
       univerApiRef.current = null;
       snapshotRef.current = null;
       queueMicrotask(() => {
@@ -185,13 +395,13 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
         container.remove();
       });
     };
-  }, []);
+  }, [apiPath, clearAutosaveTimer, legacyPath, token, attempt, isLegacyMode]);
 
   useEffect(() => {
-    const api = univerApiRef.current;
-    if (!api) return;
-    api.setTheme(buildUniverTheme(preset));
-    api.toggleDarkMode(resolvedMode === "dark");
+    const univerAPI = univerApiRef.current;
+    if (!univerAPI) return;
+    univerAPI.setTheme(buildUniverTheme(preset));
+    univerAPI.toggleDarkMode(resolvedMode === "dark");
   }, [preset, resolvedMode]);
 
   useEffect(() => {
@@ -203,6 +413,61 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
     return () => window.removeEventListener("keydown", onKey);
   }, [fullscreen]);
 
+  async function retryLegacyProbe() {
+    if (savingRef.current || busy || probingLegacy || isLegacyMode) return;
+    const sessionId = activeSessionRef.current;
+    setProbingLegacy(true);
+    try {
+      const { item } = await api<{ item: LegacyWorksheetDocument }>(legacyPath, token);
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      setHasLegacy(hasLegacyWorksheetCells(item?.cells));
+      setLegacyProbeError("");
+    } catch (failure) {
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      setLegacyProbeError(
+        failure instanceof ApiError && failure.message
+          ? `Gagal memeriksa lembar lama: ${failure.message}`
+          : "Gagal memeriksa data lembar kerja versi sebelumnya.",
+      );
+    } finally {
+      if (mountedRef.current) setProbingLegacy(false);
+    }
+  }
+
+  function applyModeSwitch(target: Exclude<ConfirmTarget, null>) {
+    clearAutosaveTimer();
+    setConfirmSwitch(null);
+    setError("");
+    setMessage("");
+    setConflict(false);
+    setLegacyModeForPath(target === "legacy" ? apiPath : null);
+  }
+
+  async function requestModeSwitch(target: Exclude<ConfirmTarget, null>) {
+    if (savingRef.current || busy || !ready) return;
+    if (!canEditRef.current || !snapshotRef.current) {
+      applyModeSwitch(target);
+      return;
+    }
+    const sessionId = activeSessionRef.current;
+    try {
+      const snap = await snapshotRef.current();
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      const currentKey = isLegacyMode
+        ? JSON.stringify(extractLegacyWorksheetCells(snap))
+        : JSON.stringify(extractCustomWorkbookForSave(snap, 0, linkedIdsRef.current).workbook);
+      if (currentKey !== baselineRef.current) {
+        setConfirmSwitch(target);
+        return;
+      }
+    } catch {
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      setConfirmSwitch(target);
+      return;
+    }
+    applyModeSwitch(target);
+  }
+
   function handleSyncClick() {
     setSyncState("not_integrated");
     setNotice("Sinkronisasi otomatis dengan Business Studio belum terintegrasi pada tahap frontend ini.");
@@ -210,9 +475,23 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
 
   async function handleExportClick(format: SpreadsheetExportFormat) {
     setExportMenuOpen(false);
-    const workbook = univerApiRef.current?.getActiveWorkbook();
-    const snapshot = workbook?.save() as
-      | { name?: string; sheetOrder?: string[]; sheets?: Record<string, { name?: string; cellData?: Record<string, Record<string, { v?: unknown; f?: string }>> }> }
+    let snap: IWorkbookData | undefined;
+    try {
+      snap = snapshotRef.current
+        ? await snapshotRef.current()
+        : univerApiRef.current?.getActiveWorkbook()?.save();
+    } catch {
+      snap = univerApiRef.current?.getActiveWorkbook()?.save();
+    }
+    const snapshot = snap as
+      | {
+          name?: string;
+          sheetOrder?: string[];
+          sheets?: Record<
+            string,
+            { name?: string; cellData?: Record<string, Record<string, { v?: unknown; f?: string }>> }
+          >;
+        }
       | undefined;
     if (!snapshot?.sheets) {
       setExportState("error");
@@ -239,7 +518,7 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
         }
         csvRows.push(cols.join(","));
       }
-      const blob = new Blob(["\uFEFF" + csvRows.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+      const blob = new Blob(["﻿" + csvRows.join("\r\n")], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -253,11 +532,12 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
 
     try {
       setExportState("exporting");
-      const res = await fetch(`${_path}/worksheet/export`, {
+      const res = await fetch(`/api/${legacyPath}/export`, {
         method: "POST",
+        credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
-          ...(_token ? { Authorization: `Bearer ${_token}`, "x-session-token": _token } : {}),
+          ...(token ? { Authorization: `Bearer ${token}`, "x-session-token": token } : {}),
         },
         body: JSON.stringify({ snapshot }),
       });
@@ -323,9 +603,17 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
                 label={syncBadgeLabel}
               />
             </div>
-            <p className="m-0 text-[11px] text-[var(--text-muted)] truncate">
-              Kelola dan analisis data usaha dalam satu spreadsheet terintegrasi.
-            </p>
+            {reportSummary ? (
+              <p className="m-0 text-[11px] text-[var(--text-muted)] truncate" aria-label="Referensi laporan">
+                {reportSummary}
+              </p>
+            ) : (
+              <p className="m-0 text-[11px] text-[var(--text-muted)] truncate">
+                {isLegacyMode
+                  ? "Menampilkan lembar kerja versi sebelumnya (data terpisah tanpa mengubah workbook baru)."
+                  : "Simpan nilai dan rumus sel pada tab kustom. Tab Ringkasan dan Produk & Jasa bersifat baca-saja dari Business Studio."}
+              </p>
+            )}
           </div>
         </div>
 
@@ -356,7 +644,7 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
                   type="button"
                   role="menuitem"
                   className="w-full text-left px-3 py-2 text-xs hover:bg-[var(--surface-elevated)] text-[var(--text-primary)]"
-                  onClick={() => handleExportClick("xlsx")}
+                  onClick={() => void handleExportClick("xlsx")}
                 >
                   Ekspor ke .xlsx
                 </button>
@@ -364,7 +652,7 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
                   type="button"
                   role="menuitem"
                   className="w-full text-left px-3 py-2 text-xs hover:bg-[var(--surface-elevated)] text-[var(--text-primary)]"
-                  onClick={() => handleExportClick("csv")}
+                  onClick={() => void handleExportClick("csv")}
                 >
                   Ekspor ke .csv
                 </button>
@@ -399,20 +687,132 @@ export default function Worksheet({ path: _path, token: _token }: { path: string
         </div>
       )}
 
-      {initError ? (
-        <div className="state-box error" role="alert">
-          <p className="text-sm font-medium">{initError}</p>
-        </div>
-      ) : (
-        <div className="relative flex-1 min-h-0 rounded-xl overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
-          {!ready && (
-            <div className="absolute inset-0 z-10 p-4 bg-[var(--surface)] flex flex-col gap-3" aria-busy="true">
-              <div className="skeleton h-8 w-full rounded-lg" />
-              <div className="skeleton h-8 w-3/4 rounded-lg" />
-              <div className="skeleton flex-1 w-full rounded-lg" />
+      <div className="relative flex-1 min-h-0 rounded-xl overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+        {!ready && !error && (
+          <div className="absolute inset-0 z-10 p-4 bg-[var(--surface)] flex flex-col gap-3" aria-busy="true">
+            <div className="h-7 w-64 rounded-lg bg-[var(--surface-elevated)] animate-pulse" />
+            <div className="flex-1 rounded-lg bg-[var(--surface-elevated)] animate-pulse" />
+            <p role="status" className="m-0 text-xs text-[var(--text-muted)]">
+              Memuat lembar kerja…
+            </p>
+          </div>
+        )}
+        <div
+          className="worksheet-editor w-full h-full min-w-0"
+          aria-label="Editor lembar kerja"
+          ref={hostRef}
+        />
+      </div>
+
+      {/* Persistence, legacy & status bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          {ready && canEdit && (
+            <button
+              type="button"
+              className="px-3 py-1.5 rounded-lg bg-[var(--brand)] text-white font-semibold disabled:opacity-50"
+              disabled={busy}
+              onClick={() => void save()}
+            >
+              Simpan lembar kerja
+            </button>
+          )}
+          {ready && !canEdit && <p className="m-0 text-[var(--text-muted)]">Baca saja.</p>}
+          {ready && !isLegacyMode && hasLegacy && (
+            <div className="flex flex-wrap items-center gap-2" role="region" aria-label="Lembar kerja versi lama">
+              <span className="text-[var(--text-muted)]">Tersedia data lembar kerja versi sebelumnya.</span>
+              <button
+                type="button"
+                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-elevated)] disabled:opacity-50"
+                disabled={busy}
+                onClick={() => void requestModeSwitch("legacy")}
+              >
+                Buka lembar lama
+              </button>
             </div>
           )}
-          <div ref={hostRef} aria-label="Editor spreadsheet Univer" className="worksheet-editor w-full h-full" />
+          {ready && !isLegacyMode && legacyProbeError && (
+            <div className="flex flex-wrap items-center gap-2" role="status" aria-label="Status pemeriksaan lembar lama">
+              <span className="text-[var(--danger)]">{legacyProbeError}</span>
+              <button
+                type="button"
+                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-elevated)] disabled:opacity-50"
+                disabled={busy || probingLegacy}
+                onClick={() => void retryLegacyProbe()}
+              >
+                {probingLegacy ? "Memeriksa…" : "Coba cek ulang"}
+              </button>
+            </div>
+          )}
+          {isLegacyMode && (
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-elevated)] disabled:opacity-50"
+              disabled={busy || (!ready && !error)}
+              onClick={() => void requestModeSwitch("workbook")}
+            >
+              Kembali ke workbook baru
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {message && (
+            <p role="status" className="m-0 text-[var(--text-secondary)]">
+              {message}
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="m-0 text-[var(--danger)] font-medium">
+              {error}
+            </p>
+          )}
+          {((!ready && error) || conflict) && (
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-elevated)] disabled:opacity-50"
+              disabled={busy}
+              onClick={() => {
+                if (savingRef.current || busy) return;
+                clearAutosaveTimer();
+                setConfirmSwitch(null);
+                setConflict(false);
+                setError("");
+                setMessage("");
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Muat ulang lembar kerja
+            </button>
+          )}
+        </div>
+      </div>
+
+      {confirmSwitch && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] text-xs"
+          role="alertdialog"
+          aria-label="Konfirmasi perubahan belum disimpan"
+        >
+          <span>Ada perubahan yang belum disimpan. Buang perubahan dan pindah tampilan?</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded-lg bg-[var(--danger)] text-white font-semibold disabled:opacity-50"
+              disabled={busy}
+              onClick={() => applyModeSwitch(confirmSwitch)}
+            >
+              Buang perubahan
+            </button>
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--surface)] disabled:opacity-50"
+              disabled={busy}
+              onClick={() => setConfirmSwitch(null)}
+            >
+              Batal
+            </button>
+          </div>
         </div>
       )}
     </div>
