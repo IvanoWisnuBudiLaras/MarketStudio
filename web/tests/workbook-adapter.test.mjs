@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildUniverLegacyWorksheet,
   buildUniverWorkbookFromResponse,
   collectLinkedSheetIds,
   extractCustomWorkbookForSave,
+  extractLegacyWorksheetCells,
   getFirstCustomSheetId,
+  hasLegacyWorksheetCells,
   isProtectedLinkedCommand,
+  toLegacyWorksheetApiPath,
   toWorkbookApiPath,
 } from "../app/worksheet/workbook-adapter.ts";
 
@@ -181,4 +185,47 @@ test("isProtectedLinkedCommand blocks mutations on linked sheets and all writes 
   assert.equal(isProtectedLinkedCommand("sheet.command.set-range-values", "lembar-kustom", linkedIds, false), true);
   assert.equal(isProtectedLinkedCommand("sheet.command.insert-sheet", "lembar-kustom", linkedIds, false), true);
   assert.equal(isProtectedLinkedCommand("sheet.command.set-worksheet-activate", "lembar-kustom", linkedIds, false), false);
+});
+
+test("legacy worksheet helpers detect non-empty cells and preserve formulas/values", () => {
+  assert.equal(toLegacyWorksheetApiPath("workspaces/ws_1234567890ab/workbook"), "workspaces/ws_1234567890ab/worksheet");
+  assert.equal(hasLegacyWorksheetCells({}), false);
+  assert.equal(hasLegacyWorksheetCells({ "0": {} }), false);
+  assert.equal(hasLegacyWorksheetCells({ "0": { "0": { v: "Lama", t: 1 } } }), true);
+  assert.equal(hasLegacyWorksheetCells({ "0": { "1": { f: "=1+2" } } }), true);
+
+  const wb = buildUniverLegacyWorksheet({
+    cells: { "0": { "0": { v: "Lama", t: 1 }, "1": { f: "=10+5" } } },
+    revision: 3,
+    can_edit: true,
+  });
+  assert.deepEqual(wb.sheetOrder, ["planning"]);
+  assert.equal(wb.sheets?.planning?.cellData?.[0]?.[0]?.v, "Lama");
+
+  const extracted = extractLegacyWorksheetCells({
+    id: "marketstudio-worksheet",
+    name: "Perencanaan",
+    sheetOrder: ["planning"],
+    styles: {},
+    sheets: {
+      planning: {
+        id: "planning",
+        name: "Perencanaan",
+        rowCount: 100,
+        columnCount: 26,
+        cellData: {
+          0: {
+            0: { v: "Lama", t: 1 },
+            1: { f: "=10+5", v: 15, t: 2 },
+          },
+        },
+      },
+    },
+  });
+  assert.deepEqual(extracted, {
+    "0": {
+      "0": { v: "Lama", t: 1 },
+      "1": { f: "=10+5" },
+    },
+  });
 });

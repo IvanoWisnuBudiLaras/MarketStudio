@@ -152,10 +152,11 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     const worksheetCanvas = editorRegion.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     await expect(worksheetCanvas).toBeVisible();
 
-    // Verify linked tabs appear in Univer footer sheet bar
+    // Verify linked tabs appear in Univer footer sheet bar; no legacy button when v3_worksheets is empty
     await expect(editorRegion.getByText("Ringkasan", { exact: true })).toBeVisible();
     await expect(editorRegion.getByText("Produk & Jasa", { exact: true })).toBeVisible();
     await expect(editorRegion.getByText("Lembar Kustom", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);
 
     // Switch to Ringkasan tab, inspect live Omzet (29000 in C2), verify read-only
     await editorRegion.getByText("Ringkasan", { exact: true }).click();
@@ -295,24 +296,80 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Versi Server Baru");
 
-    // Verify legacy /worksheet route remains functional & isolated, and outsider gets 404 on /workbook
-    const legacyPutRes = await page.evaluate(async (wsId) => {
-      const stored = JSON.parse(sessionStorage.getItem("marketstudio.session") ?? "{}");
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (stored.token) headers.Authorization = `Bearer ${stored.token}`;
-      const putRes = await fetch(`/api/workspaces/${wsId}/worksheet`, {
-        method: "PUT",
-        credentials: "same-origin",
-        headers,
-        body: JSON.stringify({ cells: { "0": { "0": { v: "Legacy Tetap Aman", t: 1 } } }, revision: 0 }),
-      });
-      const getRes = await fetch(`/api/workspaces/${wsId}/worksheet`, { credentials: "same-origin", headers });
-      return { put: putRes.status, get: await getRes.json() };
-    }, workspaceId);
-    expect(legacyPutRes.put).toBe(200);
-    expect(legacyPutRes.get.item.cells["0"]["0"].v).toBe("Legacy Tetap Aman");
+    // Legacy UI access: seed legacy v3_worksheets fixture (text + formula), verify explicit UI toggle for owner & viewer,
+    // formula preservation, edit+save on legacy sheet, new linked+custom preservation on return, and workspace isolation
+    execFileSync(
+      python,
+      [
+        "-c",
+        "import json,sqlite3,sys; conn=sqlite3.connect(sys.argv[1]); cells=json.dumps({'0':{'0':{'v':'Stok Lama 50 kg','t':1},'1':{'f':'=10+25'}}}); conn.execute('INSERT INTO v3_worksheets(workspace_id, cells_json, revision) VALUES (?, ?, 1) ON CONFLICT(workspace_id) DO UPDATE SET cells_json=excluded.cells_json, revision=excluded.revision', (sys.argv[2], cells)); conn.commit()",
+        db,
+        workspaceId,
+      ],
+    );
+
+    // Reload /worksheet -> "Buka lembar lama" appears
+    await page.reload();
+    await expect(worksheetCanvas).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buka lembar lama" })).toBeVisible();
+
+    // Owner opens legacy sheet through UI -> sees legacy text and evaluated formula (=10+25 => 35)
+    await page.getByRole("button", { name: "Buka lembar lama" }).click();
+    await expect(page.getByRole("button", { name: "Kembali ke workbook baru" })).toBeVisible();
+    await expect(worksheetCanvas).toBeVisible();
+    await worksheetCanvas.click({ position: { x: 64, y: 30 } });
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Stok Lama 50 kg");
+    await worksheetCanvas.click({ position: { x: 160, y: 30 } });
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("35");
+
+    // Owner retains edit access on legacy sheet and formula in B1 stays intact after save
+    await worksheetCanvas.dblclick({ position: { x: 245, y: 30 } }); // C1
+    await page.keyboard.insertText("Edit Lama");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Simpan lembar kerja" }).click();
+    await expect(page.getByText("Lembar kerja tersimpan.")).toBeVisible();
+    const legacyRow = JSON.parse(
+      execFileSync(
+        python,
+        [
+          "-c",
+          "import json,sqlite3,sys; r=sqlite3.connect(sys.argv[1]).execute('SELECT cells_json, revision FROM v3_worksheets WHERE workspace_id=?', (sys.argv[2],)).fetchone(); print(json.dumps({'cells': json.loads(r[0]), 'rev': r[1]}))",
+          db,
+          workspaceId,
+        ],
+        { encoding: "utf8" },
+      ).trim(),
+    );
+    expect(legacyRow.rev).toBe(2);
+    expect(legacyRow.cells["0"]["0"].v).toBe("Stok Lama 50 kg");
+    expect(legacyRow.cells["0"]["1"].f).toBe("=10+25");
+    expect(legacyRow.cells["0"]["2"].v).toBe("Edit Lama");
+
+    // Return to new workbook -> linked Ringkasan/Produk & Jasa + custom sheets continue working cleanly
+    await page.getByRole("button", { name: "Kembali ke workbook baru" }).click();
+    await expect(editorRegion.getByText("Ringkasan", { exact: true })).toBeVisible();
+    await expect(editorRegion.getByText("Produk & Jasa", { exact: true })).toBeVisible();
+    await worksheetCanvas.click({ position: { x: 64, y: 30 } });
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Versi Server Baru");
+    expect(ledgerSnapshot()).toEqual(ledgerAfterSale2);
+
+    // Create a second workspace -> must NOT see first workspace's legacy sheet or button
+    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
+    await page.getByText("Buat profil usaha", { exact: true }).click();
+    await page.getByLabel("Nama usaha").fill("Toko Tanpa Legacy");
+    await page.getByRole("button", { name: "Buat ruang kerja" }).click();
+    const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
+    await selector.selectOption({ label: "Toko Tanpa Legacy" });
+    await expect(page.getByRole("heading", { name: "Toko Tanpa Legacy" })).toBeVisible();
+    await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
+    await expect(worksheetCanvas).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);
 
     // Viewer (member) can open and view Ringkasan/Produk & Jasa/custom tabs as read-only (no Save button, 403 on PUT)
+    // AND can open & read legacy sheet in read-only mode
     execFileSync(
       python,
       [
@@ -324,6 +381,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     );
     const viewerPage = await browser.newPage();
     try {
+      await viewerPage.context().grantPermissions(["clipboard-read", "clipboard-write"]);
       await viewerPage.goto(`${origin}/worksheet`);
       await login(viewerPage, "viewer-wb", viewer);
       const viewerEditor = viewerPage.getByLabel("Editor lembar kerja");
@@ -331,6 +389,20 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       await expect(viewerEditor.getByText("Produk & Jasa", { exact: true })).toBeVisible();
       await expect(viewerPage.getByText("Baca saja.", { exact: true })).toBeVisible();
       await expect(viewerPage.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
+      await expect(viewerPage.getByRole("button", { name: "Buka lembar lama" })).toBeVisible();
+
+      // Viewer opens legacy sheet via UI -> read-only, sees legacy data & formula
+      await viewerPage.getByRole("button", { name: "Buka lembar lama" }).click();
+      const viewerCanvas = viewerEditor.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
+      await expect(viewerCanvas).toBeVisible();
+      await expect(viewerPage.getByText("Baca saja.", { exact: true })).toBeVisible();
+      await expect(viewerPage.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
+      await viewerCanvas.click({ position: { x: 64, y: 30 } });
+      await viewerPage.keyboard.press("Control+c");
+      await expect.poll(() => viewerPage.evaluate(() => navigator.clipboard.readText())).toBe("Stok Lama 50 kg");
+      await viewerPage.getByRole("button", { name: "Kembali ke workbook baru" }).click();
+      await expect(viewerEditor.getByText("Ringkasan", { exact: true })).toBeVisible();
+
       const putStatus = await viewerPage.evaluate(async (wsId) => {
         const stored = JSON.parse(sessionStorage.getItem("marketstudio.session") ?? "{}");
         const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -368,9 +440,10 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
           headers: { ...headers, "Content-Type": "application/json" },
           body: JSON.stringify({ workbook: { sheetOrder: ["lembar-kustom"], sheets: { "lembar-kustom": { id: "lembar-kustom", name: "Lembar Kustom", cellData: {} } } }, revision: 0 }),
         });
-        return { getStatus: getWb.status, putStatus: putWb.status };
+        const getLegacy = await fetch(`/api/workspaces/${wsId}/worksheet`, { credentials: "same-origin", headers });
+        return { getStatus: getWb.status, putStatus: putWb.status, legacyStatus: getLegacy.status };
       }, workspaceId);
-      expect(isolated).toEqual({ getStatus: 404, putStatus: 404 });
+      expect(isolated).toEqual({ getStatus: 404, putStatus: 404, legacyStatus: 404 });
     } finally {
       await otherPage.close();
     }

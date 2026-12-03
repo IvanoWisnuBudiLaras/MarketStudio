@@ -168,6 +168,80 @@ export function toWorkbookApiPath(path: string): string {
   return path.replace(/\/worksheet(?=$|\?)/, "/workbook");
 }
 
+/** Normalize `/workbook` wiring path to legacy `/worksheet` path for explicit opt-in legacy access. */
+export function toLegacyWorksheetApiPath(path: string): string {
+  return path.replace(/\/workbook(?=$|\?)/, "/worksheet");
+}
+
+export const LEGACY_SHEET_ID = "planning";
+export const LEGACY_SHEET_NAME = "Perencanaan";
+export const LEGACY_MAX_ROWS = 100;
+export const LEGACY_MAX_COLUMNS = 26;
+
+export type LegacyCells = Record<string, Record<string, Pick<WorkbookCellData, "v" | "t" | "f">>>;
+
+export type LegacyWorksheetDocument = {
+  cells: LegacyCells;
+  revision: number;
+  can_edit: boolean;
+};
+
+export function hasLegacyWorksheetCells(cells: LegacyCells | null | undefined): boolean {
+  if (!cells || typeof cells !== "object") return false;
+  for (const rowObj of Object.values(cells)) {
+    if (!rowObj || typeof rowObj !== "object") continue;
+    for (const cell of Object.values(rowObj)) {
+      if (cell && (cell.v !== undefined || cell.f !== undefined)) return true;
+    }
+  }
+  return false;
+}
+
+export function buildUniverLegacyWorksheet(doc: LegacyWorksheetDocument): Partial<IWorkbookData> {
+  return {
+    id: "marketstudio-worksheet",
+    name: LEGACY_SHEET_NAME,
+    sheetOrder: [LEGACY_SHEET_ID],
+    sheets: {
+      [LEGACY_SHEET_ID]: {
+        id: LEGACY_SHEET_ID,
+        name: LEGACY_SHEET_NAME,
+        rowCount: LEGACY_MAX_ROWS,
+        columnCount: LEGACY_MAX_COLUMNS,
+        cellData: (doc.cells ?? {}) as unknown as Record<number, Record<number, ICellData>>,
+      },
+    },
+  };
+}
+
+export function extractLegacyWorksheetCells(snapshot: IWorkbookData): LegacyCells {
+  const cells: LegacyCells = {};
+  const source = snapshot.sheets?.[LEGACY_SHEET_ID]?.cellData ?? {};
+  for (const rKey of Object.keys(source)) {
+    const rIdx = Number(rKey);
+    if (!Number.isInteger(rIdx) || rIdx < 0 || rIdx >= LEGACY_MAX_ROWS) continue;
+    const columns = source[rIdx];
+    if (!columns || typeof columns !== "object") continue;
+    for (const cKey of Object.keys(columns)) {
+      const cIdx = Number(cKey);
+      if (!Number.isInteger(cIdx) || cIdx < 0 || cIdx >= LEGACY_MAX_COLUMNS) continue;
+      const cell = columns[cIdx];
+      if (!cell || typeof cell !== "object") continue;
+      if (typeof cell.f === "string" && cell.f.startsWith("=")) {
+        (cells[String(rIdx)] ??= {})[String(cIdx)] = { f: cell.f };
+      } else if (cell.v != null) {
+        if (typeof cell.v === "number" && !Number.isFinite(cell.v)) continue;
+        const entry: Pick<WorkbookCellData, "v" | "t"> = { v: cell.v as string | number | boolean };
+        if (cell.t === 1 || cell.t === 2 || cell.t === 3 || cell.t === 4) {
+          entry.t = cell.t;
+        }
+        (cells[String(rIdx)] ??= {})[String(cIdx)] = entry;
+      }
+    }
+  }
+  return cells;
+}
+
 export function collectLinkedSheetIds(doc: Pick<WorkbookDocumentResponse, "linked_sheets">): Set<string> {
   const ids = new Set<string>(LINKED_SHEET_IDS);
   for (const sheet of doc.linked_sheets ?? []) {
