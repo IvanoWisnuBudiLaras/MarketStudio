@@ -22,6 +22,33 @@ from app.db import (
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations" / "postgres"
 _MIGRATION_FILE_RE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.(up|down)\.sql$")
 _MIGRATION_LOCK_KEY = "marketstudio:migrations"
+_ROLE_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+_RUNTIME_DOMAIN_TABLES = (
+    "sessions",
+    "workspaces",
+    "workspace_memberships",
+    "offerings",
+    "purchases",
+    "inventory_batches",
+    "inventory_pools",
+    "stock_movements",
+    "sales",
+    "sale_lines",
+    "cash_movements",
+    "idempotency_keys",
+    "audit_events",
+    "pricing_decisions",
+    "users",
+    "tax_identities",
+    "email_verification_tokens",
+    "password_reset_tokens",
+    "auth_rate_limits",
+    "v3_worksheets",
+    "v3_workspace_profiles",
+    "v3_batch_expiry",
+    "v3_pending_business_names",
+    "v3_workbooks",
+)
 
 
 class MigrationError(RuntimeError):
@@ -331,8 +358,64 @@ def rollback_migrations(
             conn.close()
 
 
+def grant_runtime_privileges(
+    database_url: str,
+    role_name: str = "marketstudio_runtime",
+) -> list[str]:
+    """Grant least-privilege DML access and RLS policies to a separated PostgreSQL runtime role."""
+    clean_role = role_name.strip()
+    if not _ROLE_NAME_RE.match(clean_role):
+        raise MigrationError(
+            "Nama role runtime tidak valid (gunakan huruf kecil, angka, dan underscore; awali huruf/underscore)."
+        )
+    dsn = resolve_migration_database_url(database_url)
+    conn = _open_migration_connection(dsn)
+    granted: list[str] = []
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (clean_role,))
+            if not cur.fetchone():
+                raise MigrationError(f"Role PostgreSQL '{clean_role}' tidak ditemukan.")
+            cur.execute("SELECT current_schema()")
+            schema_row = cur.fetchone()
+            target_schema = schema_row[0] if schema_row else "public"
+            cur.execute(
+                f"GRANT USAGE ON SCHEMA {target_schema} TO {clean_role}",
+            )
+            policy_name = f"runtime_access_{clean_role}"
+            for tbl in _RUNTIME_DOMAIN_TABLES:
+                cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.{tbl}",))
+                reg = cur.fetchone()
+                if not reg or reg[0] is None:
+                    continue
+                cur.execute(f"REVOKE ALL ON TABLE {target_schema}.{tbl} FROM {clean_role}")
+                cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {target_schema}.{tbl} TO {clean_role}")
+                cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.{tbl}")
+                cur.execute(
+                    f"CREATE POLICY {policy_name} ON {target_schema}.{tbl} FOR ALL TO {clean_role} USING (true) WITH CHECK (true)"
+                )
+                granted.append(tbl)
+            cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.schema_migrations",))
+            mig_reg = cur.fetchone()
+            if mig_reg and mig_reg[0] is not None:
+                cur.execute(f"REVOKE ALL ON TABLE {target_schema}.schema_migrations FROM {clean_role}")
+                cur.execute(f"GRANT SELECT ON TABLE {target_schema}.schema_migrations TO {clean_role}")
+                cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.schema_migrations")
+                cur.execute(
+                    f"CREATE POLICY {policy_name} ON {target_schema}.schema_migrations FOR SELECT TO {clean_role} USING (true)"
+                )
+        conn.commit()
+        return granted
+    except Exception:
+        if not conn.closed:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="MarketStudio PostgreSQL / Supabase migration runner")
+    parser = argparse.ArgumentParser(description="MarketStudio PostgreSQL migration runner")
     parser.add_argument(
         "--database-url",
         default=None,
@@ -344,6 +427,11 @@ def main(argv: list[str] | None = None) -> int:
     down_p = sub.add_parser("down", help="Rollback applied migrations using .down.sql")
     down_p.add_argument("--steps", type=int, default=1, help="Number of migrations to roll back (default: 1)")
     down_p.add_argument("--to", dest="to_version", default=None, help="Target version (e.g. 0001 or 0000)")
+    grant_p = sub.add_parser(
+        "grant-runtime",
+        help="Grant least-privilege DML access & RLS policies to a separated runtime role",
+    )
+    grant_p.add_argument("--role", default="marketstudio_runtime", help="Runtime role name (default: marketstudio_runtime)")
 
     args = parser.parse_args(argv)
     dsn = resolve_migration_database_url(args.database_url)
@@ -358,6 +446,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "down":
         rolled_back = rollback_migrations(dsn, steps=args.steps, to_version=args.to_version)
         print(json.dumps({"target": redact_dsn(dsn), "rolled_back": rolled_back}, indent=2))
+        return 0
+    if args.command == "grant-runtime":
+        granted = grant_runtime_privileges(dsn, role_name=args.role)
+        print(json.dumps({"target": redact_dsn(dsn), "role": args.role, "tables": granted}, indent=2))
         return 0
     return 1
 

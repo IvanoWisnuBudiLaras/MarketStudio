@@ -34,6 +34,7 @@ from app.migrations import (  # noqa: E402
     apply_migrations,
     discover_migrations,
     get_migration_status,
+    grant_runtime_privileges,
     rollback_migrations,
     verify_migrations_current,
 )
@@ -140,12 +141,13 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
         self.assertEqual(specs[4].name, "auth_and_v3_tables")
         self.assertEqual(specs[5].name, "v3_workbooks")
+        self.assertEqual(specs[6].name, "native_pg_runtime_privileges")
         for spec in specs:
             self.assertTrue(spec.up_path.is_file())
             self.assertTrue(spec.down_path.is_file())
@@ -264,10 +266,10 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0006", "0005", "0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0007", "0006", "0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -281,7 +283,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -292,7 +294,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
@@ -342,15 +344,15 @@ class PostgresIntegrationTest(unittest.TestCase):
             with self.assertRaises(MigrationError):
                 apply_migrations(self.pg_url, migrations_dir=tmp_migs)
 
-        # 4. Step rollback (0002) disables RLS cleanly, then re-apply 0002..0006
-        rolled_one = rollback_migrations(self.pg_url, steps=5)
-        self.assertEqual(rolled_one, ["0006", "0005", "0004", "0003", "0002"])
+        # 4. Step rollback (0002..0007) disables RLS cleanly, then re-apply 0002..0007
+        rolled_one = rollback_migrations(self.pg_url, steps=6)
+        self.assertEqual(rolled_one, ["0007", "0006", "0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg
@@ -1039,6 +1041,95 @@ class PostgresIntegrationTest(unittest.TestCase):
         self.assertEqual(s_past_rep, 200)
         self.assertEqual(d_past_rep["report"]["net_cash_flow_idr"], -150000)
         self.assertEqual(d_past_rep["report"]["ending_inventory"]["total_value_idr"], 174000)
+
+    def test_pg_native_separated_runtime_role_nobypassrls_auth_and_backup_restore(self) -> None:
+        import psycopg
+        from scripts.backup_restore import backup_postgres, restore_postgres
+
+        runtime_role = "marketstudio_runtime_test"
+        test_pw = "native_runtime_pw_only"
+        with db_transaction(database_url=self.pg_url) as conn:
+            exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = ?", (runtime_role,)).fetchone()
+            if exists:
+                conn.execute(f"DROP OWNED BY {runtime_role}")
+                conn.execute(f"DROP ROLE {runtime_role}")
+            conn.execute(
+                f"CREATE ROLE {runtime_role} LOGIN PASSWORD '{test_pw}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+            )
+
+        runtime_dsn = _replace_dsn_credentials(self.pg_url, runtime_role, test_pw)
+        try:
+            granted = grant_runtime_privileges(self.pg_url, role_name=runtime_role)
+            self.assertIn("users", granted)
+            self.assertIn("pricing_decisions", granted)
+            self.assertIn("v3_workbooks", granted)
+
+            init_db(database_url=runtime_dsn, auto_migrate=False)
+            svc = BaselineService(database_url=runtime_dsn, backend="postgres")
+            try:
+                reg = svc.register_user(
+                    {
+                        "full_name": "Siti Native",
+                        "npwp": "01.234.567.4-901.000",
+                        "email": "siti@nativepg.id",
+                        "password": "SandiNative123!",
+                    }
+                )
+                self.assertIn("verification_token", reg)
+                with self.assertRaises(DomainError) as pre_ver:
+                    svc.login_user({"email": "siti@nativepg.id", "password": "SandiNative123!"})
+                self.assertEqual(pre_ver.exception.code, "email_not_verified")
+
+                ver = svc.verify_email(reg["verification_token"])
+                self.assertTrue(ver["verified"])
+                self.assertEqual(svc.resolve_session(ver["session_token"]), reg["user_id"])
+
+                ws_status, ws = svc.create_workspace({"name": "Warung Native PG", "business_type": "goods"}, actor=reg["user_id"])
+                self.assertEqual(ws_status, 201)
+                ws_id = ws["workspace_id"]
+                off_status, off = svc.create_offering(
+                    ws_id,
+                    reg["user_id"],
+                    {"name": "Teh Manis", "offering_type": "goods", "unit": "gelas", "unit_price_idr": 5000},
+                )
+                self.assertEqual(off_status, 201)
+                pd_status, pd = svc.save_pricing_decision(
+                    ws_id,
+                    off["offering_id"],
+                    reg["user_id"],
+                    {"new_price_idr": 6000, "strategy_notes": "Margin sehat"},
+                )
+                self.assertEqual(pd_status, 200)
+                self.assertEqual(pd["offering"]["unit_price_idr"], 6000)
+
+                # Separated NOBYPASSRLS runtime role cannot execute DDL or TRUNCATE
+                for forbidden in ("DROP TABLE users", "TRUNCATE TABLE sales"):
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        with db_transaction(database_url=runtime_dsn) as conn:
+                            conn.execute(forbidden)
+
+                # Backup & restore verification on live PG 17 (if pg_dump/pg_restore available)
+                if shutil.which("pg_dump") and shutil.which("pg_restore"):
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        dump_file = Path(tmpdir) / "pg_native.dump"
+                        meta = backup_postgres(self.pg_url, dump_file)
+                        self.assertGreater(meta.artifact_size_bytes, 0)
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            conn.execute("TRUNCATE TABLE offerings, workspaces, users CASCADE")
+                        res = restore_postgres(dump_file, self.pg_url, expected_checksum=meta.sha256)
+                        self.assertTrue(res.sha256_verified)
+                        grant_runtime_privileges(self.pg_url, role_name=runtime_role)
+                        restored = svc.list_offerings(ws_id, reg["user_id"])
+                        self.assertEqual(len(restored), 1)
+                        self.assertEqual(restored[0]["unit_price_idr"], 6000)
+            finally:
+                svc.close()
+        finally:
+            with db_transaction(database_url=self.pg_url) as conn:
+                exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = ?", (runtime_role,)).fetchone()
+                if exists:
+                    conn.execute(f"DROP OWNED BY {runtime_role}")
+                    conn.execute(f"DROP ROLE {runtime_role}")
 
 
 if __name__ == "__main__":

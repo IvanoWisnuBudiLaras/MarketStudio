@@ -1,6 +1,24 @@
-# VPS production compose: Python/FastAPI backend only (Next.js runs on Vercel).
-# Requires PostgreSQL/Supabase (DB + GoTrue Auth) and HTTPS allowed origins (fail-closed).
+# VPS production compose: PostgreSQL 17 native (localhost/private only) + Python/FastAPI backend (Next.js runs on Vercel).
+# Requires PostgreSQL native, HTTPS allowed origins, and SMTP delivery configured (fail-closed).
 services:
+  postgres:
+    container_name: ${MARKETSTUDIO_PG_CONTAINER:-marketstudio-postgres-prod}
+    image: postgres:17-alpine
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-marketstudio_migrator}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in runtime env}
+      - POSTGRES_DB=${POSTGRES_DB:-marketstudio}
+    volumes:
+      - marketstudio-pg-prod-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${MARKETSTUDIO_PG_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-marketstudio_migrator} -d ${POSTGRES_DB:-marketstudio}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   backend:
     container_name: ${MARKETSTUDIO_BACKEND_CONTAINER:-marketstudio-backend}
     build:
@@ -13,14 +31,24 @@ services:
       - MARKETSTUDIO_DB_BACKEND=postgres
       - DATABASE_URL=${DATABASE_URL:-}
       - DIRECT_DATABASE_URL=${DIRECT_DATABASE_URL:-}
-      - MARKETSTUDIO_PG_SSLMODE=${MARKETSTUDIO_PG_SSLMODE:-require}
+      - MARKETSTUDIO_PG_SSLMODE=${MARKETSTUDIO_PG_SSLMODE:-disable}
       - MARKETSTUDIO_AUTO_MIGRATE=0
-      - SUPABASE_URL=${SUPABASE_URL:-}
-      - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY:-}
       - MARKETSTUDIO_ALLOWED_ORIGINS=${MARKETSTUDIO_ALLOWED_ORIGINS:-}
       - MARKETSTUDIO_PROXY_SECRET=${MARKETSTUDIO_PROXY_SECRET:-}
       - MARKETSTUDIO_APP_BASE_URL=${MARKETSTUDIO_APP_BASE_URL:-}
+      - MARKETSTUDIO_SMTP_HOST=${MARKETSTUDIO_SMTP_HOST:-}
+      - MARKETSTUDIO_SMTP_PORT=${MARKETSTUDIO_SMTP_PORT:-587}
+      - MARKETSTUDIO_SMTP_USER=${MARKETSTUDIO_SMTP_USER:-}
+      - MARKETSTUDIO_SMTP_PASSWORD=${MARKETSTUDIO_SMTP_PASSWORD:-}
+      - MARKETSTUDIO_SMTP_FROM=${MARKETSTUDIO_SMTP_FROM:-}
+      - MARKETSTUDIO_SMTP_SECURITY=${MARKETSTUDIO_SMTP_SECURITY:-starttls}
       - PYTHONPATH=/app
     ports:
       - "127.0.0.1:${MARKETSTUDIO_API_PORT:-8101}:8101"
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  marketstudio-pg-prod-data:

@@ -62,6 +62,13 @@ from app.domain import (
     validate_simulation_input,
     validate_workspace_input,
 )
+from app.mailer import (
+    SmtpConfig,
+    build_password_reset_email,
+    build_verification_email,
+    resolve_smtp_config,
+    send_auth_email,
+)
 
 JAKARTA_TZ = ZoneInfo("Asia/Jakarta")
 DEMO_SCENARIO_SLUG = "warung_bakso_sembako_v1"
@@ -287,14 +294,19 @@ class BaselineService:
         pool: PostgresPoolManager | None = None,
         creative_assets_dir: str | Path | None = None,
         session_principals: dict[str, str] | None = None,
+        smtp_config: SmtpConfig | None = None,
     ) -> None:
         self.db_config = resolve_db_config(db_path=db_path, database_url=database_url, backend=backend)
         self.backend = self.db_config.backend
         self.db_path = self.db_config.target if self.backend == "sqlite" else self.db_config.display_target
         self._session_principals = SYNTHETIC_PRINCIPALS if session_principals is None else session_principals
+        self._smtp_config = smtp_config
         self._pool = pool
         self._owns_pool = False
         self.creative_assets_dir = Path(creative_assets_dir) if creative_assets_dir is not None else DEFAULT_ASSETS_DIR
+
+    def _active_smtp_config(self) -> SmtpConfig | None:
+        return self._smtp_config if self._smtp_config is not None else resolve_smtp_config(require_in_production=False)
 
     def close(self) -> None:
         """Close owned database pool resources cleanly."""
@@ -405,9 +417,11 @@ class BaselineService:
         payload: dict[str, Any],
         post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Register a new local user with 4 mandatory fields: full_name, npwp, email, password."""
-        if _is_production_env():
-            raise DomainError(503, "auth_provider_unconfigured", "Registrasi lokal dinonaktifkan di produksi; gunakan Supabase Auth.")
+        """Register a new user with 4 mandatory fields: full_name, npwp, email, password."""
+        is_prod = _is_production_env()
+        smtp_cfg = self._active_smtp_config()
+        if is_prod and smtp_cfg is None:
+            raise DomainError(503, "email_delivery_unconfigured", "Konfigurasi pengiriman email (SMTP) produksi belum tersedia.")
 
         full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(payload)
         password_hash = _hash_password(password)
@@ -463,11 +477,22 @@ class BaselineService:
                 "email": email,
                 "npwp_masked": npwp_masked,
                 "is_email_verified": False,
-                "verification_token": token,
+                "verification_sent": smtp_cfg is not None,
                 "created_at": now,
             }
             if post_insert_hook is not None:
                 post_insert_hook(conn, result)
+
+            if smtp_cfg is not None:
+                subject, text_body = build_verification_email(
+                    full_name=full_name,
+                    token=token,
+                    app_base_url=smtp_cfg.app_base_url,
+                )
+                send_auth_email(smtp_cfg, to_email=email, subject=subject, text_body=text_body)
+            elif not is_prod:
+                result["verification_token"] = token
+
             return result
 
     def verify_email(self, token: str) -> dict[str, Any]:
@@ -590,9 +615,11 @@ class BaselineService:
             }
 
     def request_password_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Request a local password reset token. Anti-enumeration: returns identical message even if email not found."""
-        if _is_production_env():
-            raise DomainError(503, "auth_provider_unconfigured", "Reset password lokal dinonaktifkan di produksi; gunakan Supabase Auth.")
+        """Request a password reset token. Anti-enumeration: returns identical message even if email not found."""
+        is_prod = _is_production_env()
+        smtp_cfg = self._active_smtp_config()
+        if is_prod and smtp_cfg is None:
+            raise DomainError(503, "email_delivery_unconfigured", "Konfigurasi pengiriman email (SMTP) produksi belum tersedia.")
 
         email_raw = payload.get("email")
         if not isinstance(email_raw, str) or not email_raw.strip():
@@ -600,7 +627,7 @@ class BaselineService:
         email = email_raw.strip().lower()
 
         with self._tx(immediate=True) as conn:
-            user = conn.execute("SELECT user_id FROM users WHERE email = ? AND status = 'active'", (email,)).fetchone()
+            user = conn.execute("SELECT user_id, full_name FROM users WHERE email = ? AND status = 'active'", (email,)).fetchone()
             token = None
             if user:
                 user_id = str(user["user_id"])
@@ -614,127 +641,22 @@ class BaselineService:
                     """,
                     (token, user_id, expires_at, now),
                 )
-            expose_test_token = os.getenv("MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN", "") == "1"
+                if smtp_cfg is not None:
+                    subject, text_body = build_password_reset_email(
+                        full_name=str(user["full_name"]),
+                        token=token,
+                        app_base_url=smtp_cfg.app_base_url,
+                    )
+                    send_auth_email(smtp_cfg, to_email=email, subject=subject, text_body=text_body)
+            expose_test_token = (
+                not is_prod
+                and smtp_cfg is None
+                and os.getenv("MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN", "") == "1"
+            )
             return {
                 "message": "Jika alamat email terdaftar, instruksi reset password telah dikirimkan.",
                 **({"reset_token": token} if expose_test_token else {}),
             }
-
-    def check_registration_conflicts(self, email: str, npwp_digits: str) -> None:
-        """Check email and NPWP uniqueness before external Supabase GoTrue sign-up."""
-        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
-        with self._tx() as conn:
-            if conn.execute("SELECT user_id FROM users WHERE email = ?", (email,)).fetchone():
-                raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
-            if conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone():
-                raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
-
-    def record_supabase_user(
-        self,
-        *,
-        supabase_uid: str,
-        full_name: str,
-        npwp_digits: str,
-        npwp_masked: str,
-        email: str,
-        post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
-    ) -> dict[str, Any]:
-        """Persist local user + tax identity record bound to an external Supabase Auth UUID."""
-        user_id = f"usr_{supabase_uid}"
-        tax_identity_id = f"tax_{uuid.uuid4().hex[:12]}"
-        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
-        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii")
-        now = _utc_now()
-
-        with self._tx(immediate=True) as conn:
-            conn.acquire_write_lock(f"auth_user:{email}")
-            if conn.execute("SELECT user_id FROM users WHERE email = ? OR user_id = ?", (email, user_id)).fetchone():
-                raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
-            if conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone():
-                raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
-
-            conn.execute(
-                """
-                INSERT INTO users (user_id, full_name, email, password_hash, is_email_verified, status, created_at, updated_at)
-                VALUES (?, ?, ?, 'supabase_gotrue_managed', 0, 'active', ?, ?)
-                """,
-                (user_id, full_name, email, now, now),
-            )
-            conn.execute(
-                """
-                INSERT INTO tax_identities (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, issuing_country, identity_type, validation_status, created_at)
-                VALUES (?, ?, ?, ?, ?, 'ID', 'individual', 'format_valid', ?)
-                """,
-                (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
-            )
-            result: dict[str, Any] = {
-                "user_id": user_id,
-                "full_name": full_name,
-                "email": email,
-                "npwp_masked": npwp_masked,
-                "is_email_verified": False,
-                "verification_sent": True,
-                "created_at": now,
-            }
-            if post_insert_hook is not None:
-                post_insert_hook(conn, result)
-            return result
-
-    def sync_supabase_verified_user(self, *, supabase_uid: str) -> dict[str, Any]:
-        """Mark Supabase-verified user as verified locally and return profile + active workspace."""
-        user_id = f"usr_{supabase_uid}"
-        now = _utc_now()
-        with self._tx(immediate=True) as conn:
-            user = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
-            if not user:
-                raise DomainError(401, "unauthenticated", "Profil akun MarketStudio tidak ditemukan.")
-            if user["status"] != "active":
-                raise DomainError(403, "account_suspended", "Akun Anda telah dinonaktifkan.")
-            if not bool(user["is_email_verified"]):
-                conn.execute("UPDATE users SET is_email_verified = 1, updated_at = ? WHERE user_id = ?", (now, user_id))
-
-            tax = conn.execute("SELECT npwp_masked FROM tax_identities WHERE user_id = ?", (user_id,)).fetchone()
-            ws_membership = conn.execute(
-                """
-                SELECT w.workspace_id, w.name, w.business_type, m.role
-                FROM workspace_memberships m
-                JOIN workspaces w ON w.workspace_id = m.workspace_id
-                WHERE m.actor_id = ? AND m.revoked_at IS NULL
-                LIMIT 1
-                """,
-                (user_id,),
-            ).fetchone()
-            workspace_info = (
-                {
-                    "workspace_id": ws_membership["workspace_id"],
-                    "name": ws_membership["name"],
-                    "business_type": ws_membership["business_type"],
-                    "role": ws_membership["role"],
-                }
-                if ws_membership
-                else None
-            )
-            return {
-                "user_id": user_id,
-                "actor_id": user_id,
-                "full_name": user["full_name"],
-                "email": user["email"],
-                "npwp_masked": tax["npwp_masked"] if tax else None,
-                "is_email_verified": True,
-                "workspace": workspace_info,
-                "created_at": now,
-            }
-
-    def ensure_supabase_actor_active(self, *, supabase_uid: str) -> str:
-        """Ensure an authenticated Supabase GoTrue user exists locally and is active."""
-        user_id = f"usr_{supabase_uid}"
-        with self._tx(immediate=True) as conn:
-            user = conn.execute("SELECT status, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
-            if not user or user["status"] != "active":
-                raise DomainError(401, "unauthenticated", "Session tidak valid atau akun telah dinonaktifkan.")
-            if not bool(user["is_email_verified"]):
-                conn.execute("UPDATE users SET is_email_verified = 1, updated_at = ? WHERE user_id = ?", (_utc_now(), user_id))
-        return user_id
 
     def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Reset password using valid reset token."""
