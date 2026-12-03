@@ -23,18 +23,28 @@ import {
   type WorkbookDocumentResponse,
 } from "./workbook-adapter";
 
+type ConfirmTarget = "legacy" | "workbook" | null;
+
 export default function Worksheet({ path, token }: { path: string; token: string }) {
   const host = useRef<HTMLDivElement>(null);
   const snapshot = useRef<() => Promise<IWorkbookData>>(null);
   const linkedIdsRef = useRef<Set<string>>(new Set());
   const revision = useRef(0);
   const saving = useRef(false);
+  const baselineRef = useRef("");
+  const sessionSeqRef = useRef(0);
+  const activeSessionRef = useRef(0);
+  const canEditRef = useRef(false);
+  const mountedRef = useRef(true);
   const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [hasLegacy, setHasLegacy] = useState(false);
+  const [legacyProbeError, setLegacyProbeError] = useState("");
+  const [probingLegacy, setProbingLegacy] = useState(false);
+  const [confirmSwitch, setConfirmSwitch] = useState<ConfirmTarget>(null);
   const [legacyModeForPath, setLegacyModeForPath] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -44,19 +54,35 @@ export default function Worksheet({ path, token }: { path: string; token: string
   const isLegacyMode = legacyModeForPath === apiPath;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
+    const sessionId = ++sessionSeqRef.current;
+    activeSessionRef.current = sessionId;
+    const isCurrent = () => active && activeSessionRef.current === sessionId;
+
     let dispose: (() => void) | undefined;
     const container = document.createElement("div");
     container.style.height = "100%";
     host.current!.append(container);
     setReady(false);
     setConflict(false);
+    setConfirmSwitch(null);
+    setLegacyProbeError("");
+    setProbingLegacy(false);
+    canEditRef.current = false;
+    baselineRef.current = "";
     if (!isLegacyMode) setHasLegacy(false);
 
     const loadWorkbook = async () => {
       if (isLegacyMode) {
         const { item } = await api<{ item: LegacyWorksheetDocument }>(legacyPath, token);
-        if (!active) return;
+        if (!isCurrent()) return;
         const { univer, univerAPI } = createUniver({
           locale: LocaleType.EN_US,
           locales: { [LocaleType.EN_US]: enUS },
@@ -88,7 +114,9 @@ export default function Worksheet({ path, token }: { path: string; token: string
           }
           return workbook.save();
         };
+        baselineRef.current = JSON.stringify(extractLegacyWorksheetCells(workbook.save()));
         revision.current = item.revision;
+        canEditRef.current = item.can_edit;
         setHasLegacy(true);
         setCanEdit(item.can_edit);
         setReady(true);
@@ -99,14 +127,23 @@ export default function Worksheet({ path, token }: { path: string; token: string
         api<{ item: WorkbookDocumentResponse }>(apiPath, token),
         api<{ item: LegacyWorksheetDocument }>(legacyPath, token),
       ]);
-      if (!active) return;
+      if (!isCurrent()) return;
       if (wbResult.status === "rejected") {
         throw wbResult.reason;
       }
       const { item } = wbResult.value;
-      const legacyFound =
-        legacyProbe.status === "fulfilled" && hasLegacyWorksheetCells(legacyProbe.value.item?.cells);
-      setHasLegacy(legacyFound);
+      if (legacyProbe.status === "fulfilled") {
+        setHasLegacy(hasLegacyWorksheetCells(legacyProbe.value.item?.cells));
+        setLegacyProbeError("");
+      } else {
+        setHasLegacy(false);
+        const probeErr = legacyProbe.reason;
+        setLegacyProbeError(
+          probeErr instanceof ApiError && probeErr.message
+            ? `Gagal memeriksa lembar lama: ${probeErr.message}`
+            : "Gagal memeriksa data lembar kerja versi sebelumnya.",
+        );
+      }
 
       const linkedIds = collectLinkedSheetIds(item);
       linkedIdsRef.current = linkedIds;
@@ -145,7 +182,7 @@ export default function Worksheet({ path, token }: { path: string; token: string
         const targetSheetId = params?.subUnitId ?? workbook.getActiveSheet()?.getSheetId();
         if (isProtectedLinkedCommand(event.id, targetSheetId, linkedIds, item.can_edit)) {
           event.cancel = true;
-          if (active && item.can_edit && targetSheetId && isLinkedSheetId(targetSheetId, linkedIds)) {
+          if (isCurrent() && item.can_edit && targetSheetId && isLinkedSheetId(targetSheetId, linkedIds)) {
             setMessage("Sheet terhubung Business Studio bersifat baca-saja.");
           }
         }
@@ -171,7 +208,7 @@ export default function Worksheet({ path, token }: { path: string; token: string
           }
         }
       }
-      if (!active) return;
+      if (!isCurrent()) return;
 
       snapshot.current = async () => {
         if (workbook.isCellEditing() && !(await workbook.endEditingAsync())) {
@@ -179,13 +216,17 @@ export default function Worksheet({ path, token }: { path: string; token: string
         }
         return workbook.save();
       };
+      baselineRef.current = JSON.stringify(
+        extractCustomWorkbookForSave(workbook.save(), 0, linkedIds).workbook,
+      );
       revision.current = item.revision;
+      canEditRef.current = item.can_edit;
       setCanEdit(item.can_edit);
       setReady(true);
     };
 
     loadWorkbook().catch((failure) => {
-      if (active) setError(failure instanceof ApiError ? failure.message : "Lembar kerja gagal dimuat.");
+      if (isCurrent()) setError(failure instanceof ApiError ? failure.message : "Lembar kerja gagal dimuat.");
     });
     return () => {
       active = false;
@@ -197,23 +238,91 @@ export default function Worksheet({ path, token }: { path: string; token: string
     };
   }, [apiPath, legacyPath, token, attempt, isLegacyMode]);
 
+  async function retryLegacyProbe() {
+    if (saving.current || busy || probingLegacy || isLegacyMode) return;
+    const sessionId = activeSessionRef.current;
+    setProbingLegacy(true);
+    try {
+      const { item } = await api<{ item: LegacyWorksheetDocument }>(legacyPath, token);
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      setHasLegacy(hasLegacyWorksheetCells(item?.cells));
+      setLegacyProbeError("");
+    } catch (failure) {
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      setLegacyProbeError(
+        failure instanceof ApiError && failure.message
+          ? `Gagal memeriksa lembar lama: ${failure.message}`
+          : "Gagal memeriksa data lembar kerja versi sebelumnya.",
+      );
+    } finally {
+      if (mountedRef.current) setProbingLegacy(false);
+    }
+  }
+
+  function applyModeSwitch(target: Exclude<ConfirmTarget, null>) {
+    setConfirmSwitch(null);
+    setError("");
+    setMessage("");
+    setConflict(false);
+    setLegacyModeForPath(target === "legacy" ? apiPath : null);
+  }
+
+  async function requestModeSwitch(target: Exclude<ConfirmTarget, null>) {
+    if (saving.current || busy || !ready) return;
+    if (!canEditRef.current || !snapshot.current) {
+      applyModeSwitch(target);
+      return;
+    }
+    const sessionId = activeSessionRef.current;
+    try {
+      const snap = await snapshot.current();
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      const currentKey = isLegacyMode
+        ? JSON.stringify(extractLegacyWorksheetCells(snap))
+        : JSON.stringify(extractCustomWorkbookForSave(snap, 0, linkedIdsRef.current).workbook);
+      if (currentKey !== baselineRef.current) {
+        setConfirmSwitch(target);
+        return;
+      }
+    } catch {
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      setConfirmSwitch(target);
+      return;
+    }
+    applyModeSwitch(target);
+  }
+
   async function save() {
-    if (saving.current || !snapshot.current) return;
+    if (saving.current || busy || !snapshot.current) return;
+    const sessionId = activeSessionRef.current;
+    const expectedRevision = revision.current;
+    const targetPath = isLegacyMode ? legacyPath : apiPath;
+    const modeWasLegacy = isLegacyMode;
+    const linkedIdsAtStart = linkedIdsRef.current;
+    const snapFn = snapshot.current;
+
     saving.current = true;
     setBusy(true);
+    setConfirmSwitch(null);
     setError("");
     setMessage("");
     setConflict(false);
     try {
-      const snap = await snapshot.current();
-      const targetPath = isLegacyMode ? legacyPath : apiPath;
-      const body = isLegacyMode
-        ? { cells: extractLegacyWorksheetCells(snap), revision: revision.current }
-        : extractCustomWorkbookForSave(snap, revision.current, linkedIdsRef.current);
+      const snap = await snapFn();
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
+      const body = modeWasLegacy
+        ? { cells: extractLegacyWorksheetCells(snap), revision: expectedRevision }
+        : extractCustomWorkbookForSave(snap, expectedRevision, linkedIdsAtStart);
+      const savedBaseline = modeWasLegacy
+        ? JSON.stringify((body as { cells: unknown }).cells)
+        : JSON.stringify((body as { workbook: unknown }).workbook);
       const { item } = await api<{ item: { revision: number } }>(targetPath, token, body, undefined, "PUT");
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
       revision.current = item.revision;
+      baselineRef.current = savedBaseline;
       setMessage("Lembar kerja tersimpan.");
     } catch (failure) {
+      if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
       if (failure instanceof ApiError) {
         if (failure.status === 409) setConflict(true);
         setError(failure.message);
@@ -222,7 +331,7 @@ export default function Worksheet({ path, token }: { path: string; token: string
       }
     } finally {
       saving.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -242,14 +351,22 @@ export default function Worksheet({ path, token }: { path: string; token: string
         <span>Tersedia data lembar kerja versi sebelumnya.</span>
         <button
           type="button"
-          onClick={() => {
-            setError("");
-            setMessage("");
-            setConflict(false);
-            setLegacyModeForPath(apiPath);
-          }}
+          disabled={busy}
+          onClick={() => void requestModeSwitch("legacy")}
         >
           Buka lembar lama
+        </button>
+      </div>
+    )}
+    {ready && !isLegacyMode && legacyProbeError && (
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-sm" role="status" aria-label="Status pemeriksaan lembar lama">
+        <span>{legacyProbeError}</span>
+        <button
+          type="button"
+          disabled={busy || probingLegacy}
+          onClick={() => void retryLegacyProbe()}
+        >
+          {probingLegacy ? "Memeriksa…" : "Coba cek ulang"}
         </button>
       </div>
     )}
@@ -257,14 +374,29 @@ export default function Worksheet({ path, token }: { path: string; token: string
       <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
         <button
           type="button"
-          onClick={() => {
-            setError("");
-            setMessage("");
-            setConflict(false);
-            setLegacyModeForPath(null);
-          }}
+          disabled={busy || (!ready && !error)}
+          onClick={() => void requestModeSwitch("workbook")}
         >
           Kembali ke workbook baru
+        </button>
+      </div>
+    )}
+    {confirmSwitch && (
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-sm" role="alertdialog" aria-label="Konfirmasi perubahan belum disimpan">
+        <span>Ada perubahan yang belum disimpan. Buang perubahan dan pindah tampilan?</span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => applyModeSwitch(confirmSwitch)}
+        >
+          Buang perubahan
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setConfirmSwitch(null)}
+        >
+          Batal
         </button>
       </div>
     )}
@@ -274,7 +406,10 @@ export default function Worksheet({ path, token }: { path: string; token: string
       <button
         type="button"
         className="mt-2"
+        disabled={busy}
         onClick={() => {
+          if (saving.current || busy) return;
+          setConfirmSwitch(null);
           setConflict(false);
           setError("");
           setMessage("");

@@ -308,14 +308,77 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       ],
     );
 
-    // Reload /worksheet -> "Buka lembar lama" appears
+    // Reload /worksheet with simulated legacy probe 502 failure -> active workbook remains usable, retry recovers legacy access
+    let failLegacyProbe = true;
+    await page.route(`**/api/workspaces/${workspaceId}/worksheet`, async (route) => {
+      if (route.request().method() === "GET" && failLegacyProbe) {
+        failLegacyProbe = false;
+        await route.fulfill({
+          status: 502,
+          contentType: "application/json",
+          body: JSON.stringify({ code: "upstream_unavailable", message: "Probe sementara gagal.", field_errors: {} }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
     await page.reload();
     await expect(worksheetCanvas).toBeVisible();
+    await expect(editorRegion.getByText("Ringkasan", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);
+    await expect(page.getByRole("status", { name: "Status pemeriksaan lembar lama" })).toContainText("Probe sementara gagal.");
+
+    await page.getByRole("button", { name: "Coba cek ulang" }).click();
     await expect(page.getByRole("button", { name: "Buka lembar lama" })).toBeVisible();
+    await expect(page.getByRole("status", { name: "Status pemeriksaan lembar lama" })).toHaveCount(0);
+
+    // Delayed PUT /workbook disables mode toggle while in-flight
+    let wbPutStarted = false;
+    let releaseWbPut!: () => void;
+    const wbPutGate = new Promise<void>((res) => {
+      releaseWbPut = res;
+    });
+    await page.route(`**/api/workspaces/${workspaceId}/workbook`, async (route) => {
+      if (route.request().method() === "PUT") {
+        wbPutStarted = true;
+        await wbPutGate;
+      }
+      await route.continue();
+    });
+    await worksheetCanvas.dblclick({ position: { x: 160, y: 30 } }); // B1
+    await page.keyboard.insertText("Inflight WB");
+    await page.keyboard.press("Enter");
+    const saveClickPromise = page.getByRole("button", { name: "Simpan lembar kerja" }).click();
+    try {
+      await expect.poll(() => wbPutStarted).toBe(true);
+      await expect(page.getByRole("button", { name: "Buka lembar lama" })).toBeDisabled();
+    } finally {
+      releaseWbPut();
+    }
+    await saveClickPromise;
+    await expect(page.getByText("Lembar kerja tersimpan.")).toBeVisible();
+    await page.unroute(`**/api/workspaces/${workspaceId}/workbook`);
+
+    // Unsaved dirty edit (including active cell edit) -> confirm dialog: Cancel preserves edit, Discard switches
+    await worksheetCanvas.dblclick({ position: { x: 245, y: 30 } }); // C1 (leave active edit uncommitted!)
+    await page.keyboard.insertText("Draft Belum Simpan");
+    await page.getByRole("button", { name: "Buka lembar lama" }).click();
+    const confirmDialog = page.getByRole("alertdialog", { name: "Konfirmasi perubahan belum disimpan" });
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole("button", { name: "Batal" }).click();
+    await expect(confirmDialog).toHaveCount(0);
+    await worksheetCanvas.click({ position: { x: 245, y: 30 } });
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Draft Belum Simpan");
+
+    await page.getByRole("button", { name: "Buka lembar lama" }).click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole("button", { name: "Buang perubahan" }).click();
 
     // Owner opens legacy sheet through UI -> sees legacy text and evaluated formula (=10+25 => 35)
-    await page.getByRole("button", { name: "Buka lembar lama" }).click();
     await expect(page.getByRole("button", { name: "Kembali ke workbook baru" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
     await expect(worksheetCanvas).toBeVisible();
     await worksheetCanvas.click({ position: { x: 64, y: 30 } });
     await page.keyboard.press("Control+c");
@@ -324,12 +387,48 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("35");
 
-    // Owner retains edit access on legacy sheet and formula in B1 stays intact after save
+    // Delayed PUT /worksheet disables "Kembali ke workbook baru" while in-flight, then saves rev 2
+    let legacyPutStarted = false;
+    let releaseLegacyPut!: () => void;
+    const legacyPutGate = new Promise<void>((res) => {
+      releaseLegacyPut = res;
+    });
+    await page.route(`**/api/workspaces/${workspaceId}/worksheet`, async (route) => {
+      if (route.request().method() === "PUT") {
+        legacyPutStarted = true;
+        await legacyPutGate;
+      }
+      await route.continue();
+    });
     await worksheetCanvas.dblclick({ position: { x: 245, y: 30 } }); // C1
     await page.keyboard.insertText("Edit Lama");
     await page.keyboard.press("Enter");
+    const legacySavePromise = page.getByRole("button", { name: "Simpan lembar kerja" }).click();
+    try {
+      await expect.poll(() => legacyPutStarted).toBe(true);
+      await expect(page.getByRole("button", { name: "Kembali ke workbook baru" })).toBeDisabled();
+    } finally {
+      releaseLegacyPut();
+    }
+    await legacySavePromise;
+    await expect(page.getByText("Lembar kerja tersimpan.")).toBeVisible();
+    await page.unroute(`**/api/workspaces/${workspaceId}/worksheet`);
+
+    // Save -> clean toggle back to workbook (no confirm!) -> clean toggle back to legacy (no confirm!) -> edit & save rev 3 cleanly
+    await page.getByRole("button", { name: "Kembali ke workbook baru" }).click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(editorRegion.getByText("Ringkasan", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
+    await page.getByRole("button", { name: "Buka lembar lama" }).click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
+    await expect(worksheetCanvas).toBeVisible();
+    await worksheetCanvas.dblclick({ position: { x: 335, y: 30 } }); // D1
+    await page.keyboard.insertText("Edit Lama 2");
+    await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "Simpan lembar kerja" }).click();
     await expect(page.getByText("Lembar kerja tersimpan.")).toBeVisible();
+
     const legacyRow = JSON.parse(
       execFileSync(
         python,
@@ -342,10 +441,11 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
         { encoding: "utf8" },
       ).trim(),
     );
-    expect(legacyRow.rev).toBe(2);
+    expect(legacyRow.rev).toBe(3);
     expect(legacyRow.cells["0"]["0"].v).toBe("Stok Lama 50 kg");
     expect(legacyRow.cells["0"]["1"].f).toBe("=10+25");
     expect(legacyRow.cells["0"]["2"].v).toBe("Edit Lama");
+    expect(legacyRow.cells["0"]["3"].v).toBe("Edit Lama 2");
 
     // Return to new workbook -> linked Ringkasan/Produk & Jasa + custom sheets continue working cleanly
     await page.getByRole("button", { name: "Kembali ke workbook baru" }).click();
@@ -391,8 +491,9 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       await expect(viewerPage.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
       await expect(viewerPage.getByRole("button", { name: "Buka lembar lama" })).toBeVisible();
 
-      // Viewer opens legacy sheet via UI -> read-only, sees legacy data & formula
+      // Viewer opens legacy sheet via UI -> read-only, no confirm dialog, sees legacy data & formula
       await viewerPage.getByRole("button", { name: "Buka lembar lama" }).click();
+      await expect(viewerPage.getByRole("alertdialog")).toHaveCount(0);
       const viewerCanvas = viewerEditor.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
       await expect(viewerCanvas).toBeVisible();
       await expect(viewerPage.getByText("Baca saja.", { exact: true })).toBeVisible();
@@ -401,6 +502,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       await viewerPage.keyboard.press("Control+c");
       await expect.poll(() => viewerPage.evaluate(() => navigator.clipboard.readText())).toBe("Stok Lama 50 kg");
       await viewerPage.getByRole("button", { name: "Kembali ke workbook baru" }).click();
+      await expect(viewerPage.getByRole("alertdialog")).toHaveCount(0);
       await expect(viewerEditor.getByText("Ringkasan", { exact: true })).toBeVisible();
 
       const putStatus = await viewerPage.evaluate(async (wsId) => {
