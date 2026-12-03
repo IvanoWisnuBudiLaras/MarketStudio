@@ -456,7 +456,7 @@ export function IntelligenceChatPanel({
   }
 
   function handleSend(rawText?: string) {
-    if (isStreaming || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || !hasValidPartition) return;
     const text = (rawText ?? input).trim();
     if (!text) return;
 
@@ -512,7 +512,7 @@ export function IntelligenceChatPanel({
   }
 
   function handleRetry(failedAssistantId: string) {
-    if (isStreaming || !hasValidPartition || !activeConversation) return;
+    if (isStreaming || loadingHistory || !hasValidPartition || !activeConversation) return;
     const idx = activeConversation.messages.findIndex((m) => m.id === failedAssistantId);
     if (idx <= 0) return;
 
@@ -542,19 +542,19 @@ export function IntelligenceChatPanel({
   }
 
   function handleNewConversation() {
-    if (isStreaming || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || !hasValidPartition) return;
     setActiveConversationId(nextId("chat"));
     setInput("");
   }
 
   function handleSelectConversation(convId: string) {
-    if (isStreaming || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || !hasValidPartition) return;
     setActiveConversationId(convId);
     setInput("");
   }
 
   async function handleDeleteConversation(convId: string) {
-    if (isStreaming || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || !hasValidPartition) return;
     deletedConvIdsRef.current.add(convId);
 
     const reqPartition = partitionKey;
@@ -583,7 +583,7 @@ export function IntelligenceChatPanel({
   }
 
   async function handleClearPartition() {
-    if (isStreaming || !hasValidPartition) return;
+    if (isStreaming || loadingHistory || !hasValidPartition) return;
     const reqPartition = partitionKey;
     const reqAccount = safeAccountId;
     const reqWorkspace = safeWorkspaceId;
@@ -663,7 +663,7 @@ export function IntelligenceChatPanel({
               <button
                 type="button"
                 className="btn-secondary !text-xs !px-2.5 !py-1.5"
-                disabled={isStreaming || !hasValidPartition}
+                disabled={isStreaming || loadingHistory || !hasValidPartition}
                 onClick={handleNewConversation}
               >
                 <MessageSquarePlus size={14} aria-hidden />
@@ -672,7 +672,9 @@ export function IntelligenceChatPanel({
               <button
                 type="button"
                 className="btn-secondary !text-xs !px-2.5 !py-1.5"
-                disabled={isStreaming || !hasValidPartition || conversations.length === 0}
+                disabled={
+                  isStreaming || loadingHistory || !hasValidPartition || conversations.length === 0
+                }
                 onClick={handleClearPartition}
               >
                 <Trash2 size={14} aria-hidden />
@@ -703,7 +705,7 @@ export function IntelligenceChatPanel({
                     <button
                       type="button"
                       aria-pressed={isActive}
-                      disabled={isStreaming || !hasValidPartition}
+                      disabled={isStreaming || loadingHistory || !hasValidPartition}
                       onClick={() => handleSelectConversation(conv.id)}
                       className="!bg-transparent !border-0 !text-inherit !font-medium !px-2.5 !py-1.5 min-w-0 max-w-[200px] sm:max-w-[240px] truncate text-left"
                       title={conv.title}
@@ -714,7 +716,7 @@ export function IntelligenceChatPanel({
                       type="button"
                       aria-label={`Hapus percakapan ${conv.title}`}
                       title={`Hapus percakapan ${conv.title}`}
-                      disabled={isStreaming || !hasValidPartition}
+                      disabled={isStreaming || loadingHistory || !hasValidPartition}
                       onClick={() => handleDeleteConversation(conv.id)}
                       className="!bg-transparent !border-0 !text-[var(--text-muted)] hover:!text-[var(--danger-text)] !px-1.5 !py-1.5 shrink-0"
                     >
@@ -750,6 +752,11 @@ export function IntelligenceChatPanel({
                 Identitas akun dan ruang kerja aktif diperlukan untuk memulai percakapan.
               </p>
             </div>
+          ) : loadingHistory ? (
+            <div role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-secondary)]">
+              <Loader2 size={16} className="animate-spin shrink-0" aria-hidden />
+              <span>Memuat riwayat percakapan lokal…</span>
+            </div>
           ) : messages.length === 0 ? (
             <div className="grid gap-3 content-center py-4">
               <p className="text-sm text-[var(--text-secondary)] m-0">
@@ -761,7 +768,7 @@ export function IntelligenceChatPanel({
                     key={prompt}
                     type="button"
                     className="!bg-[var(--surface)] !text-[var(--text-primary)] !border !border-[var(--border)] hover:!border-[var(--ai-accent)] !text-xs !font-medium !px-3 !py-1.5"
-                    disabled={isStreaming || !hasValidPartition}
+                    disabled={isStreaming || loadingHistory || !hasValidPartition}
                     onClick={() => handleSend(prompt)}
                   >
                     {prompt}
@@ -852,7 +859,7 @@ export function IntelligenceChatPanel({
                         <div>
                           <button
                             type="button"
-                            disabled={isStreaming}
+                            disabled={isStreaming || loadingHistory}
                             onClick={() => handleRetry(msg.id)}
                             className="!text-xs !px-2.5 !py-1 !bg-[var(--surface)] !text-[var(--text-primary)] !border !border-[var(--border)]"
                           >
@@ -881,7 +888,7 @@ export function IntelligenceChatPanel({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
-              disabled={isStreaming || !hasValidPartition}
+              disabled={isStreaming || loadingHistory || !hasValidPartition}
               className="w-full resize-y"
             />
           </label>
@@ -902,7 +909,7 @@ export function IntelligenceChatPanel({
               ) : (
                 <button
                   type="submit"
-                  disabled={!input.trim() || !hasValidPartition}
+                  disabled={!input.trim() || loadingHistory || !hasValidPartition}
                 >
                   <Send size={14} aria-hidden />
                   Kirim

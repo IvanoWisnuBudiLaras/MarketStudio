@@ -300,7 +300,72 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await expect(chatPanel.getByText("Jawaban untuk: Tanya A2 pertama")).toBeVisible();
     await expect(chatPanel.getByText("Tanya B1 rahasia")).toHaveCount(0);
 
-    // 5. Storage error handling keeps in-memory chat working
+    // 5. Held/delayed IndexedDB GET regression: gate actions while loadingHistory, no state overwrite, normal chat works after settle
+    const heldPage = await context.newPage();
+    heldPage.on("pageerror", (e) => errors.push(e.message));
+    await heldPage.addInitScript(() => {
+      const origGetAll = IDBIndex.prototype.getAll;
+      let heldOnce = false;
+      IDBIndex.prototype.getAll = function (...args) {
+        const req = origGetAll.apply(this, args);
+        if (!heldOnce && this.name === "by_partition") {
+          heldOnce = true;
+          let userOnSuccess: ((this: IDBRequest, ev: Event) => unknown) | null = null;
+          let capturedEvent: Event | null = null;
+          let released = false;
+          Object.defineProperty(req, "onsuccess", {
+            configurable: true,
+            get() {
+              return userOnSuccess;
+            },
+            set(fn) {
+              userOnSuccess = fn;
+            },
+          });
+          req.addEventListener("success", (ev) => {
+            if (!released) {
+              capturedEvent = ev;
+              return;
+            }
+            userOnSuccess?.call(req, ev);
+          });
+          (window as unknown as { __releaseHeldIdbGet?: () => void }).__releaseHeldIdbGet = () => {
+            released = true;
+            if (capturedEvent) {
+              userOnSuccess?.call(req, capturedEvent);
+            }
+          };
+        }
+        return req;
+      };
+    });
+
+    await heldPage.goto(origin);
+    await heldPage.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await heldPage.getByRole("button", { name: "Intelligence Studio" }).click();
+    const heldPanel = heldPage.getByTestId("intelligence-chat-panel");
+    await expect(heldPanel.getByText("Memuat riwayat lokal…")).toBeVisible();
+    await expect(heldPanel.getByText("Memuat riwayat percakapan lokal…")).toBeVisible();
+    await expect(heldPanel.getByRole("button", { name: "Percakapan baru" })).toBeDisabled();
+    await expect(heldPanel.getByRole("button", { name: "Bersihkan riwayat" })).toBeDisabled();
+    await expect(heldPanel.getByLabel("Pertanyaan asisten Intelligence Studio")).toBeDisabled();
+    await expect(heldPanel.getByRole("button", { name: "Kirim" })).toBeDisabled();
+    await expect(heldPanel.getByRole("button", { name: "Ringkasan omzet, HPP, dan arus kas hari ini" })).toHaveCount(0);
+
+    await heldPage.evaluate(() => {
+      (window as unknown as { __releaseHeldIdbGet?: () => void }).__releaseHeldIdbGet?.();
+    });
+    await expect(heldPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+    await expect(heldPanel.getByText("Jawaban untuk: Tanya A2 pertama")).toBeVisible();
+    await expect(heldPanel.getByRole("button", { name: "Percakapan baru" })).toBeEnabled();
+    await expect(heldPanel.getByLabel("Pertanyaan asisten Intelligence Studio")).toBeEnabled();
+
+    await heldPanel.getByLabel("Pertanyaan asisten Intelligence Studio").fill("Tanya setelah IDB settle");
+    await heldPanel.getByRole("button", { name: "Kirim" }).click();
+    await expect(heldPanel.getByText("Jawaban untuk: Tanya setelah IDB settle")).toBeVisible();
+    await heldPage.close();
+
+    // 6. Storage error handling keeps in-memory chat working
     const errorPage = await context.newPage();
     errorPage.on("pageerror", (e) => errors.push(e.message));
     await errorPage.addInitScript(() => {

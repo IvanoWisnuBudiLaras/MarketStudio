@@ -329,3 +329,36 @@ test("storage errors and invalid partitions fail explicitly without crashing", a
     boundConversationForStorage(makeConv({ accountId: "", workspaceId: "ws_1" })),
   );
 });
+
+test("cross-tab clear vs pending save: second-tab clearPartition before first-tab final save causes resurrection without cross-tab guard", async () => {
+  const sharedFactory = createMockIdbFactory();
+  const tab1Store = createIntelligenceChatStore(() => sharedFactory);
+  const tab2Store = createIntelligenceChatStore(() => sharedFactory);
+
+  // Tab 1 persists initial user prompt while SSE turn is still streaming
+  const pendingConv = makeConv({
+    id: "c_tab1_inflight",
+    accountId: "usr_a",
+    workspaceId: "ws_1",
+    messages: [{ id: "u1", role: "user", content: "Pesan tab 1", status: "done", toolCalls: [] }],
+  });
+  await tab1Store.saveConversation(pendingConv);
+
+  // Tab 2 clears active partition while Tab 1's SSE turn is still in progress
+  await tab2Store.clearPartition("usr_a", "ws_1");
+  assert.deepEqual(await tab2Store.listConversations("usr_a", "ws_1"), []);
+
+  // Tab 1's SSE turn finishes and persists final response using Tab 1's local state
+  await tab1Store.saveConversation({
+    ...pendingConv,
+    messages: [
+      ...pendingConv.messages,
+      { id: "a1", role: "assistant", content: "Jawaban tab 1", status: "done", toolCalls: [] },
+    ],
+    updatedAt: "2026-12-03T05:00:00.000Z",
+  });
+
+  // Evidence: c_tab1_inflight is resurrected in IndexedDB across tabs
+  const afterBoth = await tab2Store.listConversations("usr_a", "ws_1");
+  assert.deepEqual(afterBoth.map((c) => c.id), ["c_tab1_inflight"]);
+});
