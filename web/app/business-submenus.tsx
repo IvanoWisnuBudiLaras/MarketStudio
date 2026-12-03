@@ -518,7 +518,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
   const trendSeries = selectedOffering ? (offeringTrendSeries ?? []) : (rangeReport?.series ?? []);
 
   return (
-    <div className="grid gap-5">
+    <div className="grid gap-5 min-w-0">
       {/* Header: Business Studio / Ringkasan Usaha & Period Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>

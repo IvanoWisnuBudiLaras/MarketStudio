@@ -1085,6 +1085,8 @@ button.icon-btn:hover:not(:disabled) {
 .chart-subtitle { font-size: 12px; color: var(--text-muted); margin: 2px 0 0 0; }
 .segmented-toggle {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 3px;
   border-radius: 9px;
   background: var(--surface-elevated);
