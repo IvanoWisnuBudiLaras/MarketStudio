@@ -1,9 +1,9 @@
 import type { NextRequest } from "next/server";
 
 const routes = {
-  GET: /^(?:workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
+  GET: /^(?:workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|models\/image|auth\/(?:me|session))$/,
   PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|profile)$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|catalog\/(?:preview|publish|unpublish)))?)$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)))?)$/,
 };
 const noStore = { "Cache-Control": "no-store" };
 
@@ -62,10 +62,11 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   }
 
   const host = process.env.MARKETSTUDIO_V3_API_HOST ?? "127.0.0.1";
+  const timeoutMs = path.endsWith("/images/generations") ? 65000 : 15000;
   try {
     const upstream = await fetch(
       `http://${host}:${port}/v1/${path}${request.nextUrl.search}`,
-      { method, headers, body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(15000) },
+      { method, headers, body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(timeoutMs) },
     );
     const respHeaders = new Headers(noStore);
     respHeaders.set("Content-Type", upstream.headers.get("content-type") ?? "application/json");
