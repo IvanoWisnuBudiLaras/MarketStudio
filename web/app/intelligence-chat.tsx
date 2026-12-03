@@ -175,9 +175,16 @@ export function IntelligenceChatPanel({
       );
       setStorageError(staleMessage);
     } catch (syncErr) {
-      if (mountedRef.current && activePartitionRef.current === reqPartition) {
-        setStorageError(formatStorageError(syncErr, staleMessage));
+      if (
+        !mountedRef.current ||
+        activePartitionRef.current !== reqPartition ||
+        loadSeqRef.current !== syncLoadSeq
+      ) {
+        return;
       }
+      setConversationsSync([]);
+      setActiveConversationId(nextId("chat"));
+      setStorageError(formatStorageError(syncErr, staleMessage));
     }
   }
 
@@ -217,7 +224,6 @@ export function IntelligenceChatPanel({
     } catch (err) {
       if (err instanceof StalePartitionError) {
         if (mountedRef.current && activePartitionRef.current === reqPartition) {
-          partitionGenerationRef.current = err.currentGeneration;
           await syncPartitionFromStore({
             reqAccountId,
             reqWorkspaceId,
@@ -655,7 +661,6 @@ export function IntelligenceChatPanel({
     } catch (err) {
       if (!mountedRef.current || activePartitionRef.current !== reqPartition) return;
       if (err instanceof StalePartitionError) {
-        partitionGenerationRef.current = err.currentGeneration;
         await syncPartitionFromStore({
           reqAccountId: reqAccount,
           reqWorkspaceId: reqWorkspace,

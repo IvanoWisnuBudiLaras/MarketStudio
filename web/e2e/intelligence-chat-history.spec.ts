@@ -448,6 +448,71 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
     await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await expect(tab2Panel.getByText("Percakapan X")).toHaveCount(0);
+
+    // 5d. Single readonly transaction failure right on stale resync, then IDB recovers:
+    // Stale generation must NOT be adopted early, stale view is cleared, and deleted chat Z is NOT re-saved.
+    const resyncPage = await context.newPage();
+    resyncPage.on("pageerror", (e) => errors.push(e.message));
+    await resyncPage.addInitScript(() => {
+      const origTx = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (storeNames, mode, ...rest) {
+        const tx = origTx.call(this, storeNames, mode, ...rest);
+        if (
+          mode === "readonly" &&
+          (window as unknown as { __failNextReadonlyTx?: boolean }).__failNextReadonlyTx
+        ) {
+          (window as unknown as { __failNextReadonlyTx?: boolean }).__failNextReadonlyTx = false;
+          queueMicrotask(() => {
+            try {
+              tx.abort();
+            } catch {
+              // ignore if transaction already finished
+            }
+          });
+        }
+        return tx;
+      };
+    });
+
+    await resyncPage.goto(origin);
+    await resyncPage.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await resyncPage.getByRole("button", { name: "Intelligence Studio" }).click();
+    const resyncPanel = resyncPage.getByTestId("intelligence-chat-panel");
+    await expect(resyncPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+
+    await resyncPanel.getByLabel("Pertanyaan asisten Intelligence Studio").fill("Percakapan Z");
+    await resyncPanel.getByRole("button", { name: "Kirim" }).click();
+    await expect(resyncPanel.getByText("Jawaban untuk: Percakapan Z")).toBeVisible();
+    await expect(resyncPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+
+    // Tab 2 loads and deletes Percakapan Z
+    await tab2.reload();
+    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(tab2Panel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+    await tab2Panel.getByRole("button", { name: "Hapus percakapan Percakapan Z" }).click();
+    await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+
+    // Trigger stale delete on resyncPage while forcing a single readonly tx failure on stale resync
+    await resyncPage.evaluate(() => {
+      (window as unknown as { __failNextReadonlyTx?: boolean }).__failNextReadonlyTx = true;
+    });
+    await resyncPanel.getByRole("button", { name: "Hapus percakapan Percakapan Z" }).click();
+    await expect(resyncPanel.getByTestId("chat-storage-error")).toBeVisible();
+    await expect(resyncPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+    await expect(resyncPanel.getByText("Percakapan Z")).toHaveCount(0);
+
+    // IDB has now recovered; sending a message on resyncPage must NOT re-save deleted Percakapan Z
+    await resyncPanel.getByLabel("Pertanyaan asisten Intelligence Studio").fill("Pesan pasca recovery");
+    await resyncPanel.getByRole("button", { name: "Kirim" }).click();
+    await expect(resyncPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+    await tab2.reload();
+    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
+    await expect(tab2Panel.getByText("Percakapan Z")).toHaveCount(0);
+
+    await resyncPage.close();
     await tab2.close();
 
     // 6. Storage error handling keeps in-memory chat working
