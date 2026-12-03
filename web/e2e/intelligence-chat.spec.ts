@@ -189,27 +189,36 @@ test("intelligence chat SSE: actual proxy + FastAPI, delta, accurate tool indica
     await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
     await page.getByLabel("Kategori Usaha").fill("F&B / Kuliner");
     await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
-    await expect(page.getByRole("heading", { name: "Warung Uji SSE" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+      "Warung Uji SSE",
+    );
 
     const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
     await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
-    await page.getByLabel("Nama produk / layanan").fill("Es Teh Manis");
-    await page.getByLabel("Satuan", { exact: true }).fill("gelas");
-    await page.getByLabel("Harga jual per satuan (Rp)").fill("5000");
-    await page.getByRole("button", { name: "Simpan produk" }).click();
+    await page.getByRole("button", { name: "Tambah Produk / Jasa" }).click();
+    const productDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
+    await productDialog.getByLabel("Nama produk / layanan").fill("Es Teh Manis");
+    await productDialog.getByLabel("Satuan", { exact: true }).fill("gelas");
+    await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("5000");
+    await productDialog.getByRole("button", { name: "Simpan produk" }).click();
     await expect(page.getByText("Es Teh Manis").first()).toBeVisible();
 
     await bizSub.getByRole("button", { name: "Pembelian" }).click();
-    await page.getByLabel("Jumlah").fill("10");
-    await page.getByLabel("Total biaya (Rp)").fill("20000");
-    await page.getByRole("button", { name: "Catat pembelian" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Tersimpan." })).toBeVisible();
+    await page.getByRole("button", { name: /^Catat Pembelian/ }).click();
+    const purchaseDialog = page.getByRole("dialog", { name: /^Catat Pembelian/ });
+    await purchaseDialog.getByLabel("Jumlah").fill("10");
+    await purchaseDialog.getByLabel("Total biaya (Rp)").fill("20000");
+    await purchaseDialog.getByRole("button", { name: "Catat pembelian" }).click();
+    await expect(purchaseDialog).toHaveCount(0);
 
     await bizSub.getByRole("button", { name: "Penjualan" }).click();
-    await page.getByLabel("Jumlah").fill("4");
-    await page.getByLabel("Total penjualan (Rp)").fill("20000");
-    await page.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Tersimpan." })).toBeVisible();
+    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    const saleDialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
+    await saleDialog.getByLabel("Jumlah").fill("4");
+    await saleDialog.getByLabel("Total penjualan (Rp)").fill("20000");
+    await saleDialog.getByRole("button", { name: "Catat penjualan" }).click();
+    await expect(saleDialog).toHaveCount(0);
 
     // 3. Navigate to Intelligence Studio & check CSRF protection via proxy with browser cookie
     await page.getByRole("button", { name: "Intelligence Studio" }).click();

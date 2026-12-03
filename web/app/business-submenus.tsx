@@ -499,7 +499,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
       return;
     }
     let cancelled = false;
-    const endDate = report?.period?.date ?? new Date().toISOString().slice(0, 10);
+    const endDate = date || report?.period?.date || new Date().toISOString().slice(0, 10);
     fetch(
       `/api/workspaces/${encodeURIComponent(workspace.workspace_id)}/reports/range?end_date=${encodeURIComponent(endDate)}&days=${rangeDays}&offering_id=${encodeURIComponent(selectedOffering.offering_id)}`
     )
@@ -518,7 +518,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
   const trendSeries = selectedOffering ? (offeringTrendSeries ?? []) : (rangeReport?.series ?? []);
 
   return (
-    <div className="grid gap-5">
+    <div className="grid gap-5 min-w-0">
       {/* Header: Business Studio / Ringkasan Usaha & Period Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -536,6 +536,17 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <GlossarySlideButton />
+          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text-secondary)]">
+            <Calendar size={14} className="text-[var(--text-muted)] shrink-0" aria-hidden />
+            <span className="sr-only">Tanggal ({workspace.timezone})</span>
+            <input
+              type="date"
+              aria-label={`Tanggal (${workspace.timezone})`}
+              value={date}
+              onChange={(e) => e.target.value && onDateChange(e.target.value)}
+              className="!border-0 !p-0 !min-h-[32px] !w-auto text-xs bg-transparent text-[var(--text-primary)]"
+            />
+          </label>
           <div className="segmented-toggle" role="group" aria-label="Rentang grafik">
             {periodOptions.map((opt) => (
               <button
@@ -629,7 +640,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
 
       {/* Row 2: Tren Penjualan + Katalog Produk Usaha (clickable filter) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <div className="lg:col-span-7 grid gap-2">
+        <div className="lg:col-span-7 grid gap-2 min-w-0">
           <SalesTrendChart
             series={trendSeries}
             loading={loadingRange}
@@ -639,7 +650,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
           />
         </div>
 
-        <div className="lg:col-span-5 bento-card">
+        <div className="lg:col-span-5 bento-card min-w-0">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="text-sm font-bold m-0 text-[var(--text-primary)]">Katalog Usaha</h3>
@@ -654,7 +665,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
               <p className="text-xs text-[var(--text-muted)]">Belum ada produk terdaftar.</p>
             </div>
           ) : (
-            <div className="max-h-64 overflow-y-auto">
+            <div className="max-h-64 overflow-x-auto overflow-y-auto">
               <table className="w-full">
                 <thead>
                   <tr>
@@ -696,7 +707,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
 
       {/* Row 3: Pemasukan & Pengeluaran (2-color chart) + Ringkasan Keuangan */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <div className="lg:col-span-7">
+        <div className="lg:col-span-7 min-w-0">
           <CashflowBarChart
             series={rangeReport?.series ?? []}
             loading={loadingRange}
@@ -705,7 +716,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
           />
         </div>
 
-        <div className="lg:col-span-5 bento-card">
+        <div className="lg:col-span-5 bento-card min-w-0">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="text-sm font-bold m-0 text-[var(--text-primary)]">Ringkasan Keuangan</h3>
@@ -810,6 +821,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
               <p className="text-xs text-[var(--text-muted)]">Belum ada transaksi tercatat.</p>
             </div>
           ) : (
+            <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
                 <tr>
@@ -836,6 +848,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
 
@@ -903,6 +916,17 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         )}
       </div>
 
+      {process.env.NEXT_PUBLIC_ENABLE_AI === "true" && (
+        <div className="bento-card">
+          <AIReviewPanel
+            review={aiReview}
+            loading={loadingReview}
+            error={reviewError}
+            onRun={onRunAiReview}
+            disabled={!report}
+          />
+        </div>
+      )}
     </div>
   );
 }

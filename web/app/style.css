@@ -1085,6 +1085,8 @@ button.icon-btn:hover:not(:disabled) {
 .chart-subtitle { font-size: 12px; color: var(--text-muted); margin: 2px 0 0 0; }
 .segmented-toggle {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 3px;
   border-radius: 9px;
   background: var(--surface-elevated);
@@ -1551,6 +1553,107 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
 @media (prefers-reduced-motion: reduce) {
   .skeleton { animation: none; }
   .sidebar, .input-wrap input, .auth-submit-btn { transition: none; }
+}
+
+/* ==========================================================================
+   Intelligence Studio Resizable Split Workspace
+   ========================================================================== */
+.intel-split-shell {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.intel-split-shell[data-resizing="true"] {
+  user-select: none;
+}
+.intel-split-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+.intel-split-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.intel-split-ratio {
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.intel-split-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+}
+.intel-split-primary,
+.intel-split-secondary {
+  min-width: 0;
+  max-width: 100%;
+}
+.intel-split-secondary[hidden] {
+  display: none !important;
+}
+.intel-split-handle {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  .intel-split-ratio,
+  .intel-split-reset {
+    display: none !important;
+  }
+}
+
+@media (min-width: 1024px) {
+  .intel-split-body {
+    display: grid;
+    gap: 0;
+    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .intel-split-body[data-open="true"] {
+    grid-template-columns: minmax(0, 1fr) 16px minmax(220px, var(--intel-right-width, 35%));
+  }
+  .intel-split-handle {
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    width: 16px;
+    min-height: 220px;
+    height: 100%;
+    cursor: col-resize;
+    touch-action: none;
+    border-radius: 8px;
+  }
+  .intel-split-grip {
+    width: 4px;
+    height: 48px;
+    margin-top: 96px;
+    border-radius: 9999px;
+    background: var(--border);
+    transition: background-color 140ms ease, height 140ms ease;
+  }
+  .intel-split-handle:hover .intel-split-grip,
+  .intel-split-handle:focus-visible .intel-split-grip,
+  .intel-split-body[data-resizing="true"] .intel-split-grip {
+    background: var(--brand);
+    height: 64px;
+  }
 }
 
 /* ==========================================================================
