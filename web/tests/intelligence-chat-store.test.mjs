@@ -230,15 +230,19 @@ test("partition isolation: accounts, workspaces, delete guard, clear active part
 
   await store.saveConversation(
     makeConv({ id: "c_a1_old", accountId: "usr_a", workspaceId: "ws_1", updatedAt: "2026-12-03T01:00:00.000Z" }),
+    { expectedGeneration: 0 },
   );
   await store.saveConversation(
     makeConv({ id: "c_a1_new", accountId: "usr_a", workspaceId: "ws_1", updatedAt: "2026-12-03T02:00:00.000Z" }),
+    { expectedGeneration: 0 },
   );
   await store.saveConversation(
     makeConv({ id: "c_a2", accountId: "usr_a", workspaceId: "ws_2", updatedAt: "2026-12-03T03:00:00.000Z" }),
+    { expectedGeneration: 0 },
   );
   await store.saveConversation(
     makeConv({ id: "c_b1", accountId: "usr_b", workspaceId: "ws_1", updatedAt: "2026-12-03T04:00:00.000Z" }),
+    { expectedGeneration: 0 },
   );
 
   const listA1 = await store.listConversations("usr_a", "ws_1");
@@ -250,11 +254,13 @@ test("partition isolation: accounts, workspaces, delete guard, clear active part
   const listB1 = await store.listConversations("usr_b", "ws_1");
   assert.deepEqual(listB1.map((c) => c.id), ["c_b1"]);
 
-  await store.deleteConversation("c_a1_new", "usr_b", "ws_1");
+  // Cross-partition delete must not delete or advance generation
+  const crossGen = await store.deleteConversation("c_a1_new", "usr_b", "ws_1");
+  assert.equal(crossGen, 0);
   assert.equal((await store.listConversations("usr_a", "ws_1")).length, 2);
 
   await assert.rejects(() =>
-    store.saveConversation(makeConv({ id: "c_a1_new", accountId: "usr_b", workspaceId: "ws_1" })),
+    store.saveConversation(makeConv({ id: "c_a1_new", accountId: "usr_b", workspaceId: "ws_1" }), { expectedGeneration: 0 }),
   );
 
   const nextGen = await store.clearPartition("usr_a", "ws_1");
@@ -284,6 +290,7 @@ test("bounding: message count, char length, streaming normalization, and max con
       title: "",
       messages: manyMessages,
     }),
+    { expectedGeneration: 0 },
   );
 
   assert.equal(saved.messages.length, CHAT_HISTORY_MAX_MESSAGES);
@@ -293,7 +300,9 @@ test("bounding: message count, char length, streaming normalization, and max con
   assert.equal(last.content.length, CHAT_HISTORY_MAX_MESSAGE_CHARS);
   assert.equal(deriveConversationTitle([{ role: "user", content: "  Halo   dunia  " }]), "Halo dunia");
 
-  await store.saveConversation(makeConv({ id: "other_ws", accountId: "usr_a", workspaceId: "ws_2" }));
+  await store.saveConversation(makeConv({ id: "other_ws", accountId: "usr_a", workspaceId: "ws_2" }), {
+    expectedGeneration: 0,
+  });
   for (let i = 0; i < CHAT_HISTORY_MAX_CONVERSATIONS + 5; i += 1) {
     const ts = new Date(Date.UTC(2026, 11, 3, 0, i, 0)).toISOString();
     await store.saveConversation(
@@ -303,6 +312,7 @@ test("bounding: message count, char length, streaming normalization, and max con
         workspaceId: "ws_1",
         updatedAt: ts,
       }),
+      { expectedGeneration: 0 },
     );
   }
 
@@ -313,13 +323,14 @@ test("bounding: message count, char length, streaming normalization, and max con
   assert.equal(storedMap.has("other_ws"), true);
 });
 
-test("storage errors and invalid partitions fail explicitly without crashing", async () => {
+test("storage errors, missing expectedGeneration, and invalid partitions fail explicitly without crashing", async () => {
   assert.equal(isValidPartitionKey("", "ws_1"), false);
   assert.equal(isValidPartitionKey("usr_1", ""), false);
 
   const missingStore = createIntelligenceChatStore(() => undefined);
   await assert.rejects(() => missingStore.listConversations("usr_a", "ws_1"), /IndexedDB/);
-  await assert.rejects(() => missingStore.saveConversation(makeConv()), /IndexedDB/);
+  await assert.rejects(() => missingStore.saveConversation(makeConv(), { expectedGeneration: 0 }), /IndexedDB/);
+  await assert.rejects(() => missingStore.saveConversation(makeConv(), undefined), /expectedGeneration/);
 
   const failingOpenStore = createIntelligenceChatStore(() =>
     createMockIdbFactory({ failOpen: "Quota exceeded", throwSync: true }),
@@ -329,7 +340,7 @@ test("storage errors and invalid partitions fail explicitly without crashing", a
   const failingTxStore = createIntelligenceChatStore(() =>
     createMockIdbFactory({ failTx: "Disk full" }),
   );
-  await assert.rejects(() => failingTxStore.saveConversation(makeConv()), /Disk full/);
+  await assert.rejects(() => failingTxStore.saveConversation(makeConv(), { expectedGeneration: 0 }), /Disk full/);
 
   assert.throws(() =>
     boundConversationForStorage(makeConv({ accountId: "", workspaceId: "ws_1" })),
@@ -341,10 +352,10 @@ test("two-connection cross-tab clearPartition atomically rejects stale save, pre
   const conn1 = createIntelligenceChatStore(() => sharedFactory);
   const conn2 = createIntelligenceChatStore(() => sharedFactory);
 
-  // Seed another partition to ensure it remains untouched
-  await conn2.saveConversation(makeConv({ id: "c_other_ws", accountId: "usr_a", workspaceId: "ws_2" }));
+  await conn2.saveConversation(makeConv({ id: "c_other_ws", accountId: "usr_a", workspaceId: "ws_2" }), {
+    expectedGeneration: 0,
+  });
 
-  // Conn 1 loads partition and captures generation before the turn
   const initial1 = await conn1.loadPartition("usr_a", "ws_1");
   assert.equal(initial1.generation, 0);
 
@@ -356,11 +367,9 @@ test("two-connection cross-tab clearPartition atomically rejects stale save, pre
   });
   await conn1.saveConversation(pendingConv, { expectedGeneration: initial1.generation });
 
-  // Conn 2 clears active partition while Conn 1's SSE turn is still running
   const genAfterClear = await conn2.clearPartition("usr_a", "ws_1");
   assert.equal(genAfterClear, 1);
 
-  // Conn 1 finishes turn with captured expectedGeneration=0 (NOT re-read) -> must be explicitly rejected
   await assert.rejects(
     () =>
       conn1.saveConversation(
@@ -374,19 +383,14 @@ test("two-connection cross-tab clearPartition atomically rejects stale save, pre
         },
         { expectedGeneration: initial1.generation },
       ),
-    (err) =>
-      err instanceof StalePartitionError &&
-      err.reason === "generation_mismatch" &&
-      err.currentGeneration === 1,
+    (err) => err instanceof StalePartitionError && err.currentGeneration === 1,
   );
 
-  // Zero resurrection in (usr_a, ws_1), and (usr_a, ws_2) remains intact
   const afterClear = await conn2.loadPartition("usr_a", "ws_1");
   assert.deepEqual(afterClear.conversations, []);
   assert.equal(afterClear.generation, 1);
   assert.deepEqual((await conn2.listConversations("usr_a", "ws_2")).map((c) => c.id), ["c_other_ws"]);
 
-  // New conversation after clear using updated generation saves cleanly
   const newAfterClear = makeConv({
     id: "c_after_clear",
     accountId: "usr_a",
@@ -409,24 +413,62 @@ test("two-connection cross-tab individual delete prevents resurrection without b
 
   const state1 = await conn1.loadPartition("usr_a", "ws_1");
 
-  // Conn 2 deletes c_del individually while Conn 1 has a pending save on c_del
-  await conn2.deleteConversation("c_del", "usr_a", "ws_1");
+  const genAfterDelete = await conn2.deleteConversation("c_del", "usr_a", "ws_1");
+  assert.equal(genAfterDelete, 1);
 
-  // Conn 1 attempts late save on c_del -> explicitly rejected, no resurrection
   await assert.rejects(
     () =>
       conn1.saveConversation(
         { ...convDelete, updatedAt: "2026-12-03T03:00:00.000Z" },
         { expectedGeneration: state1.generation },
       ),
-    (err) => err instanceof StalePartitionError && err.reason === "conversation_deleted",
+    (err) => err instanceof StalePartitionError && err.currentGeneration === 1,
   );
 
-  // c_keep remains intact, and new conversations in same generation save cleanly
+  // Syncing to new generation allows creating new conversations without resurrecting c_del
+  const synced = await conn1.loadPartition("usr_a", "ws_1");
   const convNew = makeConv({ id: "c_brand_new", accountId: "usr_a", workspaceId: "ws_1", updatedAt: "2026-12-03T04:00:00.000Z" });
-  await conn1.saveConversation(convNew, { expectedGeneration: state1.generation });
+  await conn1.saveConversation(convNew, { expectedGeneration: synced.generation });
   const finalIds = (await conn2.listConversations("usr_a", "ws_1")).map((c) => c.id);
   assert.deepEqual(finalIds, ["c_brand_new", "c_keep"]);
+});
+
+test("regression (>100 deletes): stale writer cannot resurrect conversation A after >100 subsequent creates and deletes", async () => {
+  const sharedFactory = createMockIdbFactory();
+  const conn1 = createIntelligenceChatStore(() => sharedFactory);
+  const conn2 = createIntelligenceChatStore(() => sharedFactory);
+
+  const convA = makeConv({ id: "conv_A", accountId: "usr_a", workspaceId: "ws_1" });
+  await conn1.saveConversation(convA, { expectedGeneration: 0 });
+  const loadedConn1 = await conn1.loadPartition("usr_a", "ws_1");
+  assert.equal(loadedConn1.generation, 0);
+
+  // Conn 2 deletes A, then creates and deletes 105 new conversations in the same partition
+  let gen = await conn2.deleteConversation("conv_A", "usr_a", "ws_1");
+  assert.equal(gen, 1);
+
+  for (let i = 0; i < 105; i += 1) {
+    const tempId = `conv_churn_${i}`;
+    await conn2.saveConversation(makeConv({ id: tempId, accountId: "usr_a", workspaceId: "ws_1" }), {
+      expectedGeneration: gen,
+    });
+    gen = await conn2.deleteConversation(tempId, "usr_a", "ws_1");
+  }
+  assert.equal(gen, 106);
+
+  // Conn 1 attempts to save A using old expectedGeneration=0 -> MUST fail, zero resurrection
+  await assert.rejects(
+    () =>
+      conn1.saveConversation(
+        { ...convA, updatedAt: "2026-12-03T10:00:00.000Z" },
+        { expectedGeneration: loadedConn1.generation },
+      ),
+    (err) => err instanceof StalePartitionError && err.currentGeneration === 106,
+  );
+
+  const finalState = await conn2.loadPartition("usr_a", "ws_1");
+  assert.deepEqual(finalState.conversations, []);
+  assert.equal(finalState.generation, 106);
 });
 
 test("schema upgrade v1 to v2 preserves existing history without deletion", async () => {

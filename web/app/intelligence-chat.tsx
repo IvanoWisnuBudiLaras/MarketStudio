@@ -637,7 +637,11 @@ export function IntelligenceChatPanel({
     const reqWorkspace = safeWorkspaceId;
 
     try {
-      await store.deleteConversation(convId, reqAccount, reqWorkspace);
+      const nextGeneration = await store.deleteConversation(convId, reqAccount, reqWorkspace);
+      if (mountedRef.current && activePartitionRef.current === reqPartition) {
+        partitionGenerationRef.current = nextGeneration;
+        setStorageError("");
+      }
     } catch (err) {
       if (mountedRef.current && activePartitionRef.current === reqPartition) {
         setStorageError(

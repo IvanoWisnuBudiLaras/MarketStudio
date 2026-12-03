@@ -386,7 +386,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
 
     // Tab 1 finishes/cancels turn -> stale save is rejected, UI syncs to 0/30, zero resurrection
     await chatPanel.getByRole("button", { name: "Hentikan" }).click();
-    await expect(chatPanel.getByTestId("chat-storage-error")).toContainText("telah dibersihkan di tab lain");
+    await expect(chatPanel.getByTestId("chat-storage-error")).toContainText("dibersihkan di tab lain");
     await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await expect(chatPanel.getByText("Race stream cross-tab clear")).toHaveCount(0);
 

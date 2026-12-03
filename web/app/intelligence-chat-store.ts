@@ -12,7 +12,6 @@ export const CHAT_HISTORY_MAX_CONVERSATIONS = 30;
 export const CHAT_HISTORY_MAX_MESSAGES = 60;
 export const CHAT_HISTORY_MAX_MESSAGE_CHARS = 16000;
 export const CHAT_HISTORY_MAX_TITLE_CHARS = 80;
-export const CHAT_HISTORY_MAX_DELETED_IDS = 100;
 
 export type StoredChatConversation = {
   id: string;
@@ -30,7 +29,7 @@ export type PartitionLoadResult = {
 };
 
 export type SaveConversationOptions = {
-  expectedGeneration?: number;
+  expectedGeneration: number;
 };
 
 type PartitionMetaRecord = {
@@ -38,24 +37,15 @@ type PartitionMetaRecord = {
   accountId: string;
   workspaceId: string;
   generation: number;
-  deletedIds: Array<{ id: string; deletedAt: string }>;
   updatedAt: string;
 };
 
-export type StalePartitionReason = "generation_mismatch" | "conversation_deleted";
-
 export class StalePartitionError extends Error {
-  readonly reason: StalePartitionReason;
   readonly currentGeneration: number;
 
-  constructor(
-    reason: StalePartitionReason,
-    message: string,
-    currentGeneration: number,
-  ) {
+  constructor(message: string, currentGeneration: number) {
     super(message);
     this.name = "StalePartitionError";
-    this.reason = reason;
     this.currentGeneration = currentGeneration;
   }
 }
@@ -65,9 +55,9 @@ export type IntelligenceChatStore = {
   listConversations: (accountId: string, workspaceId: string) => Promise<StoredChatConversation[]>;
   saveConversation: (
     conversation: StoredChatConversation,
-    options?: SaveConversationOptions,
+    options: SaveConversationOptions,
   ) => Promise<StoredChatConversation>;
-  deleteConversation: (id: string, accountId: string, workspaceId: string) => Promise<void>;
+  deleteConversation: (id: string, accountId: string, workspaceId: string) => Promise<number>;
   clearPartition: (accountId: string, workspaceId: string) => Promise<number>;
 };
 
@@ -204,7 +194,6 @@ function normalizePartitionMeta(
       accountId,
       workspaceId,
       generation: 0,
-      deletedIds: [],
       updatedAt: new Date().toISOString(),
     };
   }
@@ -213,29 +202,11 @@ function normalizePartitionMeta(
     typeof obj.generation === "number" && Number.isInteger(obj.generation) && obj.generation >= 0
       ? obj.generation
       : 0;
-  const deletedIds: Array<{ id: string; deletedAt: string }> = [];
-  if (Array.isArray(obj.deletedIds)) {
-    for (const entry of obj.deletedIds.slice(-CHAT_HISTORY_MAX_DELETED_IDS)) {
-      if (
-        entry &&
-        typeof entry === "object" &&
-        typeof (entry as Record<string, unknown>).id === "string" &&
-        (entry as Record<string, unknown>).id
-      ) {
-        const rec = entry as Record<string, unknown>;
-        deletedIds.push({
-          id: String(rec.id).slice(0, 128),
-          deletedAt: typeof rec.deletedAt === "string" ? rec.deletedAt : "",
-        });
-      }
-    }
-  }
   return {
     partitionKey,
     accountId,
     workspaceId,
     generation,
-    deletedIds,
     updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt ? obj.updatedAt : new Date().toISOString(),
   };
 }
@@ -360,11 +331,19 @@ export function createIntelligenceChatStore(
 
   async function saveConversation(
     conversation: StoredChatConversation,
-    options?: SaveConversationOptions,
+    options: SaveConversationOptions,
   ): Promise<StoredChatConversation> {
+    if (
+      !options ||
+      typeof options.expectedGeneration !== "number" ||
+      !Number.isInteger(options.expectedGeneration) ||
+      options.expectedGeneration < 0
+    ) {
+      throw new Error("Generasi partisi (expectedGeneration) wajib disertakan saat menyimpan riwayat chat.");
+    }
     const bounded = boundConversationForStorage(conversation);
     const partKey = makePartitionKey(bounded.accountId, bounded.workspaceId);
-    const expectedGeneration = options?.expectedGeneration;
+    const expectedGeneration = options.expectedGeneration;
     const db = await openDb();
     try {
       return await new Promise<StoredChatConversation>((resolve, reject) => {
@@ -385,19 +364,9 @@ export function createIntelligenceChatStore(
             bounded.accountId,
             bounded.workspaceId,
           );
-          if (expectedGeneration !== undefined && meta.generation !== expectedGeneration) {
+          if (meta.generation !== expectedGeneration) {
             rejectionError = new StalePartitionError(
-              "generation_mismatch",
-              "Riwayat percakapan pada workspace ini telah dibersihkan di tab lain. Tampilan disinkronkan ulang.",
-              meta.generation,
-            );
-            tx.abort();
-            return;
-          }
-          if (meta.deletedIds.some((entry) => entry.id === bounded.id)) {
-            rejectionError = new StalePartitionError(
-              "conversation_deleted",
-              "Percakapan ini telah dihapus di tab lain. Tampilan disinkronkan ulang.",
+              "Riwayat percakapan pada workspace ini telah berubah atau dibersihkan di tab lain. Tampilan disinkronkan ulang.",
               meta.generation,
             );
             tx.abort();
@@ -465,14 +434,14 @@ export function createIntelligenceChatStore(
     id: string,
     accountId: string,
     workspaceId: string,
-  ): Promise<void> {
-    if (!id || !isValidPartitionKey(accountId, workspaceId)) return;
+  ): Promise<number> {
+    if (!id || !isValidPartitionKey(accountId, workspaceId)) return 0;
     const safeAccount = accountId.trim();
     const safeWorkspace = workspaceId.trim();
     const partKey = makePartitionKey(safeAccount, safeWorkspace);
     const db = await openDb();
     try {
-      await new Promise<void>((resolve, reject) => {
+      return await new Promise<number>((resolve, reject) => {
         const tx = db.transaction(
           [CHAT_HISTORY_STORE_NAME, CHAT_HISTORY_PARTITION_META_STORE_NAME],
           "readwrite",
@@ -480,32 +449,36 @@ export function createIntelligenceChatStore(
         const convStore = tx.objectStore(CHAT_HISTORY_STORE_NAME);
         const metaStore = tx.objectStore(CHAT_HISTORY_PARTITION_META_STORE_NAME);
 
+        let nextGeneration = 0;
+
         const getReq = convStore.get(id);
         getReq.onsuccess = () => {
           const existing = getReq.result as StoredChatConversation | undefined;
-          if (
-            existing &&
+          const deleted =
+            !!existing &&
             existing.accountId === safeAccount &&
-            existing.workspaceId === safeWorkspace
-          ) {
+            existing.workspaceId === safeWorkspace;
+          if (deleted) {
             convStore.delete(id);
           }
+
+          const metaReq = metaStore.get(partKey);
+          metaReq.onsuccess = () => {
+            const meta = normalizePartitionMeta(metaReq.result, partKey, safeAccount, safeWorkspace);
+            nextGeneration = deleted ? meta.generation + 1 : meta.generation;
+            if (deleted) {
+              metaStore.put({
+                partitionKey: partKey,
+                accountId: safeAccount,
+                workspaceId: safeWorkspace,
+                generation: nextGeneration,
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          };
         };
 
-        const metaReq = metaStore.get(partKey);
-        metaReq.onsuccess = () => {
-          const meta = normalizePartitionMeta(metaReq.result, partKey, safeAccount, safeWorkspace);
-          const nowIso = new Date().toISOString();
-          const filtered = meta.deletedIds.filter((entry) => entry.id !== id);
-          filtered.push({ id: id.slice(0, 128), deletedAt: nowIso });
-          metaStore.put({
-            ...meta,
-            deletedIds: filtered.slice(-CHAT_HISTORY_MAX_DELETED_IDS),
-            updatedAt: nowIso,
-          });
-        };
-
-        tx.oncomplete = () => resolve();
+        tx.oncomplete = () => resolve(nextGeneration);
         tx.onerror = () =>
           reject(tx.error ?? new Error("Gagal menghapus percakapan dari IndexedDB."));
         tx.onabort = () =>
@@ -543,7 +516,6 @@ export function createIntelligenceChatStore(
             accountId: safeAccount,
             workspaceId: safeWorkspace,
             generation: nextGeneration,
-            deletedIds: [],
             updatedAt: new Date().toISOString(),
           });
         };
