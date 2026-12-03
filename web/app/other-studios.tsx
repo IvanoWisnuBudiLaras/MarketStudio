@@ -45,6 +45,7 @@ export function IntelligenceStudioView({
   actorId,
   token,
   offerings,
+  aiEnabled = true,
   aiReview,
   loadingReview,
   reviewError,
@@ -56,6 +57,7 @@ export function IntelligenceStudioView({
   actorId: string;
   token: string;
   offerings: Offering[];
+  aiEnabled?: boolean;
   aiReview?: AIReviewItem;
   loadingReview: boolean;
   reviewError: string;
@@ -100,8 +102,10 @@ export function IntelligenceStudioView({
     if (offerings.length && !benchOfferingId) setBenchOfferingId(offerings[0].offering_id);
   }, [offerings, simOfferingId, benchOfferingId]);
 
+  const effectiveSubmenu = !aiEnabled && submenu === "ai-review" ? "simulasi" : submenu;
+
   useEffect(() => {
-    if (submenu !== "benchmark") return;
+    if (effectiveSubmenu !== "benchmark") return;
     api<{ items: typeof snapshots }>(`${path}/price-benchmarks/snapshots`, token)
       .then((res) => {
         setSnapshots(res.items);
@@ -161,11 +165,13 @@ export function IntelligenceStudioView({
       <div>
         <h1 className="m-0">Intelligence Studio</h1>
         <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-          Analisis AI berbasis fakta transaksi, simulasi harga &amp; BEP, serta pembanding harga pasar (read-only).
+          {aiEnabled
+            ? "Analisis AI berbasis fakta transaksi, simulasi harga & BEP, serta pembanding harga pasar (read-only)."
+            : "Simulasi harga & BEP serta pembanding harga pasar berbasis fakta transaksi (read-only)."}
         </p>
       </div>
 
-      {submenu === "ai-review" && (
+      {aiEnabled && effectiveSubmenu === "ai-review" && (
         <IntelligenceWorkspace
           workspace={workspace}
           actorId={actorId}
@@ -179,7 +185,7 @@ export function IntelligenceStudioView({
         />
       )}
 
-      {submenu === "simulasi" && (
+      {effectiveSubmenu === "simulasi" && (
         <div className="bento-grid-12">
           <div className="col-span-5">
             <Panel title="Simulasi Harga &amp; BEP">
@@ -268,7 +274,7 @@ export function IntelligenceStudioView({
         </div>
       )}
 
-      {submenu === "benchmark" && (
+      {effectiveSubmenu === "benchmark" && (
         <div className="bento-grid-12">
           <div className="col-span-5">
             <Panel title="Bandingkan Harga Pasar">
@@ -345,12 +351,14 @@ export function CreativeStudioView({
   actorId,
   token,
   offerings,
+  aiEnabled = true,
 }: {
   submenu: "aset" | "draft";
   workspace: Workspace;
   actorId: string;
   token: string;
   offerings: Offering[];
+  aiEnabled?: boolean;
 }) {
   const path = `workspaces/${workspace.workspace_id}`;
   const [assets, setAssets] = useState<{ asset_id: string; title: string; license_status: string; origin: string }[]>([]);
@@ -451,7 +459,9 @@ export function CreativeStudioView({
         </Panel>
       ) : (
         <div className="grid gap-5">
-          <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} />
+          {aiEnabled && (
+            <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} />
+          )}
 
           <div className="bento-grid-12">
           <div className="col-span-5">

@@ -382,6 +382,7 @@ export interface BusinessSharedProps {
   onRetryReport: () => void;
   onRetryRange: () => void;
   save: (endpoint: string, body: object) => Promise<void>;
+  aiEnabled?: boolean;
   aiReview?: AIReviewItem;
   loadingReview: boolean;
   reviewError: string;
@@ -455,6 +456,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
     onRetryReport,
     onRetryRange,
     save,
+    aiEnabled = true,
     aiReview,
     loadingReview,
     reviewError,
@@ -916,7 +918,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         )}
       </div>
 
-      {process.env.NEXT_PUBLIC_ENABLE_AI === "true" && (
+      {aiEnabled && (
         <div className="bento-card">
           <AIReviewPanel
             review={aiReview}
