@@ -1,0 +1,468 @@
+"""Tests for MarketStudio production auth, SMTP delivery, trusted HTTPS proxy, and tenant isolation."""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import ssl
+import tempfile
+import threading
+import unittest
+from email import message_from_bytes
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from app.domain import DomainError
+from app.mailer import SmtpConfig, resolve_smtp_config, send_auth_email
+from app.service import BaselineService, SYNTHETIC_PRINCIPALS
+
+
+class _LoopbackSmtpServer:
+    """Minimal pure-stdlib loopback SMTP server for isolated auth email tests."""
+
+    def __init__(self) -> None:
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(16)
+        self._sock.settimeout(0.2)
+        self.port = self._sock.getsockname()[1]
+        self.messages: list[dict[str, str]] = []
+        self.fail_next = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
+
+    def _handle_client(self, conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(3.0)
+            conn.sendall(b"220 localhost ESMTP MarketStudio-Test\r\n")
+            buf = b""
+            rcpt_to = ""
+            while True:
+                while b"\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                line_bytes, buf = buf.split(b"\r\n", 1)
+                line = line_bytes.decode("utf-8", errors="replace")
+                upper = line.upper()
+                if upper.startswith("EHLO") or upper.startswith("HELO"):
+                    conn.sendall(b"250-localhost\r\n250 AUTH PLAIN\r\n")
+                elif upper.startswith("AUTH "):
+                    conn.sendall(b"235 2.7.0 Authentication successful\r\n")
+                elif upper.startswith("MAIL FROM:"):
+                    if self.fail_next:
+                        self.fail_next = False
+                        conn.sendall(b"451 4.3.0 Temporary SMTP failure\r\n")
+                    else:
+                        conn.sendall(b"250 2.1.0 Ok\r\n")
+                elif upper.startswith("RCPT TO:"):
+                    rcpt_to = line.split(":", 1)[1].strip().strip("<>")
+                    conn.sendall(b"250 2.1.5 Ok\r\n")
+                elif upper == "DATA":
+                    conn.sendall(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                    while b"\r\n.\r\n" not in buf:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            return
+                        buf += chunk
+                    raw_msg, buf = buf.split(b"\r\n.\r\n", 1)
+                    parsed = message_from_bytes(raw_msg)
+                    body = parsed.get_content() if hasattr(parsed, "get_content") else parsed.get_payload(decode=True).decode("utf-8", errors="replace")
+                    if isinstance(body, bytes):
+                        body = body.decode("utf-8", errors="replace")
+                    self.messages.append({
+                        "to": rcpt_to or str(parsed["To"] or ""),
+                        "subject": str(parsed["Subject"] or ""),
+                        "body": str(body),
+                    })
+                    conn.sendall(b"250 2.0.0 Queued\r\n")
+                elif upper == "QUIT":
+                    conn.sendall(b"221 2.0.0 Bye\r\n")
+                    return
+                else:
+                    conn.sendall(b"250 Ok\r\n")
+
+    def close(self) -> None:
+        self._stop.set()
+        self._sock.close()
+        self._thread.join(timeout=2.0)
+
+
+def _extract_token(body: str) -> str:
+    for line in body.splitlines():
+        stripped = line.strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{32,}", stripped):
+            return stripped
+    raise AssertionError(f"Token not found in email body: {body!r}")
+
+
+class ProductionAuthServiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = str(Path(self.tmp.name) / "prod_auth.sqlite3")
+        self.smtp = _LoopbackSmtpServer()
+        self.addCleanup(self.smtp.close)
+        self.smtp_cfg = SmtpConfig(
+            host="127.0.0.1",
+            port=self.smtp.port,
+            sender="no-reply@marketstudio.test",
+            security="none",
+            username="mailer-user",
+            password="mailer-test-password",
+            app_base_url="https://app.marketstudio.test",
+        )
+
+    def test_mailer_requires_tls_in_production_and_uses_starttls_or_ssl(self):
+        with patch.dict(
+            os.environ,
+            {
+                "MARKETSTUDIO_ENV": "production",
+                "MARKETSTUDIO_SMTP_HOST": "smtp.example.com",
+                "MARKETSTUDIO_SMTP_FROM": "no-reply@example.com",
+                "MARKETSTUDIO_SMTP_SECURITY": "none",
+            },
+            clear=False,
+        ):
+            with self.assertRaises(RuntimeError):
+                resolve_smtp_config(require_in_production=True)
+
+        with patch.dict(os.environ, {"MARKETSTUDIO_ENV": "production"}, clear=False):
+            os.environ.pop("MARKETSTUDIO_SMTP_HOST", None)
+            with self.assertRaises(RuntimeError):
+                resolve_smtp_config(require_in_production=True)
+
+        with patch.dict(
+            os.environ,
+            {
+                "MARKETSTUDIO_ENV": "production",
+                "MARKETSTUDIO_SMTP_HOST": "smtp.example.com",
+                "MARKETSTUDIO_SMTP_PORT": "587",
+                "MARKETSTUDIO_SMTP_FROM": "no-reply@example.com",
+                "MARKETSTUDIO_SMTP_USER": "user",
+                "MARKETSTUDIO_SMTP_PASSWORD": "secret",
+                "MARKETSTUDIO_APP_BASE_URL": "https://app.example.com",
+            },
+            clear=False,
+        ):
+            cfg = resolve_smtp_config(require_in_production=True)
+            assert cfg is not None
+            self.assertEqual(cfg.security, "starttls")
+            with patch("smtplib.SMTP") as mock_smtp:
+                srv = MagicMock()
+                mock_smtp.return_value.__enter__.return_value = srv
+                send_auth_email(cfg, to_email="owner@example.com", subject="Test", text_body="Token")
+                srv.starttls.assert_called_once()
+                ctx = srv.starttls.call_args.kwargs["context"]
+                self.assertIsInstance(ctx, ssl.SSLContext)
+                self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+                srv.login.assert_called_once_with("user", "secret")
+                srv.send_message.assert_called_once()
+
+    def test_production_service_disables_dev_auth_and_auto_verification_with_smtp_rollback(self):
+        from app.db import init_db
+
+        with patch.dict(
+            os.environ,
+            {
+                "MARKETSTUDIO_ENV": "production",
+                "MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN": "1",
+            },
+            clear=False,
+        ):
+            svc = BaselineService(self.db_path, session_principals={}, smtp_config=self.smtp_cfg)
+            self.addCleanup(svc.close)
+            init_db(svc.db_config)
+
+            # Dev identities cannot create sessions in production
+            actor, secret = next(iter(SYNTHETIC_PRINCIPALS.items()))
+            with self.assertRaises(DomainError) as dev_err:
+                svc.create_session(actor, secret)
+            self.assertEqual(dev_err.exception.code, "dev_auth_disabled")
+
+            payload = {
+                "full_name": "Siti Rahma",
+                "npwp": "01.234.567.4-901.000",
+                "email": "siti@tokorahma.id",
+                "password": "PasswordKuat123!",
+            }
+
+            # If SMTP fails during registration, DB transaction rolls back cleanly so retry succeeds
+            self.smtp.fail_next = True
+            with self.assertRaises(DomainError) as smtp_err:
+                svc.register_user(payload)
+            self.assertEqual(smtp_err.exception.code, "email_delivery_unavailable")
+            self.assertEqual(len(self.smtp.messages), 0)
+
+            reg = svc.register_user(payload)
+            self.assertNotIn("verification_token", reg)
+            self.assertTrue(reg["verification_sent"])
+            self.assertEqual(len(self.smtp.messages), 1)
+            self.assertEqual(self.smtp.messages[0]["to"], "siti@tokorahma.id")
+            v_token = _extract_token(self.smtp.messages[0]["body"])
+
+            # Unverified user cannot login or complete onboarding
+            with self.assertRaises(DomainError) as login_unverified:
+                svc.login_user({"email": "siti@tokorahma.id", "password": "PasswordKuat123!"})
+            self.assertEqual(login_unverified.exception.code, "email_not_verified")
+
+            with self.assertRaises(DomainError) as onboard_unverified:
+                svc.complete_business_onboarding(reg["user_id"], {"business_name": "Toko Rahma"})
+            self.assertEqual(onboard_unverified.exception.code, "email_not_verified")
+
+            # Verify via SMTP token -> unlocks login & onboarding
+            verified = svc.verify_email(v_token)
+            self.assertTrue(verified["verified"])
+
+            reset_req = svc.request_password_reset({"email": "siti@tokorahma.id"})
+            self.assertNotIn("reset_token", reset_req)
+            self.assertEqual(len(self.smtp.messages), 2)
+            r_token = _extract_token(self.smtp.messages[1]["body"])
+            svc.reset_password({"token": r_token, "new_password": "PasswordBaru456!"})
+
+            # Session created before reset is revoked; new password works
+            with self.assertRaises(DomainError):
+                svc.resolve_session(verified["session_token"])
+            logged_in = svc.login_user({"email": "siti@tokorahma.id", "password": "PasswordBaru456!"})
+            self.assertEqual(logged_in["user_id"], reg["user_id"])
+
+
+try:
+    from fastapi.testclient import TestClient
+    import app.v3 as v3_mod
+except ModuleNotFoundError:
+    TestClient = None  # type: ignore[assignment]
+    v3_mod = None  # type: ignore[assignment]
+
+
+@unittest.skipUnless(TestClient is not None and v3_mod is not None, "Install the v3 extra to run FastAPI production auth tests.")
+class ProductionFastApiAuthTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "prod_v3.sqlite3"
+        self.smtp = _LoopbackSmtpServer()
+        self.addCleanup(self.smtp.close)
+        self.smtp_cfg = SmtpConfig(
+            host="127.0.0.1",
+            port=self.smtp.port,
+            sender="no-reply@marketstudio.test",
+            security="none",
+            username="mailer-user",
+            password="mailer-test-password",
+            app_base_url="https://app.marketstudio.test",
+        )
+        self.allowed_origins = frozenset({"https://app.marketstudio.test"})
+        self.proxy_secret = "proxy-secret-candidate-token-24chars"
+
+    def test_production_settings_fail_closed_matrix(self):
+        base = {
+            "MARKETSTUDIO_ENV": "production",
+            "MARKETSTUDIO_PUBLIC_MODE": "1",
+            "MARKETSTUDIO_DB_BACKEND": "postgres",
+            "DATABASE_URL": "postgresql://svc:pw@db.example.com:6543/postgres?sslmode=require",
+            "MARKETSTUDIO_ALLOWED_ORIGINS": "https://app.marketstudio.test",
+            "MARKETSTUDIO_SMTP_HOST": "smtp.example.com",
+            "MARKETSTUDIO_SMTP_FROM": "no-reply@example.com",
+            "MARKETSTUDIO_SMTP_SECURITY": "starttls",
+            "MARKETSTUDIO_PROXY_SECRET": self.proxy_secret,
+        }
+        with patch.dict(os.environ, base, clear=True):
+            backend, _, identities, smtp_cfg, origins, secret = v3_mod.runtime_settings()
+            self.assertEqual(backend, "postgres")
+            self.assertEqual(identities, {})
+            self.assertIsNotNone(smtp_cfg)
+            self.assertEqual(origins, frozenset({"https://app.marketstudio.test"}))
+            self.assertEqual(secret, self.proxy_secret)
+
+        bad_cases = [
+            {"MARKETSTUDIO_DB_BACKEND": "sqlite"},
+            {"DATABASE_URL": "sqlite:///tmp/x.db"},
+            {"DATABASE_URL": "postgresql://svc:pw@db.example.com:6543/postgres?sslmode=disable"},
+            {"MARKETSTUDIO_ALLOWED_ORIGINS": "http://app.marketstudio.test"},
+            {"MARKETSTUDIO_ALLOWED_ORIGINS": ""},
+            {"MARKETSTUDIO_SMTP_HOST": ""},
+            {"MARKETSTUDIO_SMTP_SECURITY": "none"},
+            {"MARKETSTUDIO_PROXY_SECRET": "too-short"},
+            {"MARKETSTUDIO_V3_IDENTITIES": "/tmp/identities.json"},
+            {"MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN": "1"},
+            {"MARKETSTUDIO_ENABLE_AI_STUBS": "1"},
+        ]
+        for override in bad_cases:
+            env = {**base, **override}
+            with patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(RuntimeError, msg=f"Expected fail-closed for {override}"):
+                    v3_mod.runtime_settings()
+
+    def test_production_auth_cookie_csrf_public_ai_off_and_tenant_isolation(self):
+        assert TestClient is not None and v3_mod is not None
+        prod_env = {
+            "MARKETSTUDIO_ENV": "production",
+            "MARKETSTUDIO_PUBLIC_MODE": "1",
+        }
+        fake_settings = ("sqlite", self.db_path, {}, self.smtp_cfg, self.allowed_origins, self.proxy_secret)
+        proxy_hdrs = {
+            "X-MarketStudio-Client": "browser",
+            "X-MarketStudio-Proxy-Secret": self.proxy_secret,
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "app.marketstudio.test",
+            "Origin": "https://app.marketstudio.test",
+        }
+
+        with patch.dict(os.environ, prod_env, clear=False), patch.object(v3_mod, "production_settings", return_value=fake_settings):
+            with (
+                TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client_a,
+                TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client_b,
+            ):
+                # 1. Proxy secret enforced on /v1/*, /health remains reachable
+                self.assertEqual(client_a.get("/health").status_code, 200)
+                no_proxy = client_a.get("/v1/auth/session")
+                self.assertEqual(no_proxy.status_code, 403)
+                self.assertEqual(no_proxy.json()["code"], "proxy_auth_required")
+
+                # 2. Dev sessions disabled in production
+                dev_sess = client_a.post("/v1/sessions", headers=proxy_hdrs, json={"actor_id": "superadmin", "passcode": "password"})
+                self.assertEqual(dev_sess.status_code, 403)
+                self.assertEqual(dev_sess.json()["code"], "dev_auth_disabled")
+
+                # 3. Register User A -> no token leaked in response; verify via SMTP email
+                reg_a = client_a.post(
+                    "/v1/auth/register",
+                    headers=proxy_hdrs,
+                    json={
+                        "full_name": "Andi Pemilik",
+                        "business_name": "Warung Andi",
+                        "npwp": "01.234.567.4-901.000",
+                        "email": "andi@warungandi.id",
+                        "password": "SandiAndi123!",
+                    },
+                )
+                self.assertEqual(reg_a.status_code, 201, reg_a.text)
+                self.assertNotIn("verification_token", reg_a.json()["item"])
+
+                # Cannot login before email verification
+                pre_login = client_a.post(
+                    "/v1/auth/login",
+                    headers=proxy_hdrs,
+                    json={"email": "andi@warungandi.id", "password": "SandiAndi123!"},
+                )
+                self.assertEqual(pre_login.status_code, 403)
+                self.assertEqual(pre_login.json()["code"], "email_not_verified")
+
+                tok_a = _extract_token(self.smtp.messages[-1]["body"])
+                ver_a = client_a.post("/v1/auth/verify-email", headers=proxy_hdrs, json={"token": tok_a})
+                self.assertEqual(ver_a.status_code, 200, ver_a.text)
+                self.assertNotIn("session_token", ver_a.json()["item"])
+                set_cookie_hdr = ver_a.headers.get("set-cookie", "")
+                self.assertIn("ms_session=", set_cookie_hdr)
+                self.assertIn("HttpOnly", set_cookie_hdr)
+                self.assertIn("Secure", set_cookie_hdr)
+                self.assertIn("SameSite=lax", set_cookie_hdr)
+
+                # 4. Spoofed X-Forwarded-Host + evil Origin is rejected despite matching spoofed host
+                spoof_csrf = client_a.post(
+                    "/v1/auth/onboarding",
+                    headers={
+                        "X-MarketStudio-Client": "browser",
+                        "X-MarketStudio-Proxy-Secret": self.proxy_secret,
+                        "X-Forwarded-Proto": "https",
+                        "X-Forwarded-Host": "evil.example",
+                        "Origin": "https://evil.example",
+                    },
+                    json={"business_name": "Warung Andi", "business_type": "goods"},
+                )
+                self.assertEqual(spoof_csrf.status_code, 403)
+                self.assertEqual(spoof_csrf.json()["code"], "csrf_origin_mismatch")
+
+                # 5. Valid origin onboarding + ledger flow
+                onb_a = client_a.post(
+                    "/v1/auth/onboarding",
+                    headers=proxy_hdrs,
+                    json={"business_name": "Warung Andi", "business_type": "goods", "sector": "Kuliner"},
+                )
+                self.assertEqual(onb_a.status_code, 201, onb_a.text)
+                ws_a = onb_a.json()["item"]["workspace_id"]
+
+                off = client_a.post(
+                    f"/v1/workspaces/{ws_a}/offerings",
+                    headers=proxy_hdrs,
+                    json={"name": "Kopi Tubruk", "offering_type": "goods", "unit": "gelas", "unit_price_idr": 10000},
+                )
+                self.assertEqual(off.status_code, 201, off.text)
+
+                # 6. Public AI stays strictly off (403 ai_public_disabled)
+                for method, path, body in (
+                    ("GET", "/v1/models/chat", None),
+                    ("GET", "/v1/models/image", None),
+                    ("GET", f"/v1/workspaces/{ws_a}/ai-review/config", None),
+                    ("POST", f"/v1/workspaces/{ws_a}/reports/daily/ai-review", {}),
+                    ("POST", f"/v1/workspaces/{ws_a}/chat/completions", {"messages": [{"role": "user", "content": "hi"}]}),
+                    ("POST", f"/v1/workspaces/{ws_a}/images/generations", {"prompt": "kopi"}),
+                ):
+                    res = client_a.request(method, path, headers=proxy_hdrs, json=body)
+                    self.assertEqual(res.status_code, 403, f"{method} {path}: {res.text}")
+                    self.assertEqual(res.json()["code"], "ai_public_disabled")
+
+                # 7. Per-tenant isolation: User B registers, verifies via SMTP, onboards ws_B, cannot touch ws_A
+                reg_b = client_b.post(
+                    "/v1/auth/register",
+                    headers=proxy_hdrs,
+                    json={
+                        "full_name": "Budi Tetangga",
+                        "npwp": "3171010101010002",
+                        "email": "budi@warungbudi.id",
+                        "password": "SandiBudi123!",
+                    },
+                )
+                self.assertEqual(reg_b.status_code, 201, reg_b.text)
+                tok_b = _extract_token(self.smtp.messages[-1]["body"])
+                self.assertEqual(client_b.post("/v1/auth/verify-email", headers=proxy_hdrs, json={"token": tok_b}).status_code, 200)
+                onb_b = client_b.post(
+                    "/v1/auth/onboarding",
+                    headers=proxy_hdrs,
+                    json={"business_name": "Warung Budi", "business_type": "service", "sector": "Jasa"},
+                )
+                self.assertEqual(onb_b.status_code, 201, onb_b.text)
+                usr_b = reg_b.json()["item"]["user_id"]
+
+                # Non-member cross-tenant access returns 404 anti-enumeration
+                self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/offerings", headers=proxy_hdrs).status_code, 404)
+                self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/reports/daily", headers=proxy_hdrs).status_code, 404)
+                self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/workbook", headers=proxy_hdrs).status_code, 404)
+                self.assertEqual(
+                    client_b.post(
+                        f"/v1/workspaces/{ws_a}/offerings",
+                        headers=proxy_hdrs,
+                        json={"name": "Illegal", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 1000},
+                    ).status_code,
+                    404,
+                )
+
+                # Viewer membership allows read, rejects write (403)
+                v3_mod.app.state.service.add_membership(ws_a, usr_b, role="viewer")
+                self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/offerings", headers=proxy_hdrs).status_code, 200)
+                self.assertEqual(
+                    client_b.post(
+                        f"/v1/workspaces/{ws_a}/offerings",
+                        headers=proxy_hdrs,
+                        json={"name": "Blocked", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 1000},
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    client_b.put(f"/v1/workspaces/{ws_a}/profile", headers=proxy_hdrs, json={"sector": "Hack"}).status_code,
+                    403,
+                )

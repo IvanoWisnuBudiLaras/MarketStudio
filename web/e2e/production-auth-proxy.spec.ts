@@ -1,0 +1,372 @@
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
+import { request as httpRequest } from "node:http";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, test } from "@playwright/test";
+
+const root = resolve(process.cwd(), "..");
+const python = process.env.MARKETSTUDIO_TEST_PYTHON ?? join(root, ".venv/bin/python");
+
+function freePort() {
+  return new Promise<number>((resolvePort, reject) => {
+    const socket = createServer().once("error", reject).listen(0, "127.0.0.1", () => {
+      const address = socket.address();
+      if (!address || typeof address === "string") throw new Error("Missing test port");
+      socket.close((error) => (error ? reject(error) : resolvePort(address.port)));
+    });
+  });
+}
+
+async function stop(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolveStop) => {
+    child.once("exit", () => resolveStop());
+    child.kill("SIGTERM");
+  });
+}
+
+function startLoopbackSmtp() {
+  const messages: { to: string; body: string }[] = [];
+  const server = createServer((conn: Socket) => {
+    conn.write("220 localhost ESMTP MarketStudio-E2E\r\n");
+    let buf = "";
+    let inData = false;
+    let rcpt = "";
+    let dataBuf = "";
+
+    conn.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      while (true) {
+        if (inData) {
+          const endIdx = buf.indexOf("\r\n.\r\n");
+          if (endIdx === -1) return;
+          dataBuf += buf.slice(0, endIdx);
+          buf = buf.slice(endIdx + 5);
+          inData = false;
+          messages.push({ to: rcpt, body: dataBuf });
+          dataBuf = "";
+          conn.write("250 2.0.0 Queued\r\n");
+          continue;
+        }
+        const nl = buf.indexOf("\r\n");
+        if (nl === -1) return;
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 2);
+        const upper = line.toUpperCase();
+        if (upper.startsWith("EHLO") || upper.startsWith("HELO")) {
+          conn.write("250-localhost\r\n250 OK\r\n");
+        } else if (upper.startsWith("MAIL FROM:")) {
+          conn.write("250 2.1.0 Ok\r\n");
+        } else if (upper.startsWith("RCPT TO:")) {
+          rcpt = line.split(":", 2)[1].trim().replace(/^<|>$/g, "");
+          conn.write("250 2.1.5 Ok\r\n");
+        } else if (upper === "DATA") {
+          inData = true;
+          conn.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+        } else if (upper === "QUIT") {
+          conn.write("221 2.0.0 Bye\r\n");
+          conn.end();
+          return;
+        } else {
+          conn.write("250 Ok\r\n");
+        }
+      }
+    });
+  });
+
+  return new Promise<{ port: number; messages: { to: string; body: string }[]; close: () => Promise<void> }>(
+    (resolveSmtp, reject) => {
+      server.once("error", reject).listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") return reject(new Error("Missing SMTP port"));
+        resolveSmtp({
+          port: addr.port,
+          messages,
+          close: () => new Promise<void>((res) => server.close(() => res())),
+        });
+      });
+    },
+  );
+}
+
+function extractToken(body: string): string {
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^[A-Za-z0-9_-]{32,}$/.test(trimmed)) return trimmed;
+  }
+  throw new Error(`Token not found in email body: ${body}`);
+}
+
+test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and tenant isolation", async ({ page }) => {
+  const dir = mkdtempSync(join(tmpdir(), "ms-prod-proxy-"));
+  const db = join(dir, "business.sqlite3");
+  const identities = join(dir, "identities.json");
+  const secret = randomBytes(32).toString("hex");
+  const proxySecret = randomBytes(24).toString("hex");
+  writeFileSync(identities, JSON.stringify({ "e2e-unused": secret }), { mode: 0o600 });
+
+  const keyPath = join(dir, "tls.key");
+  const certPath = join(dir, "tls.crt");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ],
+    { stdio: "ignore" },
+  );
+
+  const smtp = await startLoopbackSmtp();
+  const apiPort = await freePort();
+  const tlsPort = await freePort();
+  const webPort = await freePort();
+  const badHttpWebPort = await freePort();
+
+  const tlsProxy = createHttpsServer(
+    { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+    (req, res) => {
+      const proxyReq = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: apiPort,
+          path: req.url,
+          method: req.method,
+          headers: req.headers,
+        },
+        (proxyRes) => {
+          res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          proxyRes.pipe(res);
+        },
+      );
+      proxyReq.on("error", () => {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "upstream_unavailable" }));
+      });
+      req.pipe(proxyReq);
+    },
+  );
+  await new Promise<void>((res) => tlsProxy.listen(tlsPort, "127.0.0.1", res));
+
+  const backendEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    MARKETSTUDIO_ENV: "test",
+    MARKETSTUDIO_PUBLIC_MODE: "1",
+    MARKETSTUDIO_V3_SQLITE: db,
+    MARKETSTUDIO_V3_IDENTITIES: identities,
+    MARKETSTUDIO_PROXY_SECRET: proxySecret,
+    MARKETSTUDIO_SMTP_HOST: "127.0.0.1",
+    MARKETSTUDIO_SMTP_PORT: String(smtp.port),
+    MARKETSTUDIO_SMTP_SECURITY: "none",
+    MARKETSTUDIO_SMTP_FROM: "no-reply@marketstudio.test",
+  };
+
+  const vercelGoodEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    VERCEL: "1",
+    MARKETSTUDIO_ENV: "production",
+    MARKETSTUDIO_PUBLIC_MODE: "1",
+    MARKETSTUDIO_V3_API_URL: `https://127.0.0.1:${tlsPort}`,
+    MARKETSTUDIO_PROXY_SECRET: proxySecret,
+    NODE_EXTRA_CA_CERTS: certPath,
+  };
+
+  const vercelBadHttpEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    VERCEL: "1",
+    MARKETSTUDIO_ENV: "production",
+    MARKETSTUDIO_PUBLIC_MODE: "1",
+    MARKETSTUDIO_V3_API_URL: `http://127.0.0.1:${apiPort}`,
+  };
+
+  const origin = `http://127.0.0.1:${webPort}`;
+  const badWebOrigin = `http://127.0.0.1:${badHttpWebPort}`;
+
+  const backend = spawn(python, ["-m", "uvicorn", "app.v3:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
+    cwd: root,
+    env: backendEnv,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  const web = spawn(
+    process.execPath,
+    ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)],
+    { env: vercelGoodEnv, stdio: "inherit" },
+  );
+  const badWeb = spawn(
+    process.execPath,
+    ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(badHttpWebPort)],
+    { env: vercelBadHttpEnv, stdio: "inherit" },
+  );
+
+  try {
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${apiPort}/health`).catch(() => undefined))?.status).toBe(200);
+    await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
+    await expect.poll(async () => (await fetch(badWebOrigin).catch(() => undefined))?.status).toBe(200);
+
+    // 1. Non-HTTPS upstream on Vercel/production fails closed (503 configuration_error)
+    const badRes = await fetch(`${badWebOrigin}/api/auth/session`);
+    expect(badRes.status).toBe(503);
+    expect((await badRes.json()).code).toBe("configuration_error");
+
+    // 2. Direct backend access without proxy secret is rejected (403 proxy_auth_required)
+    const directRes = await fetch(`http://127.0.0.1:${apiPort}/v1/auth/session`);
+    expect(directRes.status).toBe(403);
+    expect((await directRes.json()).code).toBe("proxy_auth_required");
+
+    // 3. Browser UI on Vercel production mode: no dev login button, no auto-filled token
+    await page.goto(origin);
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Masuk dengan identitas pengembang/ })).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Daftar", exact: true }).click();
+    await page.getByLabel("Nama Lengkap").fill("Andi Produksi");
+    await page.getByLabel("NPWP (15 atau 16 Digit)").fill("01.234.567.4-901.000");
+    await page.getByLabel("Alamat Email").fill("andi@produksi.id");
+    await page.getByLabel("Kata Sandi").fill("SandiProduksi123!");
+    await page.getByRole("button", { name: "Buat Akun" }).click();
+
+    await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
+    // Critical: token is NOT auto-filled in UI response when SMTP is active
+    await expect(page.getByLabel("Kode / Token Verifikasi Email")).toHaveValue("");
+    expect(smtp.messages.length).toBe(1);
+    const verifyTokenA = extractToken(smtp.messages[0].body);
+
+    // Unverified user cannot login yet
+    await page.getByRole("button", { name: "Kembali ke Login" }).click();
+    await page.getByLabel("Email", { exact: true }).fill("andi@produksi.id");
+    await page.getByLabel("Password", { exact: true }).fill("SandiProduksi123!");
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await expect(page.locator("#auth-error-alert")).toContainText("Email belum diverifikasi");
+
+    // Verify via token delivered to SMTP
+    const verifyRes = await page.evaluate(async (tok) => {
+      const r = await fetch("/api/auth/verify-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: tok }),
+      });
+      return { status: r.status, body: await r.json() };
+    }, verifyTokenA);
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.body.item.session_token).toBeUndefined();
+
+    // Reload picks up HttpOnly cookie and routes to Onboarding!
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
+    await page.getByLabel("Nama Usaha / Bisnis").fill("Kopi Produksi");
+    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+
+    const wsA = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+
+    // 4. Proxy blocks dev auth & public AI + enforces CSRF origin & scheme
+    const cookies = await page.context().cookies();
+    const sessionCookie = cookies.find((c) => c.name === "ms_session");
+    expect(sessionCookie).toBeTruthy();
+
+    const evilCsrf = await fetch(`${origin}/api/workspaces/${wsA}/offerings`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `ms_session=${sessionCookie!.value}`,
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify({ name: "Bad", offering_type: "goods", unit: "pcs", unit_price_idr: 1000 }),
+    });
+    expect(evilCsrf.status).toBe(403);
+    expect((await evilCsrf.json()).code).toBe("csrf_origin_mismatch");
+
+    const schemeDowngradeCsrf = await fetch(`${origin}/api/workspaces/${wsA}/offerings`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `ms_session=${sessionCookie!.value}`,
+        "X-Forwarded-Proto": "https",
+        Origin: origin,
+      },
+      body: JSON.stringify({ name: "Downgrade", offering_type: "goods", unit: "pcs", unit_price_idr: 1000 }),
+    });
+    expect(schemeDowngradeCsrf.status).toBe(403);
+    expect((await schemeDowngradeCsrf.json()).code).toBe("csrf_origin_mismatch");
+
+    const devSessProxy = await fetch(`${origin}/api/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor_id: "superadmin", passcode: "password" }),
+    });
+    expect(devSessProxy.status).toBe(403);
+    expect((await devSessProxy.json()).code).toBe("dev_auth_disabled");
+
+    const aiProxy = await fetch(`${origin}/api/models/chat`, {
+      headers: { Cookie: `ms_session=${sessionCookie!.value}` },
+    });
+    expect(aiProxy.status).toBe(403);
+    expect((await aiProxy.json()).code).toBe("ai_public_disabled");
+
+    // 5. Forgot password -> transitions to reset-password with empty token -> reset via SMTP token -> relogin
+    await page.getByRole("button", { name: "Keluar" }).click();
+    await page.getByRole("button", { name: "Lupa kata sandi?" }).click();
+    await page.getByLabel("Alamat Email Terdaftar").fill("andi@produksi.id");
+    await page.getByRole("button", { name: "Kirim Instruksi Reset" }).click();
+    await expect(page.getByRole("heading", { name: "Atur Ulang Kata Sandi" })).toBeVisible();
+    await expect(page.getByLabel("Token Reset")).toHaveValue("");
+    expect(smtp.messages.length).toBe(2);
+    const resetTokenA = extractToken(smtp.messages[1].body);
+    await page.getByLabel("Token Reset").fill(resetTokenA);
+    await page.getByLabel("Kata Sandi Baru").fill("SandiBaru789!");
+    await page.getByRole("button", { name: "Simpan Kata Sandi Baru" }).click();
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+
+    await page.getByLabel("Email", { exact: true }).fill("andi@produksi.id");
+    await page.getByLabel("Password", { exact: true }).fill("SandiBaru789!");
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+
+    // 6. Per-tenant isolation through Vercel proxy: Register & verify User B -> 404 on wsA
+    await page.getByRole("button", { name: "Keluar" }).click();
+    await page.getByRole("button", { name: "Daftar", exact: true }).click();
+    await page.getByLabel("Nama Lengkap").fill("Budi Tenant");
+    await page.getByLabel("NPWP (15 atau 16 Digit)").fill("3171010101010002");
+    await page.getByLabel("Alamat Email").fill("budi@produksi.id");
+    await page.getByLabel("Kata Sandi").fill("SandiBudi123!");
+    await page.getByRole("button", { name: "Buat Akun" }).click();
+    await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
+    await expect(page.getByLabel("Kode / Token Verifikasi Email")).toHaveValue("");
+    expect(smtp.messages.length).toBe(3);
+    const verifyTokenB = extractToken(smtp.messages[2].body);
+    await page.getByLabel("Kode / Token Verifikasi Email").fill(verifyTokenB);
+    await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
+    await page.getByLabel("Nama Usaha / Bisnis").fill("Toko Budi");
+    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+
+    const crossTenantStatus = await page.evaluate(async (targetWs) => {
+      const r = await fetch(`/api/workspaces/${targetWs}/offerings`);
+      return r.status;
+    }, wsA);
+    expect(crossTenantStatus).toBe(404);
+  } finally {
+    await stop(backend);
+    await stop(web);
+    await stop(badWeb);
+    await new Promise<void>((res) => tlsProxy.close(() => res()));
+    await smtp.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

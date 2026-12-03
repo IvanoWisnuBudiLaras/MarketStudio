@@ -70,9 +70,14 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   }
   const reqHost = request.headers.get("host");
   if (reqHost) headers.set("x-forwarded-host", reqHost);
-  const reqProto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
+  const reqProto = (request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", ""))
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
   if (reqProto) headers.set("x-forwarded-proto", reqProto);
   headers.set("x-marketstudio-client", "browser");
+  const proxySecret = (process.env.MARKETSTUDIO_PROXY_SECRET ?? "").trim();
+  if (proxySecret) headers.set("x-marketstudio-proxy-secret", proxySecret);
 
   const hasTokenHeader = headers.has("authorization") || headers.has("x-session-token");
   const hasSessionCookie = Boolean(request.cookies.get("ms_session")?.value);
@@ -84,12 +89,16 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     const candidate = originHeader || refererHeader;
     if (candidate) {
       let parsedHost = "";
+      let parsedProto = "";
       try {
-        parsedHost = new URL(candidate).host.toLowerCase();
+        const parsed = new URL(candidate);
+        parsedHost = parsed.host.toLowerCase();
+        parsedProto = parsed.protocol.replace(":", "").toLowerCase();
       } catch {
         parsedHost = "";
+        parsedProto = "";
       }
-      if (!parsedHost || !expectedHost || parsedHost !== expectedHost) {
+      if (!parsedHost || !expectedHost || parsedHost !== expectedHost || (reqProto && parsedProto !== reqProto)) {
         return failure(403, "csrf_origin_mismatch", "Permintaan ditolak: Origin tidak sesuai dengan host.");
       }
     } else if (secFetch !== "same-origin" && secFetch !== "none") {

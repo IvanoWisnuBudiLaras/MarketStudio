@@ -62,6 +62,13 @@ from app.domain import (
     validate_simulation_input,
     validate_workspace_input,
 )
+from app.mailer import (
+    SmtpConfig,
+    build_password_reset_email,
+    build_verification_email,
+    resolve_smtp_config,
+    send_auth_email,
+)
 
 JAKARTA_TZ = ZoneInfo("Asia/Jakarta")
 DEMO_SCENARIO_SLUG = "warung_bakso_sembako_v1"
@@ -80,6 +87,10 @@ SYNTHETIC_PRINCIPALS: dict[str, str] = {
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _is_production_env() -> bool:
+    return (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower() == "production"
 
 
 def _normalize_occurred_at(raw: Any, provided: bool = False) -> str:
@@ -283,14 +294,19 @@ class BaselineService:
         pool: PostgresPoolManager | None = None,
         creative_assets_dir: str | Path | None = None,
         session_principals: dict[str, str] | None = None,
+        smtp_config: SmtpConfig | None = None,
     ) -> None:
         self.db_config = resolve_db_config(db_path=db_path, database_url=database_url, backend=backend)
         self.backend = self.db_config.backend
         self.db_path = self.db_config.target if self.backend == "sqlite" else self.db_config.display_target
         self._session_principals = SYNTHETIC_PRINCIPALS if session_principals is None else session_principals
+        self._smtp_config = smtp_config
         self._pool = pool
         self._owns_pool = False
         self.creative_assets_dir = Path(creative_assets_dir) if creative_assets_dir is not None else DEFAULT_ASSETS_DIR
+
+    def _active_smtp_config(self) -> SmtpConfig | None:
+        return self._smtp_config if self._smtp_config is not None else resolve_smtp_config(require_in_production=False)
 
     def close(self) -> None:
         """Close owned database pool resources cleanly."""
@@ -302,7 +318,8 @@ class BaselineService:
         return db_transaction(self.db_config, immediate=immediate, pool=self._pool)
 
     def create_session(self, actor_id: str, passcode: str = "") -> dict[str, Any]:
-        import os
+        if _is_production_env():
+            raise DomainError(403, "dev_auth_disabled", "Login identitas pengembang dinonaktifkan pada mode produksi.")
         clean_actor = actor_id.strip() if isinstance(actor_id, str) else ""
         expected = self._session_principals.get(clean_actor)
         is_dev_superadmin = (
@@ -338,7 +355,17 @@ class BaselineService:
                     created_ts = created_ts.replace(tzinfo=timezone.utc)
                 if (datetime.now(timezone.utc) - created_ts).total_seconds() > 604800:
                     raise DomainError(401, "session_expired", "Session telah kedaluwarsa. Silakan masuk kembali.")
-            return str(row["actor_id"])
+            actor_id = str(row["actor_id"])
+            if _is_production_env() and not actor_id.startswith("usr_"):
+                raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
+            if actor_id.startswith("usr_"):
+                user = conn.execute(
+                    "SELECT status, is_email_verified FROM users WHERE user_id = ?",
+                    (actor_id,),
+                ).fetchone()
+                if not user or user["status"] != "active" or not bool(user["is_email_verified"]):
+                    raise DomainError(401, "unauthenticated", "Session tidak valid atau akun belum terverifikasi.")
+            return actor_id
 
     def revoke_session(self, token: str) -> None:
         """Revoke active session token."""
@@ -351,6 +378,7 @@ class BaselineService:
             )
 
     def _check_rate_limit(self, conn: Any, key: str, max_attempts: int = 5, window_seconds: int = 300, block_seconds: int = 900) -> None:
+        conn.acquire_write_lock(f"rate:{key}")
         now_dt = datetime.now(timezone.utc)
         now_str = now_dt.isoformat()
         row = conn.execute("SELECT attempt_count, last_attempt_at, blocked_until FROM auth_rate_limits WHERE key = ?", (key,)).fetchone()
@@ -390,6 +418,11 @@ class BaselineService:
         post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Register a new user with 4 mandatory fields: full_name, npwp, email, password."""
+        is_prod = _is_production_env()
+        smtp_cfg = self._active_smtp_config()
+        if is_prod and smtp_cfg is None:
+            raise DomainError(503, "email_delivery_unconfigured", "Konfigurasi pengiriman email (SMTP) produksi belum tersedia.")
+
         full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(payload)
         password_hash = _hash_password(password)
         npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
@@ -438,17 +471,28 @@ class BaselineService:
                 (token, user_id, email, expires_at, now),
             )
 
-            result = {
+            result: dict[str, Any] = {
                 "user_id": user_id,
                 "full_name": full_name,
                 "email": email,
                 "npwp_masked": npwp_masked,
                 "is_email_verified": False,
-                "verification_token": token,
+                "verification_sent": smtp_cfg is not None,
                 "created_at": now,
             }
             if post_insert_hook is not None:
                 post_insert_hook(conn, result)
+
+            if smtp_cfg is not None:
+                subject, text_body = build_verification_email(
+                    full_name=full_name,
+                    token=token,
+                    app_base_url=smtp_cfg.app_base_url,
+                )
+                send_auth_email(smtp_cfg, to_email=email, subject=subject, text_body=text_body)
+            elif not is_prod:
+                result["verification_token"] = token
+
             return result
 
     def verify_email(self, token: str) -> dict[str, Any]:
@@ -517,6 +561,13 @@ class BaselineService:
             if user["status"] != "active":
                 raise DomainError(403, "account_suspended", "Akun Anda telah dinonaktifkan.")
 
+            if not bool(user["is_email_verified"]):
+                raise DomainError(
+                    403,
+                    "email_not_verified",
+                    "Email belum diverifikasi. Periksa kotak masuk Anda untuk kode verifikasi.",
+                )
+
             self._clear_rate_limit(conn, rate_key)
 
             user_id = str(user["user_id"])
@@ -565,13 +616,18 @@ class BaselineService:
 
     def request_password_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Request a password reset token. Anti-enumeration: returns identical message even if email not found."""
+        is_prod = _is_production_env()
+        smtp_cfg = self._active_smtp_config()
+        if is_prod and smtp_cfg is None:
+            raise DomainError(503, "email_delivery_unconfigured", "Konfigurasi pengiriman email (SMTP) produksi belum tersedia.")
+
         email_raw = payload.get("email")
         if not isinstance(email_raw, str) or not email_raw.strip():
             raise DomainError(422, "validation_error", "Email wajib diisi.", {"email": "Email wajib diisi."})
         email = email_raw.strip().lower()
 
         with self._tx(immediate=True) as conn:
-            user = conn.execute("SELECT user_id FROM users WHERE email = ? AND status = 'active'", (email,)).fetchone()
+            user = conn.execute("SELECT user_id, full_name FROM users WHERE email = ? AND status = 'active'", (email,)).fetchone()
             token = None
             if user:
                 user_id = str(user["user_id"])
@@ -585,9 +641,21 @@ class BaselineService:
                     """,
                     (token, user_id, expires_at, now),
                 )
+                if smtp_cfg is not None:
+                    subject, text_body = build_password_reset_email(
+                        full_name=str(user["full_name"]),
+                        token=token,
+                        app_base_url=smtp_cfg.app_base_url,
+                    )
+                    send_auth_email(smtp_cfg, to_email=email, subject=subject, text_body=text_body)
+            expose_test_token = (
+                not is_prod
+                and smtp_cfg is None
+                and os.getenv("MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN", "") == "1"
+            )
             return {
                 "message": "Jika alamat email terdaftar, instruksi reset password telah dikirimkan.",
-                **({"reset_token": token} if os.getenv("MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN", "") == "1" else {}),
+                **({"reset_token": token} if expose_test_token else {}),
             }
 
     def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -673,6 +741,8 @@ class BaselineService:
             user = conn.execute("SELECT user_id, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
             if not user:
                 raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
+            if not bool(user["is_email_verified"]):
+                raise DomainError(403, "email_not_verified", "Email harus diverifikasi sebelum membuat profil usaha.")
 
             # Rule: One Account, One Business
             existing_ws = conn.execute(
