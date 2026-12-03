@@ -1,9 +1,14 @@
 import type { NextRequest } from "next/server";
+import { isLocalAiEnabled, isLocalDevMode, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
 const routes = {
   GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
   PUT: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|profile)$/,
   POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
+};
+const AI_ROUTES = {
+  GET: /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/ai-review\/config)$/,
+  POST: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:reports\/daily\/ai-review|chat\/completions|images\/generations|creative-drafts\/caption)$/,
 };
 const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-zA-Z0-9_-]+\/chat\/completions$/;
 const IMAGE_GENERATION_ROUTE = /^workspaces\/ws_[a-zA-Z0-9_-]+\/images\/generations$/;
@@ -32,10 +37,21 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   const path = (await context.params).route.join("/");
   if (!routes[method]?.test(path)) return failure(404, "not_found", "Endpoint tidak ditemukan.");
 
-  const port = process.env.MARKETSTUDIO_V3_API_PORT ?? "8101";
-  if (!["development", "test"].includes(process.env.MARKETSTUDIO_ENV ?? "") ||
-      !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
-    return failure(503, "configuration_error", "Konfigurasi API lokal tidak tersedia.");
+  if (!isLocalDevMode() && method === "POST" && path === "sessions") {
+    return failure(403, "dev_auth_disabled", "Login identitas pengembang dinonaktifkan pada mode publik.");
+  }
+
+  if (!isLocalAiEnabled() && (method === "GET" || method === "POST") && AI_ROUTES[method].test(path)) {
+    return failure(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.");
+  }
+
+  const upstreamBaseUrl = resolveUpstreamApiBaseUrl();
+  if (!upstreamBaseUrl) {
+    return failure(
+      503,
+      "configuration_error",
+      isLocalDevMode() ? "Konfigurasi API lokal tidak tersedia." : "Konfigurasi upstream HTTPS API belum tersedia.",
+    );
   }
 
   const headers = new Headers();
@@ -100,14 +116,13 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     if (length) body = buffer.subarray(0, length);
   }
 
-  const host = process.env.MARKETSTUDIO_V3_API_HOST ?? "127.0.0.1";
   const isChatStream = method === "POST" && CHAT_STREAM_ROUTE.test(path);
   const isImageGeneration = method === "POST" && IMAGE_GENERATION_ROUTE.test(path);
   const timeoutMs = resolveProxyTimeoutMs(isChatStream, isImageGeneration);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
   try {
     const upstream = await fetch(
-      `http://${host}:${port}/v1/${path}${request.nextUrl.search}`,
+      `${upstreamBaseUrl}/v1/${path}${request.nextUrl.search}`,
       { method, headers, body, redirect: "manual", cache: "no-store", signal },
     );
     const respHeaders = new Headers(noStore);

@@ -33,6 +33,7 @@ interface AuthOnboardingProps {
   initialMode?: AuthMode;
   initialActorId?: string;
   initialBusinessName?: string;
+  devAuthEnabled?: boolean;
   onAuthenticated: (session: { token: string; actor_id: string; full_name?: string }) => void;
 }
 
@@ -40,6 +41,7 @@ export function AuthOnboardingModal({
   initialMode = "login",
   initialActorId = "",
   initialBusinessName = "",
+  devAuthEnabled = true,
   onAuthenticated,
 }: AuthOnboardingProps) {
   const { resolvedMode, setMode: setThemeMode } = useTheme();
@@ -592,7 +594,7 @@ export function AuthOnboardingModal({
                 >
                   Daftar
                 </button>
-                {process.env.NEXT_PUBLIC_MARKETSTUDIO_ENV !== "production" && (
+                {devAuthEnabled && process.env.NEXT_PUBLIC_MARKETSTUDIO_ENV !== "production" && (
                   <div className="auth-dev-switch">
                     <button
                       type="button"

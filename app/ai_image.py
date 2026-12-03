@@ -13,6 +13,7 @@ import zlib
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from app.ai_review import is_public_mode
 from app.creative import decode_png_rgb, encode_png_rgb
 from app.domain import DomainError
 
@@ -139,6 +140,8 @@ class HttpsImageProvider:
 
 
 def configured_provider() -> ImageProvider:
+    if is_public_mode():
+        raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
     mode = os.getenv("MARKETSTUDIO_AI_IMAGE_STUB")
     if os.getenv("MARKETSTUDIO_ENV") == "development" and mode in {"valid", "failure", "timeout", "slow"}:
         return StubImageProvider(mode)

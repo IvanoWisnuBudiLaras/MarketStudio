@@ -36,8 +36,28 @@ _REQUIRED_ENV_VARS = (
 )
 
 
+def is_public_mode() -> bool:
+    """Return True when running in public/production mode where public AI must stay off."""
+    env = (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower()
+    public_flag = (os.environ.get("MARKETSTUDIO_PUBLIC_MODE") or "").strip().lower()
+    return env == "production" or public_flag in ("1", "true", "yes")
+
+
 def get_ai_provider_config_status() -> dict[str, Any]:
     """Check AI provider env configuration presence without ever reading or exposing secret values."""
+    if is_public_mode():
+        return {
+            "configured": False,
+            "public_disabled": True,
+            "provider": None,
+            "model": None,
+            "unsupported_provider": False,
+            "env_presence": {key: False for key in _REQUIRED_ENV_VARS},
+            "missing_env_vars": [],
+            "setup_action": "Fitur AI dinonaktifkan pada mode publik.",
+            "live_integration_verified": False,
+        }
+
     env_values = {key: (os.environ.get(key) or "").strip() for key in _REQUIRED_ENV_VARS}
     env_presence = {key: bool(val) for key, val in env_values.items()}
     provider = env_values.get("MARKETSTUDIO_AI_PROVIDER") or None
@@ -405,6 +425,8 @@ def call_9router_json(
     timeout_seconds: float = 8.0,
     url: str | None = None,
 ) -> tuple[Any, str | None]:
+    if is_public_mode():
+        return None, "ai_public_disabled"
     target_url, is_private = _resolve_9router_endpoint() if url is None else (url, True)
     if not is_private:
         return None, "provider_error"
@@ -486,6 +508,8 @@ def _call_gemini_adapter(
 def call_gemini_json(
     prompt: str, model: str, timeout_seconds: float
 ) -> tuple[Any, str | None]:
+    if is_public_mode():
+        return None, "ai_public_disabled"
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
         return None, "provider_unconfigured"

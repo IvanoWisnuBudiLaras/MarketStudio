@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from app.ai_review import is_public_mode
 from app.db import (
     DEFAULT_DB_PATH,
     DatabaseConfig,
@@ -210,6 +211,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
 
             if path == "/v1/models/image":
                 self._require_actor()
+                if is_public_mode():
+                    raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                 self._send_json(200, {**list_image_models(), "request_id": request_id})
                 return
 
@@ -260,6 +263,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
             m_ai_cfg = _RE_AI_REVIEW_CONFIG.match(path)
             if m_ai_cfg:
                 actor_id = self._require_actor()
+                if is_public_mode():
+                    raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                 ws_id = m_ai_cfg.group(1)
                 item = self.service.get_ai_review_config(ws_id, actor_id=actor_id)
                 self._send_json(200, {"item": item, "request_id": request_id})
@@ -444,6 +449,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
             m_ai_rev = _RE_AI_REVIEW_DAILY.match(path)
             if m_ai_rev:
                 actor_id = self._require_actor()
+                if is_public_mode():
+                    raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                 ws_id = m_ai_rev.group(1)
                 body = self._read_json_body()
                 item = self.service.run_daily_ai_review(ws_id, actor_id=actor_id, payload=body)
@@ -453,6 +460,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
             m_img_gen = _RE_IMAGES_GENERATIONS.match(path)
             if m_img_gen:
                 actor_id = self._require_actor()
+                if is_public_mode():
+                    raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                 ws_id = m_img_gen.group(1)
                 with self.service._tx() as conn:
                     role = self.service._assert_workspace_access(conn, ws_id, actor_id)
@@ -472,6 +481,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                     self.service.cancel_creative_image(ws_id, actor_id, asset_id)
                     self._send_json(200, {"request_id": request_id})
                 else:
+                    if is_public_mode():
+                        raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                     item = self.service.generate_creative_image(ws_id, actor_id, asset_id, self._read_json_body())
                     self._send_json(201, {"item": item, "request_id": request_id})
                 return
@@ -481,7 +492,10 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 actor_id = self._require_actor()
                 ws_id = m_cre_caption.group(1)
                 self.service.require_poster_access(ws_id, actor_id)
-                status, item = self.service.create_caption_draft(ws_id, actor_id, self._read_json_body(), idem_key)
+                body = self._read_json_body()
+                if is_public_mode() and body.get("mode", "ai") != "manual":
+                    raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+                status, item = self.service.create_caption_draft(ws_id, actor_id, body, idem_key)
                 self._send_json(status, {"item": item, "request_id": request_id})
                 return
 

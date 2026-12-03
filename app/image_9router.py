@@ -17,7 +17,7 @@ import urllib.request
 import zlib
 from typing import Any
 
-from app.ai_review import NoRedirect, get_9router_api_key, resolve_9router_endpoint_url
+from app.ai_review import NoRedirect, get_9router_api_key, is_public_mode, resolve_9router_endpoint_url
 from app.domain import DomainError
 
 IMAGE_MODEL_ID = "ag/gemini-3.1-flash-image"
@@ -48,6 +48,8 @@ _IMAGE_SLOTS = threading.BoundedSemaphore(4)
 
 def list_image_models() -> dict[str, Any]:
     """Return only the single approved local image model metadata."""
+    if is_public_mode():
+        return {"object": "list", "configured": False, "data": []}
     return {
         "object": "list",
         "data": [
@@ -81,6 +83,8 @@ def _resolve_configured_image_model() -> str:
 
 
 def _require_configured_9router() -> tuple[str, str, str, float]:
+    if is_public_mode():
+        raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
     model = _resolve_configured_image_model()
     if not model:
         raise DomainError(
