@@ -1,27 +1,37 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { createUniver, LocaleType, type ICellData, type IWorkbookData } from "@univerjs/presets";
+import { createUniver, LocaleType, type IWorkbookData } from "@univerjs/presets";
 import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import enUS from "@univerjs/preset-sheets-core/locales/en-US";
 import "@univerjs/preset-sheets-core/lib/index.css";
 import { api, ApiError } from "../client";
-
-type Cells = Record<string, Record<string, Pick<ICellData, "v" | "t" | "f">>>;
-type Document = { cells: Cells; revision: number; can_edit: boolean };
-const sheetId = "planning";
+import {
+  buildUniverWorkbookFromResponse,
+  collectLinkedSheetIds,
+  extractCustomWorkbookForSave,
+  getFirstCustomSheetId,
+  isLinkedSheetId,
+  isProtectedLinkedCommand,
+  toWorkbookApiPath,
+  type WorkbookDocumentResponse,
+} from "./workbook-adapter";
 
 export default function Worksheet({ path, token }: { path: string; token: string }) {
   const host = useRef<HTMLDivElement>(null);
   const snapshot = useRef<() => Promise<IWorkbookData>>(null);
+  const linkedIdsRef = useRef<Set<string>>(new Set());
   const revision = useRef(0);
   const saving = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+
+  const apiPath = toWorkbookApiPath(path);
 
   useEffect(() => {
     let active = true;
@@ -29,34 +39,89 @@ export default function Worksheet({ path, token }: { path: string; token: string
     const container = document.createElement("div");
     container.style.height = "100%";
     host.current!.append(container);
-    api<{ item: Document }>(path, token).then(({ item }) => {
-      if (!active) return;
-      const { univer, univerAPI } = createUniver({
-        locale: LocaleType.EN_US,
-        locales: { [LocaleType.EN_US]: enUS },
-        presets: [UniverSheetsCorePreset({
-          container, header: false, toolbar: false, footer: false, contextMenu: false, disableAutoFocus: true,
-        })],
-      });
-      dispose = () => univer.dispose();
-      const workbook = univerAPI.createWorkbook({
-        id: "marketstudio-worksheet", name: "Perencanaan",
-        sheetOrder: [sheetId],
-        sheets: { [sheetId]: { id: sheetId, name: "Perencanaan", rowCount: 100, columnCount: 26, cellData: item.cells } },
-      });
-      workbook.setEditable(item.can_edit);
-      snapshot.current = async () => {
-        if (workbook.isCellEditing() && !await workbook.endEditingAsync()) {
-          throw new Error("Active cell edit could not be committed.");
+    setReady(false);
+    setConflict(false);
+    api<{ item: WorkbookDocumentResponse }>(apiPath, token)
+      .then(async ({ item }) => {
+        if (!active) return;
+        const linkedIds = collectLinkedSheetIds(item);
+        linkedIdsRef.current = linkedIds;
+
+        const { univer, univerAPI } = createUniver({
+          locale: LocaleType.EN_US,
+          locales: { [LocaleType.EN_US]: enUS },
+          presets: [
+            UniverSheetsCorePreset({
+              container,
+              header: false,
+              toolbar: false,
+              footer: {
+                sheetBar: true,
+                statisticBar: false,
+                menus: false,
+                zoomSlider: false,
+              },
+              contextMenu: false,
+              disableAutoFocus: true,
+            }),
+          ],
+        });
+
+        const workbook = univerAPI.createWorkbook(buildUniverWorkbookFromResponse(item));
+        const firstCustomId = getFirstCustomSheetId(item);
+        if (firstCustomId) {
+          const customSheet = workbook.getSheetBySheetId(firstCustomId);
+          if (customSheet) workbook.setActiveSheet(customSheet);
         }
-        return workbook.save();
-      };
-      revision.current = item.revision;
-      setCanEdit(item.can_edit);
-      setReady(true);
-    }).catch(failure => {
-      if (active) setError(failure instanceof ApiError ? failure.message : "Lembar kerja gagal dimuat.");
-    });
+
+        workbook.setEditable(item.can_edit);
+
+        const commandGuard = univerAPI.addEvent(univerAPI.Event.BeforeCommandExecute, (event) => {
+          const params = event.params as { subUnitId?: string } | undefined;
+          const targetSheetId = params?.subUnitId ?? workbook.getActiveSheet()?.getSheetId();
+          if (isProtectedLinkedCommand(event.id, targetSheetId, linkedIds, item.can_edit)) {
+            event.cancel = true;
+            if (active && item.can_edit && targetSheetId && isLinkedSheetId(targetSheetId, linkedIds)) {
+              setMessage("Sheet terhubung Business Studio bersifat baca-saja.");
+            }
+          }
+        });
+
+        dispose = () => {
+          commandGuard.dispose();
+          univer.dispose();
+        };
+
+        for (const sheet of workbook.getSheets()) {
+          if (isLinkedSheetId(sheet.getSheetId(), linkedIds)) {
+            try {
+              const perm = sheet.getWorksheetPermission();
+              if (!perm.isProtected()) {
+                await perm.protect({ name: "Sheet terhubung Business Studio (Baca-saja)" });
+              }
+              await perm.setReadOnly();
+              await perm.setPoint(univerAPI.Enum.WorksheetPermissionPoint.SelectProtectedCells, true);
+              await perm.setPoint(univerAPI.Enum.WorksheetPermissionPoint.Copy, true);
+            } catch {
+              // BeforeCommandExecute guard remains active synchronously.
+            }
+          }
+        }
+        if (!active) return;
+
+        snapshot.current = async () => {
+          if (workbook.isCellEditing() && !(await workbook.endEditingAsync())) {
+            throw new Error("Active cell edit could not be committed.");
+          }
+          return workbook.save();
+        };
+        revision.current = item.revision;
+        setCanEdit(item.can_edit);
+        setReady(true);
+      })
+      .catch((failure) => {
+        if (active) setError(failure instanceof ApiError ? failure.message : "Lembar kerja gagal dimuat.");
+      });
     return () => {
       active = false;
       snapshot.current = null;
@@ -65,7 +130,7 @@ export default function Worksheet({ path, token }: { path: string; token: string
         container.remove();
       });
     };
-  }, [path, token, attempt]);
+  }, [apiPath, token, attempt]);
 
   async function save() {
     if (saving.current || !snapshot.current) return;
@@ -73,22 +138,23 @@ export default function Worksheet({ path, token }: { path: string; token: string
     setBusy(true);
     setError("");
     setMessage("");
+    setConflict(false);
     try {
-      const cells: Cells = {};
-      const source = (await snapshot.current()).sheets[sheetId].cellData ?? {};
-      for (const row of Object.keys(source)) {
-        const columns = source[Number(row)];
-        for (const column of Object.keys(columns)) {
-          const cell = columns[Number(column)];
-          if (cell.f != null) (cells[row] ??= {})[column] = { f: cell.f };
-          else if (cell.v != null) (cells[row] ??= {})[column] = { v: cell.v, t: cell.t ?? undefined };
-        }
-      }
-      const { item } = await api<{ item: { revision: number } }>(path, token, { cells, revision: revision.current }, undefined, "PUT");
+      const payload = extractCustomWorkbookForSave(
+        await snapshot.current(),
+        revision.current,
+        linkedIdsRef.current,
+      );
+      const { item } = await api<{ item: { revision: number } }>(apiPath, token, payload, undefined, "PUT");
       revision.current = item.revision;
       setMessage("Lembar kerja tersimpan.");
     } catch (failure) {
-      setError(failure instanceof ApiError ? failure.message : "Penyimpanan gagal. Coba simpan kembali.");
+      if (failure instanceof ApiError) {
+        if (failure.status === 409) setConflict(true);
+        setError(failure.message);
+      } else {
+        setError(failure instanceof Error && failure.message ? failure.message : "Penyimpanan gagal. Coba simpan kembali.");
+      }
     } finally {
       saving.current = false;
       setBusy(false);
@@ -96,7 +162,7 @@ export default function Worksheet({ path, token }: { path: string; token: string
   }
 
   return <>
-    <p className="mb-3">Simpan nilai dan rumus sel untuk perencanaan. Angka referensi berasal dari laporan harian ruang kerja.</p>
+    <p className="mb-3">Simpan nilai dan rumus sel pada tab kustom. Tab Ringkasan dan Produk &amp; Jasa bersifat baca-saja dari Business Studio.</p>
     {!ready && !error && <p role="status">Memuat lembar kerja…</p>}
     <div className="worksheet-editor relative h-[420px] min-w-0 overflow-hidden rounded-lg border border-slate-200"
       aria-label="Editor lembar kerja" ref={host} />
@@ -104,6 +170,19 @@ export default function Worksheet({ path, token }: { path: string; token: string
     {ready && !canEdit && <p>Baca saja.</p>}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert">{error}</p>}
-    {!ready && error && <button onClick={() => { setError(""); setAttempt(n => n + 1); }}>Muat ulang lembar kerja</button>}
+    {((!ready && error) || conflict) && (
+      <button
+        type="button"
+        className="mt-2"
+        onClick={() => {
+          setConflict(false);
+          setError("");
+          setMessage("");
+          setAttempt((n) => n + 1);
+        }}
+      >
+        Muat ulang lembar kerja
+      </button>
+    )}
   </>;
 }

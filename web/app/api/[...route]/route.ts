@@ -1,8 +1,8 @@
 import type { NextRequest } from "next/server";
 
 const routes = {
-  GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
-  PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|profile)$/,
+  GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
+  PUT: /^workspaces\/ws_[a-f0-9]{12}\/(?:worksheet|workbook|profile)$/,
   POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-f0-9]{12}\/(?:offerings(?:\/off_[a-f0-9]{12}\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|chat\/completions|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)))?)$/,
 };
 const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-f0-9]{12}\/chat\/completions$/;

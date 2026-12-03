@@ -1340,7 +1340,7 @@ function WorkspaceView({
             Omzet {idr(report.revenue_idr)} · {report.period.date} ({report.period.timezone}) · Laporan harian
           </p>
         )}
-        <Worksheet path={`${path}/worksheet`} token={token} />
+        <Worksheet path={`${path}/workbook`} token={token} />
       </Panel>
     );
   }
