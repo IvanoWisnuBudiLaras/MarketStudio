@@ -65,8 +65,8 @@ def resolve_registration_mode() -> str:
     raw = (os.environ.get("MARKETSTUDIO_REGISTRATION_MODE") or "").strip().lower()
     if not raw:
         return "open"
-    if raw not in {"open", "closed"}:
-        raise RuntimeError("MARKETSTUDIO_REGISTRATION_MODE harus bernilai 'open' atau 'closed'.")
+    if raw not in {"open", "closed", "trial"}:
+        raise RuntimeError("MARKETSTUDIO_REGISTRATION_MODE harus bernilai 'open', 'closed', atau 'trial'.")
     return raw
 
 

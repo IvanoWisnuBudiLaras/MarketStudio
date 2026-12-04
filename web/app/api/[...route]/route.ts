@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { NextRequest } from "next/server";
 import { isLocalAiEnabled, isLocalDevMode, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
@@ -64,6 +65,11 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   }
 
   const headers = new Headers();
+  if (method === "POST" && path === "auth/register" && process.env.MARKETSTUDIO_REGISTRATION_MODE?.trim().toLowerCase() === "trial" && process.env.VERCEL === "1") {
+    const clientIp = (request.headers.get("x-vercel-forwarded-for") ?? "").trim();
+    if (!isIP(clientIp)) return failure(403, "client_ip_required", "Identitas jaringan tidak tersedia.");
+    headers.set("x-marketstudio-client-ip", clientIp);
+  }
   for (const name of [
     "authorization",
     "x-session-token",
