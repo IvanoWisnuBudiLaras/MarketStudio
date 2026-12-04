@@ -96,11 +96,14 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
     await expect(page.getByRole("heading", { name: "AI Business Review" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Jalankan AI Review" })).toHaveCount(0);
 
-    // Intelligence Studio: defaults to non-AI Simulasi Harga & BEP; AI chat & AI Review are hidden
+    // Intelligence reports unavailable; non-AI simulation remains in Business Studio.
     await page.getByRole("button", { name: "Intelligence Studio" }).click();
     await expect(page.getByRole("heading", { name: "Asisten Chat Intelligence (Read-Only)" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "AI Business Review" })).toHaveCount(0);
     await expect(page.getByTestId("intelligence-split-workspace")).toHaveCount(0);
+    await expect(page.getByText("AI belum tersedia pada lingkungan ini.")).toBeVisible();
+    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
+    await page.getByRole("button", { name: "Simulasi Harga & BEP" }).click();
     await expect(page.getByRole("button", { name: "Hitung Simulasi" })).toBeVisible();
     await page.getByRole("button", { name: "Hitung Simulasi" }).click();
     await expect(page.getByText(/Mode Simulasi/)).toBeVisible();

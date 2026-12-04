@@ -261,6 +261,30 @@ class PostgresIntegrationTest(unittest.TestCase):
                 for tbl in self._DOMAIN_TABLES
             }
 
+    def test_archive_reason_is_audited_and_tenant_scoped(self) -> None:
+        status, workspace = self._request("POST", "/v1/workspaces", {"name": "Uji Arsip"}, token=self.token_a)
+        self.assertEqual(status, 201)
+        workspace_id = workspace["item"]["workspace_id"]
+        status, offering = self._request("POST", f"/v1/workspaces/{workspace_id}/offerings", {
+            "name": "Beras", "offering_type": "goods", "unit": "kg", "unit_price_idr": 15000,
+        }, token=self.token_a)
+        self.assertEqual(status, 201)
+        offering_id = offering["item"]["offering_id"]
+        path = f"/v1/workspaces/{workspace_id}/offerings/{offering_id}"
+        self.assertEqual(self._request("POST", f"{path}/archive", {"reason": " "}, token=self.token_a)[0], 422)
+        self.assertEqual(self._request("POST", f"{path}/archive", {"reason": "Tidak tersedia"}, token=self.token_b)[0], 404)
+        self.server.service.add_membership(workspace_id, "actor_b", role="viewer")
+        self.assertEqual(self._request("POST", f"{path}/archive", {"reason": "Tidak tersedia"}, token=self.token_b)[0], 403)
+        self.assertEqual(self._request("POST", f"{path}/unarchive", {"reason": "Tidak tersedia"}, token=self.token_b)[0], 403)
+        self.assertEqual(self._request("POST", f"{path}/archive", {"reason": "  Tidak tersedia  "}, token=self.token_a)[0], 200)
+        self.assertEqual(self._request("POST", f"{path}/unarchive", {}, token=self.token_a)[0], 422)
+        self.assertEqual(self._request("POST", f"{path}/unarchive", {"reason": "Tersedia kembali"}, token=self.token_a)[0], 200)
+        with db_transaction(database_url=self.pg_url) as conn:
+            rows = conn.execute("SELECT action, payload_json FROM audit_events WHERE entity_id = ? AND action IN (?, ?)",
+                                (offering_id, "offering.archived", "offering.unarchived")).fetchall()
+        reasons = {row["action"]: json.loads(row["payload_json"])["reason"] for row in rows}
+        self.assertEqual(reasons, {"offering.archived": "Tidak tersedia", "offering.unarchived": "Tersedia kembali"})
+
     def test_pg_migrations_apply_idempotent_rollback_and_checksum(self) -> None:
         self._stop_server()
 

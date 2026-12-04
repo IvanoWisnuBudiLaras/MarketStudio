@@ -93,6 +93,16 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
       "Bakso Suka Rasa",
     );
 
+    // A stale cached identity and a malformed successful response cannot restore a session.
+    await page.route("**/api/auth/session", (route) => route.fulfill({ status: 200, body: "not JSON" }));
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+    await expect(page.getByText("Respons server tidak valid. Coba lagi.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toHaveCount(0);
+    await page.unroute("**/api/auth/session");
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+
     // Verify raw session token is NEVER stored in localStorage or sessionStorage
     const storageCheck = await page.evaluate(() => ({
       ls: localStorage.getItem("marketstudio.session"),
@@ -123,6 +133,22 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await productDialog.getByLabel("Satuan", { exact: true }).fill("kg");
     await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("140000");
     await productDialog.getByRole("button", { name: "Simpan produk" }).click();
+    await expect(page.getByText("Daging Sapi Segar").first()).toBeVisible();
+
+    // Archiving and restoring require an audited reason and preserve the product.
+    await page.getByRole("button", { name: "Arsipkan", exact: true }).click();
+    const archiveDialog = page.getByRole("dialog", { name: "Arsipkan Daging Sapi Segar" });
+    await expect(archiveDialog.getByRole("button", { name: "Arsipkan" })).toBeDisabled();
+    await archiveDialog.getByLabel("Alasan").fill("Tidak dijual sementara");
+    await archiveDialog.getByRole("button", { name: "Arsipkan" }).click();
+    await expect(archiveDialog).toHaveCount(0);
+    await page.getByRole("tab", { name: /Arsip \(1\)/ }).click();
+    await page.getByRole("button", { name: "Pulihkan", exact: true }).click();
+    const restoreDialog = page.getByRole("dialog", { name: "Pulihkan Daging Sapi Segar" });
+    await restoreDialog.getByLabel("Alasan").fill("Dijual kembali");
+    await restoreDialog.getByRole("button", { name: "Pulihkan" }).click();
+    await expect(restoreDialog).toHaveCount(0);
+    await page.getByRole("tab", { name: /Aktif \(1\)/ }).click();
     await expect(page.getByText("Daging Sapi Segar").first()).toBeVisible();
 
     // 2. Pembelian submenu with FEFO expiry date
@@ -163,20 +189,17 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: "/tmp/ms-master-1440.png", fullPage: true });
 
-    // Switch to Intelligence Studio -> Business Studio submenu collapses, Intelligence expands
+    // Intelligence has no manual submenu; simulation belongs to Business.
     await page.getByRole("button", { name: "Intelligence Studio" }).click();
-    await expect(page.getByRole("group", { name: "Submenu Intelligence Studio" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Submenu Intelligence Studio" })).toHaveCount(0);
     await expect(page.getByRole("group", { name: "Submenu Business Studio" })).toHaveCount(0);
+    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
     await page.getByRole("button", { name: "Simulasi Harga & BEP" }).click();
     await page.getByRole("button", { name: "Hitung Simulasi" }).click();
     await expect(page.getByText(/Mode Simulasi/)).toBeVisible();
 
-    // Commerce Studio: previewCatalog populates draft.version_id & enables Terbitkan Katalog
-    await page.getByRole("button", { name: "Commerce Studio" }).click();
-    await page.getByRole("button", { name: "Buat Pratinjau Katalog" }).click();
-    await expect(page.getByRole("button", { name: "Terbitkan Katalog" })).toBeVisible();
-    await page.getByRole("button", { name: "Terbitkan Katalog" }).click();
-    await expect(page.getByText(/Path katalog aktif:/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Commerce Studio" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Social Studio" })).toHaveCount(0);
 
     // Glossary / Bantuan Drawer
     await page.getByRole("button", { name: "Bantuan" }).click();

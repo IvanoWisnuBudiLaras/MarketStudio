@@ -1,6 +1,6 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -161,6 +161,35 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     const editorRegion = page.getByLabel("Editor lembar kerja");
     const worksheetCanvas = editorRegion.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     await expect(worksheetCanvas).toBeVisible();
+
+    // Both exports generate an actual file from the current workbook.
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    const xlsxDownload = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Ekspor ke .xlsx" }).click();
+    const xlsx = await xlsxDownload;
+    expect(xlsx.suggestedFilename()).toMatch(/\.xlsx$/);
+    expect(readFileSync((await xlsx.path())!).subarray(0, 2).toString()).toBe("PK");
+    await page.route(`**/api/workspaces/${workspaceId}/worksheet/export`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: "invalid export" }));
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Ekspor ke .xlsx" }).click();
+    await expect(page.getByText("Gagal mengekspor .xlsx.")).toBeVisible();
+    await page.unroute(`**/api/workspaces/${workspaceId}/worksheet/export`);
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    const csvDownload = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Ekspor ke .csv" }).click();
+    const csv = await csvDownload;
+    expect(csv.suggestedFilename()).toMatch(/\.csv$/);
+    expect(readFileSync((await csv.path())!, "utf8").length).toBeGreaterThan(1);
+
+    // Resizing the sidebar must resize the existing editor without remounting it.
+    await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-resize-probe", "same-canvas"));
+    const initialWidth = await worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width);
+    await page.getByRole("button", { name: "Ringkas sidebar" }).click();
+    await expect.poll(() => worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width)).toBeGreaterThan(initialWidth);
+    await expect(worksheetCanvas).toHaveAttribute("data-resize-probe", "same-canvas");
+    await page.getByRole("button", { name: "Perluas sidebar" }).click();
+    await expect.poll(() => worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width)).toBe(initialWidth);
+    await expect(worksheetCanvas).toHaveAttribute("data-resize-probe", "same-canvas");
 
     // Verify linked tabs appear in Univer footer sheet bar; no legacy button when v3_worksheets is empty
     await expect(editorRegion.getByText("Ringkasan", { exact: true })).toBeVisible();

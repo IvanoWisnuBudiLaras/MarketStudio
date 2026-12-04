@@ -224,6 +224,27 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     await expect(page.getByText("Belum ada baris data pada tabel ini.")).toBeVisible();
     await page.getByRole("button", { name: "Simpan", exact: true }).click();
     await expect(page.getByRole("button", { name: "Artefak (1)" })).toBeVisible();
+    await page.getByRole("button", { name: "Tambah Artefak" }).click();
+    await page.getByRole("menuitem", { name: "Diagram Mermaid" }).click();
+    const diagramInput = page.getByLabel("Sumber diagram Mermaid");
+    await diagramInput.fill("flowchart LR\nA[Mulai] --> B[Selesai]");
+    const diagram = page.getByRole("img", { name: "Diagram Mermaid" });
+    await expect(diagram).toBeVisible();
+    for (const source of [
+      "sequenceDiagram\nA->>B: Halo",
+      "stateDiagram-v2\n[*] --> A",
+      "erDiagram\nA ||--o{ B : has",
+      "gantt\ntitle Jadwal\ndateFormat YYYY-MM-DD\nsection Rencana\nTugas :a, 2026-12-04, 1d",
+    ]) {
+      const previous = await diagram.getAttribute("src");
+      await diagramInput.fill(source);
+      await expect.poll(async () => diagram.getAttribute("src").catch(() => null)).not.toBe(previous);
+      await expect(diagram).toBeVisible();
+    }
+    await diagramInput.fill("flowchart LR\nA -->");
+    await expect(page.getByText("Diagram tidak valid atau tidak dapat ditampilkan.")).toBeVisible();
+    await diagramInput.fill("flowchart LR\nclick A https://example.com");
+    await expect(page.getByText("Data artefak tidak valid atau melebihi batas.")).toBeVisible();
     await page.getByRole("tab", { name: "AI Business Review" }).click();
     await expect(reviewArticle).toBeVisible();
     await expect(chatInput).toHaveValue("Draf belum terkirim");

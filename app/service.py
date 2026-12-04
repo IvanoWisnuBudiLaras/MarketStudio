@@ -1287,16 +1287,21 @@ class BaselineService:
         actor_id: str | None,
         actor: str = "synthetic_owner",
         actor_status: str | None = None,
+        reason: Any = None,
     ) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            role = self._assert_workspace_access(conn, workspace_id, actor_id)
+            if not is_transaction_write_permitted(role):
+                raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
             row = conn.execute(
                 "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
                 (workspace_id, offering_id),
             ).fetchone()
             if not row:
                 raise DomainError(404, "offering_not_found", "Offering tidak ditemukan pada workspace ini.")
+            if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500:
+                raise DomainError(422, "validation_error", "Alasan wajib diisi, maksimal 500 karakter.", {"reason": "Isi alasan 1–500 karakter."})
             archived_at = _utc_now()
             conn.execute(
                 "UPDATE offerings SET is_archived = TRUE, archived_at = ? WHERE workspace_id = ? AND offering_id = ?",
@@ -1313,7 +1318,7 @@ class BaselineService:
                 (workspace_id, offering_id),
             ).fetchone()
             result = _row_to_offering(updated_row)
-            _record_audit(conn, workspace_id, actor, "offering.archived", "offering", offering_id, result)
+            _record_audit(conn, workspace_id, actor, "offering.archived", "offering", offering_id, {**result, "reason": reason.strip()})
             return result
 
     def unarchive_offering(
@@ -1323,16 +1328,21 @@ class BaselineService:
         actor_id: str | None,
         actor: str = "synthetic_owner",
         actor_status: str | None = None,
+        reason: Any = None,
     ) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            role = self._assert_workspace_access(conn, workspace_id, actor_id)
+            if not is_transaction_write_permitted(role):
+                raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
             row = conn.execute(
                 "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
                 (workspace_id, offering_id),
             ).fetchone()
             if not row:
                 raise DomainError(404, "offering_not_found", "Offering tidak ditemukan pada workspace ini.")
+            if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500:
+                raise DomainError(422, "validation_error", "Alasan wajib diisi, maksimal 500 karakter.", {"reason": "Isi alasan 1–500 karakter."})
             conn.execute(
                 "UPDATE offerings SET is_archived = FALSE, archived_at = NULL WHERE workspace_id = ? AND offering_id = ?",
                 (workspace_id, offering_id),
@@ -1348,7 +1358,7 @@ class BaselineService:
                 (workspace_id, offering_id),
             ).fetchone()
             result = _row_to_offering(updated_row)
-            _record_audit(conn, workspace_id, actor, "offering.unarchived", "offering", offering_id, result)
+            _record_audit(conn, workspace_id, actor, "offering.unarchived", "offering", offering_id, {**result, "reason": reason.strip()})
             return result
 
     def save_pricing_decision(

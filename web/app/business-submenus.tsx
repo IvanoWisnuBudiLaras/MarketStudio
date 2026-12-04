@@ -44,7 +44,9 @@ export type BusinessSubmenu =
   | "pembelian"
   | "penjualan"
   | "persediaan"
-  | "keuangan";
+  | "keuangan"
+  | "simulasi"
+  | "benchmark";
 
 const currency = new Intl.NumberFormat("id-ID", {
   style: "currency",
@@ -388,7 +390,7 @@ export interface BusinessSharedProps {
   reviewError: string;
   onRunAiReview: () => void;
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
-  onNavigateStudio: (studio: "intelligence" | "worksheet" | "creative" | "commerce" | "social", sub?: string) => void;
+  onNavigateStudio: (studio: "intelligence" | "worksheet" | "creative", sub?: string) => void;
 }
 
 export function PaginationBar({
@@ -958,12 +960,31 @@ export function ProdukSubmenuView({
   const [newPrice, setNewPrice] = useState("");
   const [priceError, setPriceError] = useState("");
   const [actionErr, setActionErr] = useState("");
+  const [archiveTarget, setArchiveTarget] = useState<Offering | null>(null);
+  const [archiveReason, setArchiveReason] = useState("");
   const [busyId, setBusyId] = useState("");
   const priceRunning = useRef(false);
   const archiveRunning = useRef(false);
   const priceModalRef = useRef<HTMLDivElement>(null);
   const priceInputRef = useRef<HTMLInputElement>(null);
   const priceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const archiveModalRef = useRef<HTMLDivElement>(null);
+  const archiveInputRef = useRef<HTMLTextAreaElement>(null);
+  const archiveTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!archiveTarget) return;
+    archiveInputRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !archiveRunning.current) {
+        setArchiveTarget(null);
+        setActionErr("");
+        archiveTriggerRef.current?.focus();
+      } else trapTabKey(event, archiveModalRef.current);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [archiveTarget]);
 
   useEffect(() => {
     if (!editingPrice) return;
@@ -1018,7 +1039,9 @@ export function ProdukSubmenuView({
     setActionErr("");
     setBusyId(o.offering_id);
     try {
-      await save(`offerings/${o.offering_id}/${archive ? "archive" : "unarchive"}`, {});
+      await save(`offerings/${o.offering_id}/${archive ? "archive" : "unarchive"}`, { reason: archiveReason.trim() });
+      setArchiveTarget(null);
+      archiveTriggerRef.current?.focus();
       onReload();
     } catch (err) {
       setActionErr(formatUserError(err));
@@ -1173,7 +1196,7 @@ export function ProdukSubmenuView({
                           type="button"
                           className="btn-secondary !px-3 text-xs"
                           disabled={busyId === o.offering_id}
-                          onClick={() => toggleArchive(o, !o.is_archived)}
+                          onClick={(event) => { archiveTriggerRef.current = event.currentTarget; setArchiveReason(""); setActionErr(""); setArchiveTarget(o); }}
                         >
                           {o.is_archived ? <ArchiveRestore size={13} aria-hidden /> : <Archive size={13} aria-hidden />}
                           {o.is_archived ? "Pulihkan" : "Arsipkan"}
@@ -1286,6 +1309,23 @@ export function ProdukSubmenuView({
                 </span>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {archiveTarget && (
+        <div className="modal-backdrop">
+          <div ref={archiveModalRef} role="dialog" aria-modal="true" aria-label={`${archiveTarget.is_archived ? "Pulihkan" : "Arsipkan"} ${archiveTarget.name}`} className="modal-card">
+            <h2>{archiveTarget.is_archived ? "Pulihkan" : "Arsipkan"} — {archiveTarget.name}</h2>
+            <p>Riwayat transaksi tetap tersimpan. Alasan akan dicatat dalam audit.</p>
+            <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); if (archiveReason.trim()) void toggleArchive(archiveTarget, !archiveTarget.is_archived); }}>
+              <label>Alasan<textarea ref={archiveInputRef} required maxLength={500} value={archiveReason} onChange={(event) => setArchiveReason(event.target.value)} /></label>
+              {actionErr && <p role="alert">{actionErr}</p>}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn-secondary" disabled={!!busyId} onClick={() => { setArchiveTarget(null); setActionErr(""); archiveTriggerRef.current?.focus(); }}>Batal</button>
+                <button type="submit" disabled={!!busyId || !archiveReason.trim()}>{archiveTarget.is_archived ? "Pulihkan" : "Arsipkan"}</button>
+              </div>
+            </form>
           </div>
         </div>
       )}

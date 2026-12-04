@@ -66,11 +66,9 @@ import {
   idr,
 } from "./business-submenus";
 import {
-  CommerceStudioView,
   CreativeStudioView,
   IntelligenceStudioView,
   PengaturanView,
-  SocialStudioView,
   type StudioId,
 } from "./other-studios";
 import { BantuanGlossaryDrawer, GLOSSARY, trapTabKey, type GlossaryKey } from "./glossary";
@@ -80,7 +78,6 @@ const Worksheet = dynamic(() => import("./worksheet/editor"), {
   ssr: false,
   loading: () => <p role="status">Memuat editor…</p>,
 });
-const worksheetMedia = "(min-width: 1024px)";
 
 type SessionState = { token: string; actor_id: string; full_name?: string };
 
@@ -91,10 +88,6 @@ const BUSINESS_SUBMENUS: { id: BusinessSubmenu; label: string; icon: typeof Layo
   { id: "penjualan", label: "Penjualan", icon: ShoppingBag },
   { id: "persediaan", label: "Persediaan", icon: Boxes },
   { id: "keuangan", label: "Keuangan", icon: Coins },
-];
-
-const INTEL_SUBMENUS: { id: "ai-review" | "simulasi" | "benchmark"; label: string; icon: typeof Sparkles }[] = [
-  { id: "ai-review", label: "AI Business Review", icon: Sparkles },
   { id: "simulasi", label: "Simulasi Harga & BEP", icon: Calculator },
   { id: "benchmark", label: "Benchmark Harga", icon: TrendingUp },
 ];
@@ -102,11 +95,6 @@ const INTEL_SUBMENUS: { id: "ai-review" | "simulasi" | "benchmark"; label: strin
 const CREATIVE_SUBMENUS: { id: "aset" | "draft"; label: string; icon: typeof Palette }[] = [
   { id: "aset", label: "Aset Visual", icon: Palette },
   { id: "draft", label: "Draft Poster & Copy", icon: Sparkles },
-];
-
-const COMMERCE_SUBMENUS: { id: "katalog" | "kanal"; label: string; icon: typeof Store }[] = [
-  { id: "katalog", label: "Katalog Publik", icon: Globe },
-  { id: "kanal", label: "Kanal Marketplace", icon: Store },
 ];
 
 export default function Studio({
@@ -124,13 +112,11 @@ export default function Studio({
 }) {
   const isWorksheet = destination === "worksheet";
   const { resolvedMode, setMode } = useTheme();
-  const visibleIntelSubmenus = aiEnabled
-    ? INTEL_SUBMENUS
-    : INTEL_SUBMENUS.filter((s) => s.id !== "ai-review");
 
   const [session, setSession] = useState<SessionState>();
   const [pendingOnboarding, setPendingOnboarding] = useState<{ actor_id: string; businessName: string } | null>(null);
   const [ready, setReady] = useState(false);
+  const [sessionError, setSessionError] = useState("");
   const [workspaces, setWorkspaces] = useState<Workspace[]>();
   const [selected, setSelected] = useState("");
   const [activeProfile, setActiveProfile] = useState<WorkspaceProfile | null>(null);
@@ -139,16 +125,11 @@ export default function Studio({
   const [revision, setRevision] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [worksheetAvailable, setWorksheetAvailable] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
 
   const [activeStudio, setActiveStudio] = useState<StudioId>(isWorksheet ? "worksheet" : "business");
   const [businessSub, setBusinessSub] = useState<BusinessSubmenu>("ringkasan");
-  const [intelSub, setIntelSub] = useState<"ai-review" | "simulasi" | "benchmark">(
-    aiEnabled ? "ai-review" : "simulasi",
-  );
   const [creativeSub, setCreativeSub] = useState<"aset" | "draft">("draft");
-  const [commerceSub, setCommerceSub] = useState<"katalog" | "kanal">("katalog");
 
   const [helpOpen, setHelpOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -199,7 +180,7 @@ export default function Studio({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [notifOpen]);
 
-  // Hydrate session from sessionStorage or HttpOnly cookie (/api/auth/session)
+  // Verify the HttpOnly cookie with the server before restoring a session.
   useEffect(() => {
     let mounted = true;
     setCollapsed(sessionStorage.getItem("marketstudio.sidebar") === "collapsed");
@@ -207,15 +188,8 @@ export default function Studio({
       const h = window.location.hash.replace("#", "").toLowerCase();
       if (h === "intelligence") setActiveStudio("intelligence");
       else if (h === "creative") setActiveStudio("creative");
-      else if (h === "commerce") setActiveStudio("commerce");
-      else if (h === "social") setActiveStudio("social");
       else if (h === "pengaturan") setActiveStudio("settings");
     }
-    const media = window.matchMedia(worksheetMedia);
-    const updateMedia = () => setWorksheetAvailable(media.matches);
-    updateMedia();
-    media.addEventListener("change", updateMedia);
-
     const updateOnline = () => setIsOffline(!navigator.onLine);
     updateOnline();
     window.addEventListener("online", updateOnline);
@@ -242,16 +216,8 @@ export default function Studio({
     };
     window.addEventListener("keydown", onKeyDown);
 
-    const stored = sessionStorage.getItem("marketstudio.session");
-    if (stored) {
-      try {
-        setSession(JSON.parse(stored));
-      } catch {
-        sessionStorage.removeItem("marketstudio.session");
-      }
-      setReady(true);
-    } else {
-      api<{
+    // A cached identity is not proof that the server session is still valid.
+    api<{
         item: {
           actor_id: string;
           has_workspace?: boolean;
@@ -273,20 +239,21 @@ export default function Studio({
             actor_id: res.item.actor_id,
             full_name: res.item.full_name,
           };
-          sessionStorage.setItem("marketstudio.session", JSON.stringify(hydrated));
+          sessionStorage.setItem("marketstudio.session", JSON.stringify({ actor_id: hydrated.actor_id, full_name: hydrated.full_name }));
           setSession(hydrated);
         })
-        .catch(() => {
-          // No active cookie session
+        .catch((failure) => {
+          sessionStorage.removeItem("marketstudio.session");
+          if (mounted && !(failure instanceof ApiError && failure.status === 401)) {
+            setSessionError(formatUserError(failure, "Sesi tidak dapat diperiksa. Coba masuk kembali."));
+          }
         })
         .finally(() => {
           if (mounted) setReady(true);
         });
-    }
 
     return () => {
       mounted = false;
-      media.removeEventListener("change", updateMedia);
       window.removeEventListener("online", updateOnline);
       window.removeEventListener("offline", updateOnline);
       window.removeEventListener("keydown", onKeyDown);
@@ -296,8 +263,11 @@ export default function Studio({
   const signOut = useCallback(async () => {
     try {
       await api("auth/logout", session?.token ?? "", {});
-    } catch {
-      // Clear local state regardless
+    } catch (failure) {
+      if (!(failure instanceof ApiError && failure.status === 401)) {
+        setError(formatUserError(failure, "Gagal keluar. Silakan coba lagi."));
+        return;
+      }
     }
     sessionStorage.removeItem("marketstudio.session");
     localStorage.removeItem("marketstudio.session");
@@ -366,19 +336,11 @@ export default function Studio({
       const subLabel = BUSINESS_SUBMENUS.find((s) => s.id === businessSub)?.label ?? "Ringkasan";
       return ["Business Studio", subLabel];
     }
-    if (activeStudio === "intelligence") {
-      const subLabel = visibleIntelSubmenus.find((s) => s.id === intelSub)?.label ?? "Simulasi Harga & BEP";
-      return ["Intelligence Studio", subLabel];
-    }
+    if (activeStudio === "intelligence") return ["Intelligence Studio", "Percakapan"];
     if (activeStudio === "creative") {
       const subLabel = CREATIVE_SUBMENUS.find((s) => s.id === creativeSub)?.label ?? "Draft";
       return ["Creative Studio", subLabel];
     }
-    if (activeStudio === "commerce") {
-      const subLabel = COMMERCE_SUBMENUS.find((s) => s.id === commerceSub)?.label ?? "Katalog";
-      return ["Commerce Studio", subLabel];
-    }
-    if (activeStudio === "social") return ["Social Studio", "Persiapan Konten"];
     return ["Pengaturan", "Workspace & Tema"];
   }
 
@@ -396,6 +358,7 @@ export default function Studio({
         initialMode={pendingOnboarding ? "onboarding" : "login"}
         initialActorId={pendingOnboarding?.actor_id ?? ""}
         initialBusinessName={pendingOnboarding?.businessName ?? ""}
+        initialError={sessionError}
         devAuthEnabled={devAuthEnabled}
         registrationClosed={registrationClosed}
         trialRegistration={trialRegistration}
@@ -547,34 +510,7 @@ export default function Studio({
                 <Sparkles size={18} aria-hidden />
                 <span className="sidebar-label">Intelligence Studio</span>
               </span>
-              {activeStudio === "intelligence" ? (
-                <ChevronDown size={15} className="nav-chevron" aria-hidden />
-              ) : (
-                <ChevronRight size={15} className="nav-chevron" aria-hidden />
-              )}
             </button>
-            {!isWorksheet && activeStudio === "intelligence" && (
-              <div className="sidebar-submenu" role="group" aria-label="Submenu Intelligence Studio">
-                {visibleIntelSubmenus.map((sub) => {
-                  const Icon = sub.icon;
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      className="submenu-link"
-                      aria-current={intelSub === sub.id ? "page" : undefined}
-                      onClick={() => {
-                        setIntelSub(sub.id);
-                        setMobileOpen(false);
-                      }}
-                    >
-                      <Icon size={15} aria-hidden />
-                      <span>{sub.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
           </div>
 
           {/* 3. Spreadsheet Studio (single NavLink, no submenu) */}
@@ -644,79 +580,6 @@ export default function Studio({
             )}
           </div>
 
-          {/* 5. Commerce Studio */}
-          <div className="sidebar-group">
-            <button
-              type="button"
-              aria-label="Commerce Studio"
-              aria-current={activeStudio === "commerce" ? "page" : undefined}
-              className={`nav-link ${activeStudio === "commerce" ? "active-studio" : ""}`}
-              onClick={() => {
-                if (isWorksheet) {
-                  window.location.href = "/#commerce";
-                  return;
-                }
-                setActiveStudio("commerce");
-                setMobileOpen(false);
-              }}
-            >
-              <span className="nav-link-inner">
-                <Store size={18} aria-hidden />
-                <span className="sidebar-label">Commerce Studio</span>
-              </span>
-              {activeStudio === "commerce" ? (
-                <ChevronDown size={15} className="nav-chevron" aria-hidden />
-              ) : (
-                <ChevronRight size={15} className="nav-chevron" aria-hidden />
-              )}
-            </button>
-            {!isWorksheet && activeStudio === "commerce" && (
-              <div className="sidebar-submenu" role="group" aria-label="Submenu Commerce Studio">
-                {COMMERCE_SUBMENUS.map((sub) => {
-                  const Icon = sub.icon;
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      className="submenu-link"
-                      aria-current={commerceSub === sub.id ? "page" : undefined}
-                      onClick={() => {
-                        setCommerceSub(sub.id);
-                        setMobileOpen(false);
-                      }}
-                    >
-                      <Icon size={15} aria-hidden />
-                      <span>{sub.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* 6. Social Studio */}
-          <div className="sidebar-group">
-            <button
-              type="button"
-              aria-label="Social Studio"
-              aria-current={activeStudio === "social" ? "page" : undefined}
-              className={`nav-link ${activeStudio === "social" ? "active-studio" : ""}`}
-              onClick={() => {
-                if (isWorksheet) {
-                  window.location.href = "/#social";
-                  return;
-                }
-                setActiveStudio("social");
-                setMobileOpen(false);
-              }}
-            >
-              <span className="nav-link-inner">
-                <Share2 size={18} aria-hidden />
-                <span className="sidebar-label">Social Studio</span>
-              </span>
-              <ChevronRight size={15} className="nav-chevron" aria-hidden />
-            </button>
-          </div>
         </nav>
 
         {/* Bottom Sidebar: Pengaturan, Bantuan, Usaha Aktif, Profil */}
@@ -897,7 +760,7 @@ export default function Studio({
           </div>
         )}
 
-        <main id="konten" tabIndex={-1} className="studio-main">
+        <main id="konten" tabIndex={-1} className={`studio-main${isWorksheet ? " studio-main-worksheet" : ""}`}>
           {error && (
             <div className="state-box error" role="alert">
               <p className="text-sm font-medium">{error}</p>
@@ -950,13 +813,9 @@ export default function Studio({
             </>
           )}
 
-          {isWorksheet && (!worksheetAvailable || workspaces?.length === 0) ? (
-            <Panel title={worksheetAvailable ? "Siapkan ruang kerja" : "Gunakan layar yang lebih lebar"}>
-              <p className="mb-3 text-sm">
-                {worksheetAvailable
-                  ? "Buat profil usaha di Business Studio untuk memakai lembar kerja."
-                  : "Editor lembar kerja tersedia pada layar dengan lebar minimal 1024 piksel."}
-              </p>
+          {isWorksheet && workspaces?.length === 0 ? (
+            <Panel title="Siapkan ruang kerja">
+              <p className="mb-3 text-sm">Buat profil usaha di Business Studio untuk memakai lembar kerja.</p>
               <Link className="text-link" href="/">
                 <ArrowLeft size={16} aria-hidden />
                 Kembali ke Business Studio
@@ -988,18 +847,18 @@ export default function Studio({
                 isWorksheet={isWorksheet}
                 activeStudio={activeStudio}
                 businessSub={businessSub}
-                intelSub={intelSub}
                 creativeSub={creativeSub}
-                commerceSub={commerceSub}
                 aiEnabled={aiEnabled}
                 onNavigateSubmenu={(sub) => {
                   setActiveStudio("business");
                   setBusinessSub(sub);
                 }}
                 onNavigateStudio={(st, sub) => {
-                  setActiveStudio(st);
-                  if (st === "intelligence" && (sub === "ai-review" || sub === "simulasi" || sub === "benchmark")) {
-                    setIntelSub(!aiEnabled && sub === "ai-review" ? "simulasi" : sub);
+                  if (st === "intelligence" && (sub === "simulasi" || sub === "benchmark")) {
+                    setActiveStudio("business");
+                    setBusinessSub(sub);
+                  } else {
+                    setActiveStudio(st);
                   }
                 }}
                 onProfileSync={(p) => {
@@ -1048,14 +907,6 @@ export default function Studio({
                     setBusinessSub(s.id);
                   },
                 })),
-                ...visibleIntelSubmenus.map((s) => ({
-                  key: `int-${s.id}`,
-                  label: `Intelligence Studio → ${s.label}`,
-                  run: () => {
-                    setActiveStudio("intelligence");
-                    setIntelSub(s.id);
-                  },
-                })),
                 ...CREATIVE_SUBMENUS.map((s) => ({
                   key: `cre-${s.id}`,
                   label: `Creative Studio → ${s.label}`,
@@ -1064,19 +915,6 @@ export default function Studio({
                     setCreativeSub(s.id);
                   },
                 })),
-                ...COMMERCE_SUBMENUS.map((s) => ({
-                  key: `com-${s.id}`,
-                  label: `Commerce Studio → ${s.label}`,
-                  run: () => {
-                    setActiveStudio("commerce");
-                    setCommerceSub(s.id);
-                  },
-                })),
-                {
-                  key: "soc",
-                  label: "Social Studio → Persiapan Konten",
-                  run: () => setActiveStudio("social"),
-                },
                 {
                   key: "wks",
                   label: "Spreadsheet Studio → Lembar Kerja",
@@ -1164,9 +1002,7 @@ function WorkspaceView({
   isWorksheet,
   activeStudio,
   businessSub,
-  intelSub,
   creativeSub,
-  commerceSub,
   aiEnabled = true,
   onNavigateSubmenu,
   onNavigateStudio,
@@ -1182,9 +1018,7 @@ function WorkspaceView({
   isWorksheet: boolean;
   activeStudio: StudioId;
   businessSub: BusinessSubmenu;
-  intelSub: "ai-review" | "simulasi" | "benchmark";
   creativeSub: "aset" | "draft";
-  commerceSub: "katalog" | "kanal";
   aiEnabled?: boolean;
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
   onNavigateStudio: (studio: StudioId, sub?: string) => void;
@@ -1342,7 +1176,7 @@ function WorkspaceView({
   if (activeStudio === "intelligence") {
     return (
       <IntelligenceStudioView
-        submenu={intelSub}
+        submenu="ai-review"
         workspace={workspace}
         actorId={actorId}
         token={token}
@@ -1370,21 +1204,6 @@ function WorkspaceView({
     );
   }
 
-  if (activeStudio === "commerce") {
-    return (
-      <CommerceStudioView
-        submenu={commerceSub}
-        workspace={workspace}
-        token={token}
-        offerings={offerings}
-      />
-    );
-  }
-
-  if (activeStudio === "social") {
-    return <SocialStudioView workspace={workspace} token={token} />;
-  }
-
   if (activeStudio === "settings") {
     return (
       <PengaturanView
@@ -1408,6 +1227,10 @@ function WorkspaceView({
   }
 
   // Business Studio 6 Submenus
+  if (businessSub === "simulasi" || businessSub === "benchmark") {
+    return <IntelligenceStudioView submenu={businessSub} workspace={workspace} actorId={actorId} token={token} offerings={offerings} aiEnabled={aiEnabled} aiReview={aiReview} loadingReview={loadingReview} reviewError={reviewError} onRunAiReview={runAiReview} hasReport={!!report} />;
+  }
+
   if (businessSub === "produk") {
     return (
       <ProdukSubmenuView

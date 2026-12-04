@@ -290,6 +290,13 @@ class TransportParity(unittest.TestCase):
         self.assertEqual(range_res.status_code, 200)
         self.assertEqual(len(range_res.json()["item"]["series"]), 7)
 
+        archive_path = f"/v1/workspaces/{ws_id}/offerings/{off}/archive"
+        restore_path = f"/v1/workspaces/{ws_id}/offerings/{off}/unarchive"
+        self.assertEqual(self.new.post(archive_path, headers=same_origin, json={}).status_code, 422)
+        self.assertEqual(self.new.post(archive_path, headers=same_origin, json={"reason": "Produk dihentikan"}).status_code, 200)
+        self.assertEqual(self.new.post(restore_path, headers=same_origin, json={"reason": " "}).status_code, 422)
+        self.assertEqual(self.new.post(restore_path, headers=same_origin, json={"reason": "Produk kembali"}).status_code, 200)
+
         # 9. Cookie CSRF guard & browser client raw-token suppression + RBAC viewer 403
         csrf_fail = self.new.post(
             f"/v1/workspaces/{ws_id}/offerings",

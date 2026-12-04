@@ -19,6 +19,7 @@ import "@univerjs/preset-sheets-core/lib/index.css";
 import { api, ApiError } from "../client";
 import { useTheme } from "../theme";
 import { buildUniverTheme, UNIVER_PRESET_PALETTES } from "./univer-theme";
+import { csvField } from "./csv";
 import {
   LEGACY_SHEET_ID,
   buildUniverLegacyWorksheet,
@@ -511,10 +512,7 @@ export default function Worksheet({
         const maxCol = colIndices.length ? Math.max(...colIndices) : -1;
         const cols: string[] = [];
         for (let c = 0; c <= maxCol; c++) {
-          const raw = rowObj[String(c)]?.v ?? "";
-          let str = String(raw);
-          if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
-          cols.push(`"${str.replace(/"/g, '""')}"`);
+          cols.push(csvField(rowObj[String(c)]?.v));
         }
         csvRows.push(cols.join(","));
       }
@@ -543,6 +541,11 @@ export default function Worksheet({
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
+      const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+      if (!res.headers.get("content-type")?.toLowerCase().startsWith("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") ||
+          signature.length !== 4 || signature[0] !== 0x50 || signature[1] !== 0x4b || signature[2] !== 0x03 || signature[3] !== 0x04) {
+        throw new Error("Invalid XLSX response");
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

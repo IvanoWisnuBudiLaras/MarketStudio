@@ -147,4 +147,7 @@ test("isolated demo permits only its dedicated upstream prefix", () => {
   withEnv({ MARKETSTUDIO_ENV: "production", VERCEL: "1", MARKETSTUDIO_ISOLATED_DEMO: "1", MARKETSTUDIO_V3_API_URL: "http://api.example.com/marketstudio-demo" }, () => {
     assert.equal(resolveUpstreamApiBaseUrl(), null);
   });
+  withEnv({ MARKETSTUDIO_ENV: "production", VERCEL: "1", MARKETSTUDIO_ISOLATED_DEMO: "1", MARKETSTUDIO_V3_API_URL: "https://api.example.com" }, () => {
+    assert.equal(resolveUpstreamApiBaseUrl(), null);
+  });
 });

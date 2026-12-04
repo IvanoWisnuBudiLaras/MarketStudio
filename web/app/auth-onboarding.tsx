@@ -33,6 +33,7 @@ interface AuthOnboardingProps {
   initialMode?: AuthMode;
   initialActorId?: string;
   initialBusinessName?: string;
+  initialError?: string;
   devAuthEnabled?: boolean;
   registrationClosed?: boolean;
   trialRegistration?: boolean;
@@ -43,6 +44,7 @@ export function AuthOnboardingModal({
   initialMode = "login",
   initialActorId = "",
   initialBusinessName = "",
+  initialError = "",
   devAuthEnabled = true,
   registrationClosed = false,
   trialRegistration = false,
@@ -52,7 +54,7 @@ export function AuthOnboardingModal({
   const running = useRef(false);
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialError);
   const [success, setSuccess] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
 

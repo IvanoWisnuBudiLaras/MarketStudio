@@ -370,7 +370,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
             if m_archive:
                 actor_id = self._require_actor()
                 ws_id, off_id = m_archive.group(1), m_archive.group(2)
-                item = self.service.archive_offering(ws_id, off_id, actor_id, actor=actor_id)
+                item = self.service.archive_offering(ws_id, off_id, actor_id, actor=actor_id, reason=self._read_json_body().get("reason"))
                 self._send_json(200, {"item": item, "request_id": request_id})
                 return
 
@@ -378,7 +378,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
             if m_unarchive:
                 actor_id = self._require_actor()
                 ws_id, off_id = m_unarchive.group(1), m_unarchive.group(2)
-                item = self.service.unarchive_offering(ws_id, off_id, actor_id, actor=actor_id)
+                item = self.service.unarchive_offering(ws_id, off_id, actor_id, actor=actor_id, reason=self._read_json_body().get("reason"))
                 self._send_json(200, {"item": item, "request_id": request_id})
                 return
 

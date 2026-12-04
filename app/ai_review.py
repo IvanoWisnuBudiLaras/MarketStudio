@@ -427,7 +427,7 @@ def call_9router_json(
 ) -> tuple[Any, str | None]:
     if is_public_mode():
         return None, "ai_public_disabled"
-    target_url, is_private = _resolve_9router_endpoint() if url is None else (url, True)
+    target_url, is_private = _resolve_9router_endpoint() if url is None else (url, is_loopback_9router_url(url))
     if not is_private:
         return None, "provider_error"
 
@@ -460,8 +460,11 @@ def call_9router_json(
         headers=headers,
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-            raw_text = resp.read().decode("utf-8")
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=timeout_seconds) as resp:
+            raw = resp.read(1_048_577)
+            if len(raw) > 1_048_576:
+                return None, "provider_error"
+            raw_text = raw.decode("utf-8")
         parsed = json.loads(raw_text)
         content = parsed["choices"][0]["message"]["content"]
         cleaned_content = _extract_json_text(content)
@@ -531,8 +534,11 @@ def call_gemini_json(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-            raw_text = resp.read().decode("utf-8")
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout_seconds) as resp:
+            raw = resp.read(1_048_577)
+            if len(raw) > 1_048_576:
+                return None, "provider_error"
+            raw_text = raw.decode("utf-8")
         parsed = json.loads(raw_text)
         text = parsed["candidates"][0]["content"]["parts"][0]["text"]
         return json.loads(text), None

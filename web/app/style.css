@@ -23,7 +23,7 @@
   --sidebar-muted: #93B4C4;
   --sidebar-bg-elevated: rgba(255, 255, 255, 0.08);
   --sidebar-border: rgba(255, 255, 255, 0.12);
-  --sidebar-active-bg: #167D8D;
+  --sidebar-active-bg: #126B79;
   --sidebar-submenu-bg: rgba(22, 125, 141, 0.18);
   --sidebar-submenu-active-bg: #E7F4F5;
   --sidebar-submenu-active-text: #071B2B;
@@ -669,6 +669,7 @@ button.icon-btn:hover:not(:disabled) {
 }
 .bento-grid-12 > * { min-width: 0; }
 .studio-main { display: grid; gap: 20px; width: 100%; max-width: 1400px; margin-inline: auto; padding: 22px 24px 48px; min-width: 0; }
+.studio-main-worksheet { max-width: none; padding: 8px; }
 .studio-main > * { min-width: 0; }
 .col-span-12 { grid-column: span 12 / span 12; }
 .col-span-8 { grid-column: span 8 / span 8; }
@@ -1314,8 +1315,8 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
 
 @media (min-width: 1024px) {
   .mobile-menu-btn { display: none !important; }
-  .app-shell { display: grid; grid-template-columns: 256px minmax(0, 1fr); }
-  .app-shell[data-collapsed="true"] { grid-template-columns: 68px minmax(0, 1fr); }
+  .app-shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+  .app-shell[data-collapsed="true"] { grid-template-columns: 56px minmax(0, 1fr); }
   .sidebar { position: sticky; top: 0; align-self: start; height: 100dvh; }
   [data-collapsed="true"] .sidebar { padding-inline: 8px; }
   [data-collapsed="true"] .sidebar-logo-lockup { display: none !important; }
@@ -1719,4 +1720,15 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
   [data-theme-preset="pastel-bloom"] .kpi-card:hover {
     transform: none;
   }
+}
+
+/* Local-only design surface: no product sessions or backend access. */
+.preview-banner { padding: 10px 20px; background: var(--info-bg); color: var(--info-text); border-bottom: 1px solid var(--info-border); font-size: 13px; }
+.preview-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.preview-summary p { color: var(--text-muted); margin: 0; }
+.preview-wide { grid-column: 1 / -1; }
+@media (max-width: 1023px) {
+  .preview-sidebar { position: static; transform: none; width: auto; height: auto; }
+  .preview-sidebar .sidebar-nav { display: flex; flex-wrap: wrap; }
+  .preview-sidebar .sidebar-submenu { display: flex; flex-wrap: wrap; }
 }

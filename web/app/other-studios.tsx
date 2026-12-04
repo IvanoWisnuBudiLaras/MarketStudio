@@ -35,8 +35,6 @@ export type StudioId =
   | "intelligence"
   | "worksheet"
   | "creative"
-  | "commerce"
-  | "social"
   | "settings";
 
 export function IntelligenceStudioView({
@@ -102,7 +100,7 @@ export function IntelligenceStudioView({
     if (offerings.length && !benchOfferingId) setBenchOfferingId(offerings[0].offering_id);
   }, [offerings, simOfferingId, benchOfferingId]);
 
-  const effectiveSubmenu = !aiEnabled && submenu === "ai-review" ? "simulasi" : submenu;
+  const effectiveSubmenu = submenu;
 
   useEffect(() => {
     if (effectiveSubmenu !== "benchmark") return;
@@ -162,14 +160,9 @@ export function IntelligenceStudioView({
 
   return (
     <div className="grid gap-5">
-      <div>
-        <h1 className="m-0">Intelligence Studio</h1>
-        <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-          {aiEnabled
-            ? "Analisis AI berbasis fakta transaksi, simulasi harga & BEP, serta pembanding harga pasar (read-only)."
-            : "Simulasi harga & BEP serta pembanding harga pasar berbasis fakta transaksi (read-only)."}
-        </p>
-      </div>
+      {!aiEnabled && effectiveSubmenu === "ai-review" && (
+        <p role="status" className="text-sm text-[var(--text-muted)]">AI belum tersedia pada lingkungan ini.</p>
+      )}
 
       {aiEnabled && effectiveSubmenu === "ai-review" && (
         <IntelligenceWorkspace
@@ -416,13 +409,6 @@ export function CreativeStudioView({
 
   return (
     <div className="grid gap-5">
-      <div>
-        <h1 className="m-0">Creative Studio</h1>
-        <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-          Kelola aset berlisensi dan draft poster/caption promosi yang terhubung langsung dengan katalog Business Studio.
-        </p>
-      </div>
-
       {error && <p role="alert" className="auth-alert error">{error}</p>}
 
       {submenu === "aset" ? (

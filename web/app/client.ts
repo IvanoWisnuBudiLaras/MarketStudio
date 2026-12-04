@@ -255,9 +255,7 @@ export async function api<T>(
   try {
     data = await response.json();
   } catch {
-    if (!response.ok) {
-      throw new ApiError(response.status, formatUserError(new ApiError(response.status, "")), "http_error");
-    }
+    throw new ApiError(response.status || 502, "Respons server tidak valid. Coba lagi.", "invalid_response");
   }
   if (!response.ok) {
     const fieldErrors = data.field_errors ?? {};

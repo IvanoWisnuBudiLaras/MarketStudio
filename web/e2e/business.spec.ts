@@ -292,17 +292,12 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
         await page.getByRole("button", { name: "Ringkasan", exact: true }).first().evaluate((el) => (el as HTMLElement).click());
       }
       await page.goto(`${origin}/worksheet`);
-      if (width >= 1024) {
-        await expect(worksheetCanvas).toBeVisible();
-      } else {
-        await expect(page.getByText(/lebar minimal 1024 piksel/)).toBeVisible();
-        await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
-        await expect(page.getByLabel("Editor lembar kerja")).toHaveCount(0);
-      }
+      await expect(worksheetCanvas).toBeVisible();
+      await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await page.screenshot({ path: testInfo.outputPath(`worksheet-${width}.png`), fullPage: true });
-      if (width >= 1024) await openBusiness();
-      else await page.getByRole("link", { name: "Kembali ke Business Studio" }).click();
+      if (width < 1024) await page.getByRole("button", { name: "Buka menu navigasi" }).click();
+      await openBusiness();
       await values();
     }
 

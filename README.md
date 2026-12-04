@@ -2,7 +2,13 @@
 
 **Status:** working knowledge base; bukan release aplikasi. **Bahasa:** Indonesia dengan English technical terminology. **Entry point:** START_CODEX.md.
 
-MarketStudio adalah satu platform AI Business Operating System dengan arah jangka panjang AI Entrepreneurship Platform. Enam studio berbagi workspace dan data, bukan enam aplikasi independen. Tujuannya membantu usaha barang, jasa dan hybrid memahami kondisi usaha, mengelola operasi, merencanakan pertumbuhan dan menjangkau pasar.
+MarketStudio adalah satu platform AI Business Operating System dengan arah jangka panjang AI Entrepreneurship Platform. Visi enam produk berbagi workspace dan data; navigasi aktif saat ini terdiri dari Business, Intelligence, Spreadsheet, dan Creative Studio. Tujuannya membantu usaha barang, jasa dan hybrid memahami kondisi usaha, mengelola operasi, merencanakan pertumbuhan dan menjangkau pasar.
+
+## Pratinjau desain lokal
+
+Setelah `npm ci` di direktori `web`, jalankan `MARKETSTUDIO_ENV=development MARKETSTUDIO_DESIGN_PREVIEW=1 npm run dev -- --hostname 127.0.0.1` dan buka `/design-preview`. Pratinjau ini terpisah dari sesi pengguna, tidak terhubung ke backend, dan formulirnya tidak menyimpan data. Rute dinonaktifkan secara default dan pada Vercel atau mode publik. Pratinjau masih merupakan kerangka halaman, bukan pengganti seluruh alur aplikasi.
+
+Endpoint arsip dan pemulihan produk memerlukan body JSON `{"reason":"..."}` (1–500 karakter setelah dipangkas); alasan disimpan pada audit. Perubahan ini memerlukan pembaruan klien dan backend yang terkoordinasi saat deployment.
 
 ## Peta baca
 - AGENTS.md: aturan eksekusi dan prioritas sumber.

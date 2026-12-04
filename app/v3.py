@@ -32,7 +32,7 @@ from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
 from app.mailer import SmtpConfig, resolve_registration_mode, resolve_smtp_config
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
-from app.workbook import ensure_workbook_table, register_workbook_routes
+from app.workbook import LINKED_SHEET_DEFS, MAX_COLUMNS, MAX_CUSTOM_SHEETS, MAX_ROWS, ensure_workbook_table, register_workbook_routes
 
 
 class Item(BaseModel):
@@ -848,16 +848,16 @@ def save_offering_pricing(request: Request, workspace_id: str, offering_id: str,
 
 
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/archive", response_model=Item, status_code=200)
-def archive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+def archive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     _require_write_role(request.app.state.service, workspace_id, principal)
-    result = request.app.state.service.archive_offering(workspace_id, offering_id, principal, actor=principal)
+    result = request.app.state.service.archive_offering(workspace_id, offering_id, principal, actor=principal, reason=data.get("reason"))
     return reply(request, 200, item=result)
 
 
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/unarchive", response_model=Item, status_code=200)
-def unarchive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+def unarchive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     _require_write_role(request.app.state.service, workspace_id, principal)
-    result = request.app.state.service.unarchive_offering(workspace_id, offering_id, principal, actor=principal)
+    result = request.app.state.service.unarchive_offering(workspace_id, offering_id, principal, actor=principal, reason=data.get("reason"))
     return reply(request, 200, item=result)
 
 
@@ -1436,7 +1436,7 @@ register_workbook_routes(app, actor, payload, reply, body_schema, Item)
 
 
 @app.post("/v1/workspaces/{workspace_id}/worksheet/export")
-async def export_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor)):
+async def export_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     import io, zipfile
     from xml.sax.saxutils import escape as xml_escape
     from fastapi.responses import Response
@@ -1445,13 +1445,26 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
     with service._tx() as conn:
         service._assert_workspace_access(conn, workspace_id, principal)
 
-    data = await request.json()
     snapshot = data.get("snapshot") if isinstance(data, dict) else None
     sheets_map = snapshot.get("sheets") if isinstance(snapshot, dict) else None
     if not isinstance(sheets_map, dict) or not sheets_map:
         raise DomainError(422, "invalid_worksheet", "Snapshot workbook tidak valid.")
 
+    if len(sheets_map) > MAX_CUSTOM_SHEETS + len(LINKED_SHEET_DEFS):
+        raise DomainError(422, "invalid_worksheet", "Jumlah sheet melebihi batas.")
+    for sheet in sheets_map.values():
+        if not isinstance(sheet, dict) or not isinstance(sheet.get("cellData", {}), dict):
+            raise DomainError(422, "invalid_worksheet", "Struktur sheet tidak valid.")
+        for row_key, row in sheet.get("cellData", {}).items():
+            if not isinstance(row_key, str) or not row_key.isascii() or not row_key.isdigit() or len(row_key) > 3 or int(row_key) >= MAX_ROWS or not isinstance(row, dict):
+                raise DomainError(422, "invalid_worksheet", "Baris sheet di luar batas.")
+            for col_key, cell in row.items():
+                if not isinstance(col_key, str) or not col_key.isascii() or not col_key.isdigit() or len(col_key) > 2 or int(col_key) >= MAX_COLUMNS or not isinstance(cell, dict):
+                    raise DomainError(422, "invalid_worksheet", "Kolom sheet di luar batas.")
+
     order = snapshot.get("sheetOrder") if isinstance(snapshot.get("sheetOrder"), list) else list(sheets_map.keys())
+    if any(not isinstance(sid, str) for sid in order) or len(order) > MAX_CUSTOM_SHEETS + len(LINKED_SHEET_DEFS):
+        raise DomainError(422, "invalid_worksheet", "Urutan sheet tidak valid.")
     sheet_ids = [sid for sid in order if sid in sheets_map] or list(sheets_map.keys())
 
     def col_letter(idx: int) -> str:
@@ -1475,7 +1488,7 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
         wb_rels = []
         for s_idx, sid in enumerate(sheet_ids, start=1):
             sh = sheets_map[sid] or {}
-            sname = xml_escape(str(sh.get("name") or f"Sheet{s_idx}")[:31])
+            sname = xml_escape(str(sh.get("name") or f"Sheet{s_idx}")[:31], {'"': '&quot;'})
             wb_sheets.append(f'<sheet name="{sname}" sheetId="{s_idx}" r:id="rId{s_idx}"/>')
             wb_rels.append(f'<Relationship Id="rId{s_idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{s_idx}.xml"/>')
             content_types.append(f'<Override PartName="/xl/worksheets/sheet{s_idx}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')

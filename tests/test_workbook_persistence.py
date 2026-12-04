@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import io
 import os
 import secrets
 import tempfile
 import unittest
+import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
@@ -82,6 +85,26 @@ class WorkbookPersistenceTest(unittest.TestCase):
                 )
                 for tbl in tables
             }
+
+    def test_export_escapes_sheet_name_bounds_body_and_checks_tenant(self) -> None:
+        headers_a = self._headers_for("tenant_a")
+        headers_b = self._headers_for("tenant_b")
+        workspace = self._create_workspace(headers_a, "Ekspor")
+        path = f"/v1/workspaces/{workspace}/worksheet/export"
+        payload = {"snapshot": {"sheetOrder": ["a"], "sheets": {"a": {"name": 'Nama " & <tes>', "cellData": {}}}}}
+        self.assertEqual(self.client.post(path, headers=headers_b, json=payload).status_code, 404)
+        response = self.client.post(path, headers=headers_a, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            root = ET.fromstring(archive.read("xl/workbook.xml"))
+        sheet = root.find(".//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet")
+        self.assertIsNotNone(sheet)
+        self.assertEqual(sheet.attrib["name"], 'Nama " & <tes>')
+        for cell_data in ({"500": {"0": {"v": "x"}}}, {"0": {"52": {"v": "x"}}}, {"9" * 5000: {}}):
+            bad = {"snapshot": {"sheetOrder": ["a"], "sheets": {"a": {"name": "A", "cellData": cell_data}}}}
+            self.assertEqual(self.client.post(path, headers=headers_a, json=bad).status_code, 422)
+        too_large = {"snapshot": {"sheets": {}, "padding": "x" * 1_048_577}}
+        self.assertEqual(self.client.post(path, headers=headers_a, json=too_large).status_code, 400)
 
     def test_two_tenants_isolation_and_authorization(self) -> None:
         headers_a = self._headers_for("tenant_a")
@@ -750,6 +773,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
             self.client.post(
                 f"/v1/workspaces/{ws_a}/offerings/{svc_open_id}/archive",
                 headers=headers_a,
+                json={"reason": "Tidak lagi dijual"},
             ).status_code,
             200,
         )

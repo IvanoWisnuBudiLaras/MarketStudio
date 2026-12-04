@@ -17,6 +17,7 @@ class OfferingPricingTest(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.db_path = str(Path(directory) / "test_pricing.sqlite3")
         server = create_server(port=0, db_path=self.db_path)
+        self.service = server.service
         self.addCleanup(server.server_close)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -304,11 +305,18 @@ class OfferingPricingTest(unittest.TestCase):
         self.assertEqual(past_sale["total_revenue_idr"], 10000)
 
         # 1. Archive offering
+        self.service.add_membership(self.ws_a, "actor_b", role="viewer")
+        self.request("POST", f"/v1/workspaces/{self.ws_a}/offerings/{off_id}/archive", 403, self.token_b, {"reason": "Tidak berwenang"})
+        self.request("POST", f"/v1/workspaces/{self.ws_a}/offerings/{off_id}/unarchive", 403, self.token_b, {"reason": "Tidak berwenang"})
+        self.request("POST", f"/v1/workspaces/{self.ws_a}/offerings/{off_id}/archive", 422, self.token_a, {"reason": "  "})
+        self.request("POST", f"/v1/workspaces/{self.ws_a}/offerings/{off_id}/archive", 422, self.token_a, {"reason": "x" * 501})
+        self.request("POST", f"/v1/workspaces/{self.ws_a}/offerings/{off_id}/archive", 422, self.token_a, {"reason": 42})
         archived = self.request(
             "POST",
             f"/v1/workspaces/{self.ws_a}/offerings/{off_id}/archive",
             200,
             self.token_a,
+            {"reason": "Tidak lagi dijual"},
         )["item"]
         self.assertTrue(archived["is_archived"])
         self.assertIsNotNone(archived["archived_at"])
@@ -364,15 +372,21 @@ class OfferingPricingTest(unittest.TestCase):
         self.assertEqual(drill_sale["lines"][0]["unit"], "gelas")
 
         # 6. Unarchive offering
+        self.request("POST", f"/v1/workspaces/{self.ws_a}/offerings/{off_id}/unarchive", 422, self.token_a, {})
         unarchived = self.request(
             "POST",
             f"/v1/workspaces/{self.ws_a}/offerings/{off_id}/unarchive",
             200,
             self.token_a,
+            {"reason": "Dijual kembali"},
         )["item"]
         self.assertFalse(unarchived["is_archived"])
         self.assertIsNone(unarchived["archived_at"])
         self.assertEqual(unarchived["status"], "active")
+        with db_transaction(self.db_path) as conn:
+            events = conn.execute("SELECT action, payload_json FROM audit_events WHERE entity_id = ? AND action IN (?, ?) ORDER BY created_at, rowid", (off_id, "offering.archived", "offering.unarchived")).fetchall()
+            reasons = {row["action"]: json.loads(row["payload_json"])["reason"] for row in events}
+        self.assertEqual(reasons, {"offering.archived": "Tidak lagi dijual", "offering.unarchived": "Dijual kembali"})
 
         # 7. New sale works again after unarchiving
         new_sale = self.request(

@@ -602,7 +602,7 @@ class HistoricalPricingInvarianceTest(unittest.TestCase):
         self.assertEqual(sale2["total_revenue_idr"], 31000)
 
         # Archive Sabun Mandi
-        self.request("POST", f"/v1/workspaces/{self.ws_id}/offerings/{off_a_id}/archive", 200, self.token)
+        self.request("POST", f"/v1/workspaces/{self.ws_id}/offerings/{off_a_id}/archive", 200, self.token, {"reason": "Tidak lagi dijual"})
 
         # Verifikasi bahwa Sale 1 dan Sale 2 tetap tidak berubah di DB
         with db_transaction(self.db_path) as conn:

@@ -268,6 +268,22 @@ export function IntelligenceWorkspace({
 
       {activeArtifactTab ? (
         <div className="min-h-[360px] min-w-0">
+          {activeArtifactTab.type === "diagram" && (
+            <label className="mb-3">
+              Sumber diagram Mermaid
+              <textarea
+                maxLength={8000}
+                rows={5}
+                value={typeof activeArtifactTab.data?.source === "string" ? activeArtifactTab.data.source : ""}
+                onChange={(event) => {
+                  const source = event.target.value;
+                  setTabs((previous) => previous.map((tab) =>
+                    tab.id === activeArtifactTab.id ? { ...tab, data: { ...tab.data, source } } : tab,
+                  ));
+                }}
+              />
+            </label>
+          )}
           <WorkspaceComponentRenderer tab={activeArtifactTab} />
         </div>
       ) : (
