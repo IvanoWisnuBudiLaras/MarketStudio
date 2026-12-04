@@ -402,6 +402,13 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await page.getByRole("button", { name: "Ringkasan" }).first().click();
     await expect(page.getByText(/Rp\s?50\.000/).first()).toBeVisible();
+    // Unknown HPP/profit must not be drawn as zero; inventory must not show a cash-flow trend.
+    const profitCard = page.locator(".kpi-card").filter({ has: page.getByText("Laba Kotor", { exact: true }) });
+    const stockCard = page.locator(".kpi-card").filter({ has: page.getByText("Persediaan", { exact: true }) });
+    await expect(profitCard.locator("polyline")).toHaveCount(0);
+    await expect(stockCard.locator("polyline")).toHaveCount(0);
+    await page.getByRole("tab", { name: "Laba Kotor" }).click();
+    await expect(page.getByText("Sebagian laba kotor belum tersedia karena HPP belum diketahui.")).toBeVisible();
 
     const dateInput = page.locator('input[type="date"]').first();
     const todayDate = await dateInput.inputValue();

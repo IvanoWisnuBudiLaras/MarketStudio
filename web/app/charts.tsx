@@ -37,7 +37,8 @@ export function MiniSparkline({
   values: number[];
   tone?: "brand" | "teal" | "danger" | "warning";
 }) {
-  const safe = values.length >= 2 ? values : [0, ...values, 0];
+  if (values.length < 2) return null;
+  const safe = values;
   const min = Math.min(...safe);
   const max = Math.max(...safe);
   const span = max - min || 1;
@@ -113,9 +114,10 @@ export function SalesTrendChart({
   const chartData = series.map((p) => ({
     ...p,
     label: shortDate(p.date),
-    value: metric === "revenue" ? p.revenue_idr : (p.gross_profit_idr ?? 0),
+    value: metric === "revenue" ? p.revenue_idr : p.gross_profit_idr,
   }));
-  const hasAny = chartData.some((d) => d.value !== 0);
+  const hasAny = series.some((point) => point.sales_count > 0 || point.revenue_idr !== 0);
+  const hasMissingProfit = metric === "gross_profit" && series.some((point) => point.gross_profit_idr === null);
 
   return (
     <div className="bento-card chart-card">
@@ -151,6 +153,7 @@ export function SalesTrendChart({
         </div>
       </div>
 
+      {hasMissingProfit && <p role="status" className="text-xs text-[var(--text-muted)]">Sebagian laba kotor belum tersedia karena HPP belum diketahui.</p>}
       {!hasAny ? (
         <div className="chart-empty">
           <p className="text-sm font-semibold text-[var(--text-primary)]">Belum ada data penjualan pada periode ini</p>
@@ -187,7 +190,7 @@ export function SalesTrendChart({
                 width={52}
               />
               <Tooltip
-                formatter={(val) => [idrFull(Number(val ?? 0)), metric === "revenue" ? "Omzet" : "Laba Kotor"]}
+                formatter={(val) => [val == null ? "Belum tersedia" : idrFull(Number(val)), metric === "revenue" ? "Omzet" : "Laba Kotor"]}
                 contentStyle={{
                   backgroundColor: "var(--tooltip-bg)",
                   borderColor: "var(--border)",

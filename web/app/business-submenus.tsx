@@ -480,9 +480,10 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         )
       : "—";
 
-  const sparkRev = rangeReport?.series.map((s) => s.revenue_idr) ?? [0, 0];
-  const sparkProfit = rangeReport?.series.map((s) => s.gross_profit_idr ?? 0) ?? [0, 0];
-  const sparkCash = rangeReport?.series.map((s) => s.net_cash_flow_idr) ?? [0, 0];
+  const sparkRev = rangeReport?.series.map((s) => s.revenue_idr) ?? [];
+  const sparkProfit = rangeReport?.series.every((s) => s.gross_profit_idr !== null)
+    ? rangeReport.series.map((s) => s.gross_profit_idr as number)
+    : [];
 
   const [selectedOfferingId, setSelectedOfferingId] = useState<string | null>(null);
   const selectedOffering = offerings.find((o) => o.offering_id === selectedOfferingId) ?? null;
@@ -566,7 +567,8 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         </div>
       </div>
 
-      {/* Row 1: 4 Equal KPI Cards */}
+      {/* Daily financial metrics; the range selector above applies to trend charts. */}
+      {report && !reportError && <p className="text-xs text-[var(--text-muted)] m-0">Angka harian: {report.period.date} ({report.period.timezone}). Pilihan periode berlaku untuk grafik tren.</p>}
       {loadingReport && !report ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" aria-busy="true">
           <p role="status" className="sr-only">Memuat laporan…</p>
@@ -601,7 +603,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                 <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--danger-bg)] text-[var(--danger-text)]">
                   <ShoppingBag size={18} aria-hidden />
                 </span>
-                <MiniSparkline values={rangeReport?.series.map((s) => s.cash_out_idr) ?? [0, 0]} tone="danger" />
+                <MiniSparkline values={rangeReport?.series.map((s) => s.cash_out_idr) ?? []} tone="danger" />
               </div>
               <dt className="kpi-label-row">Pengeluaran</dt>
               <dd className="kpi-value tabular-nums">{idr(report.cash_out_idr)}</dd>
@@ -612,7 +614,6 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                 <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--success-bg)] text-[var(--success-text)]">
                   <Boxes size={18} aria-hidden />
                 </span>
-                <MiniSparkline values={sparkCash} tone="teal" />
               </div>
               <dt className="kpi-label-row">Persediaan <HelpTip term="Persediaan" /></dt>
               <dd className="kpi-value tabular-nums">
