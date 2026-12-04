@@ -734,8 +734,8 @@ export function AuthOnboardingModal({
 
               <div className="auth-field">
                 <div className="field-split">
-                  <label htmlFor="reg-npwp">NPWP (opsional, 15 atau 16 digit)</label>
-                  <span className="field-hint">Validasi format lokal</span>
+                  <label htmlFor="reg-npwp">NPWP (15 atau 16 Digit)</label>
+                  <span className="field-hint">Opsional · validasi format lokal</span>
                 </div>
                 <div className="input-wrap">
                   <FileText size={17} className="input-icon" aria-hidden />
