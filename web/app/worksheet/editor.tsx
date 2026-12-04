@@ -85,6 +85,7 @@ export default function Worksheet({
   const [fullscreen, setFullscreen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  const [unavailableSheets, setUnavailableSheets] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [saveState, setSaveState] = useState<SpreadsheetSaveState>("idle");
@@ -185,6 +186,7 @@ export default function Worksheet({
     hostRef.current?.append(container);
 
     setReady(false);
+    setUnavailableSheets([]);
     setConflict(false);
     setConfirmSwitch(null);
     setLegacyProbeError("");
@@ -264,6 +266,7 @@ export default function Worksheet({
         throw wbResult.reason;
       }
       const { item } = wbResult.value;
+      setUnavailableSheets((item.linked_sheets ?? []).filter((sheet) => !sheet.materialized).map((sheet) => sheet.name));
       if (legacyProbe.status === "fulfilled") {
         setHasLegacy(hasLegacyWorksheetCells(legacyProbe.value.item?.cells));
         setLegacyProbeError("");
@@ -673,6 +676,12 @@ export default function Worksheet({
           />
         </div>
       </div>
+
+      {ready && !isLegacyMode && unavailableSheets.length > 0 && (
+        <p role="status" className="m-0 px-3 py-1.5 text-xs text-[var(--text-muted)]">
+          Data sheet {unavailableSheets.join(", ")} belum terhubung; header tidak menunjukkan stok atau keuangan aktual.
+        </p>
+      )}
 
       {notice && (
         <div

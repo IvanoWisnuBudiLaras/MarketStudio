@@ -72,6 +72,7 @@ jobs:
           node --test tests/runtime-mode.test.mjs
           node --test tests/artifact-schema.test.mjs
           node --test tests/csv.test.mjs
+          node --test tests/workbook-presentation.test.mjs
           if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
             sudo sed -i 's|azure.archive.ubuntu.com|archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources
           fi

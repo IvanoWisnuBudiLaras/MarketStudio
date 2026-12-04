@@ -158,6 +158,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect(page.locator('p[role="alert"]')).toContainText("Gagal memuat sementara.");
     await page.getByRole("button", { name: "Muat ulang lembar kerja" }).click();
     await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
+    await expect(page.getByText("Data sheet Persediaan, Keuangan belum terhubung; header tidak menunjukkan stok atau keuangan aktual.")).toBeVisible();
     const editorRegion = page.getByLabel("Editor lembar kerja");
     const worksheetCanvas = editorRegion.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     await expect(worksheetCanvas).toBeVisible();

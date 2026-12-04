@@ -265,6 +265,18 @@ function buildHeaderCells(columns: string[]): Record<string, Record<string, ICel
   return { "0": row0 };
 }
 
+/** Apply presentation only; keep every authoritative value and coordinate unchanged. */
+function styleLinkedHeaders(cells: Record<number, Record<number, ICellData>>): Record<number, Record<number, ICellData>> {
+  const header = cells[0];
+  if (!header) return cells;
+  const styled: Record<number, ICellData> = {};
+  for (const [column, cell] of Object.entries(header)) {
+    const existing = cell.s && typeof cell.s === "object" ? cell.s : {};
+    styled[Number(column)] = { ...cell, s: { ...existing, bl: 1, bg: { rgb: "#DCEFF1" }, cl: { rgb: "#102E3B" } } };
+  }
+  return { ...cells, 0: styled };
+}
+
 export function getFirstCustomSheetId(doc: WorkbookDocumentResponse): string | null {
   const linkedIds = collectLinkedSheetIds(doc);
   for (const sid of doc.workbook?.sheetOrder ?? []) {
@@ -304,7 +316,8 @@ export function buildUniverWorkbookFromResponse(
       rowCount: linked.rowCount ?? 20,
       columnCount: Math.max(linked.columnCount ?? 0, linked.columns?.length ?? 0, 6),
       ...(options?.tabColors?.linkedTab ? { tabColor: options.tabColors.linkedTab } : {}),
-      cellData,
+      cellData: styleLinkedHeaders(cellData),
+      freeze: { xSplit: 0, ySplit: 1, startRow: 1, startColumn: 0 },
     };
   }
 
