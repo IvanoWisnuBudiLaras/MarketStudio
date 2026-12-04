@@ -86,7 +86,15 @@ export default function DesignPreview() {
             {(dialog === "Pembelian" || dialog === "Penjualan") && <><label>Produk<select defaultValue=""><option value="">Belum ada produk</option></select></label><label>Jumlah<input type="number" min="0" /></label></>}
             {(dialog === "Simulasi Harga & BEP" || dialog === "Benchmark Harga") && <label>Harga (Rp)<input type="number" min="0" /></label>}
             {dialog === "intelligence" && <label>Pertanyaan<textarea rows={3} /></label>}
-            {dialog === "creative" && <><label>Brief konten<textarea rows={3} /></label><label>Platform<select><option>Instagram</option><option>TikTok</option><option>Lainnya</option></select></label></>}
+            {dialog === "creative" && <>
+              <label>Produk terkait (opsional)<select><option>Belum ada produk</option></select></label>
+              <label>Brief konten<textarea rows={3} /></label>
+              <label>Tujuan promosi<input /></label>
+              <label>Platform<select><option>Instagram</option><option>TikTok</option><option>Lainnya</option></select></label>
+              <label>Gaya visual<select><option>Natural</option><option>Minimalis</option><option>Ceria</option></select></label>
+              <label>Rasio gambar<select><option>1:1</option><option>4:5</option><option>9:16</option><option>16:9</option></select></label>
+              <label>Tone caption<select><option>Ramah</option><option>Informatif</option><option>Profesional</option></select></label>
+            </>}
             <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => { setDialog(""); triggerRef.current?.focus(); }}>Batal</button><button type="submit">Lanjutkan</button></div>
           </form>
         </div>

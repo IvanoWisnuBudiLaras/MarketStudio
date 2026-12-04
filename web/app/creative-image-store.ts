@@ -17,6 +17,8 @@ export type StoredCreativeImage = {
   sha256: string;
   dataUrl: string;
   createdAt: string;
+  archived?: boolean;
+  archiveHistory?: { action: "archive" | "restore"; reason: string; at: string }[];
 };
 
 const DB_NAME = "marketstudio_creative_artifacts";
@@ -104,27 +106,38 @@ export async function saveCreativeImage(record: StoredCreativeImage): Promise<St
   }
 }
 
-export async function deleteCreativeImage(
+export async function setCreativeImageArchived(
   id: string,
   accountId: string,
   workspaceId: string,
-): Promise<void> {
-  if (!id || !accountId || !workspaceId) return;
+  archived: boolean,
+  reason: string,
+): Promise<StoredCreativeImage> {
+  const cleanReason = reason.trim();
+  if (!id || !accountId || !workspaceId || !cleanReason || cleanReason.length > 500) {
+    throw new Error("Alasan wajib diisi, maksimal 500 karakter.");
+  }
   const db = await openImageDb();
   try {
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<StoredCreativeImage>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
+      let updated: StoredCreativeImage | undefined;
       const getReq = store.get(id);
       getReq.onsuccess = () => {
         const existing = getReq.result as StoredCreativeImage | undefined;
-        if (existing && existing.accountId === accountId && existing.workspaceId === workspaceId) {
-          store.delete(id);
+        if (!existing || existing.accountId !== accountId || existing.workspaceId !== workspaceId) {
+          tx.abort();
+          return;
         }
+        updated = { ...existing, archived, archiveHistory: [...(Array.isArray(existing.archiveHistory) ? existing.archiveHistory : []), {
+          action: archived ? "archive" : "restore", reason: cleanReason, at: new Date().toISOString(),
+        }] };
+        store.put(updated);
       };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error("Gagal menghapus gambar lokal."));
-      tx.onabort = () => reject(tx.error ?? new Error("Penghapusan gambar dibatalkan."));
+      tx.oncomplete = () => updated ? resolve(updated) : reject(new Error("Gambar tidak ditemukan."));
+      tx.onerror = () => reject(tx.error ?? new Error("Gagal mengubah arsip gambar lokal."));
+      tx.onabort = () => reject(tx.error ?? new Error("Gambar tidak ditemukan atau akses ditolak."));
     });
   } finally {
     db.close();
