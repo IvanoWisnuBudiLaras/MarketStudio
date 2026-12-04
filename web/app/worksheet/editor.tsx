@@ -504,8 +504,9 @@ export default function Worksheet({
     }
 
     if (format === "csv") {
-      const firstId = snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets)[0];
-      const cellData = (firstId && snapshot.sheets[firstId]?.cellData) || {};
+      const activeId = univerApiRef.current?.getActiveWorkbook()?.getActiveSheet()?.getSheetId();
+      const sheetId = activeId && snapshot.sheets[activeId] ? activeId : (snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets)[0]);
+      const cellData = (sheetId && snapshot.sheets[sheetId]?.cellData) || {};
       const rowIndices = Object.keys(cellData).map(Number).filter((n) => !Number.isNaN(n));
       const maxRow = rowIndices.length ? Math.max(...rowIndices) : 0;
       const csvRows: string[] = [];
@@ -523,7 +524,9 @@ export default function Worksheet({
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${snapshot.name || "marketstudio-sheet"}.csv`;
+      const safeSheetName = String((sheetId && snapshot.sheets[sheetId]?.name) || "marketstudio-sheet")
+        .replace(/[\u0000-\u001f\\/:*?"<>|]/g, "-").trim() || "marketstudio-sheet";
+      a.download = `${safeSheetName}.csv`;
       a.click();
       URL.revokeObjectURL(url);
       setExportState("idle");

@@ -162,6 +162,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     const editorRegion = page.getByLabel("Editor lembar kerja");
     const worksheetCanvas = editorRegion.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     await expect(worksheetCanvas).toBeVisible();
+    await editorRegion.getByText("Ringkasan", { exact: true }).click();
 
     // Both exports generate an actual file from the current workbook.
     await page.getByRole("button", { name: "Ekspor", exact: true }).click();
@@ -179,7 +180,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     const csvDownload = page.waitForEvent("download");
     await page.getByRole("menuitem", { name: "Ekspor ke .csv" }).click();
     const csv = await csvDownload;
-    expect(csv.suggestedFilename()).toMatch(/\.csv$/);
+    expect(csv.suggestedFilename()).toBe("Ringkasan.csv");
     expect(readFileSync((await csv.path())!, "utf8").length).toBeGreaterThan(1);
 
     // Resizing the sidebar must resize the existing editor without remounting it.
@@ -242,6 +243,12 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await worksheetCanvas.click({ position: { x: 64, y: 30 } });
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("43500");
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    const customCsvDownload = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Ekspor ke .csv" }).click();
+    const customCsv = await customCsvDownload;
+    expect(customCsv.suggestedFilename()).toBe("Lembar Kustom.csv");
+    expect(readFileSync((await customCsv.path())!, "utf8")).toContain("43500");
 
     // Save via PUT CAS -> intercept once to verify retry on 503 works cleanly
     let failFirstPut = true;
