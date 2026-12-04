@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isLocalAiEnabled, isLocalDevMode, resolveUpstreamApiBaseUrl } from "../app/lib/runtime-mode.ts";
+import { isLocalAiEnabled, isLocalDevMode, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../app/lib/runtime-mode.ts";
 
 function withEnv(vars, fn) {
   const keys = Object.keys(vars);
@@ -120,4 +120,19 @@ test("Vercel / production / public mode disables AI and requires HTTPS upstream 
       assert.equal(resolveUpstreamApiBaseUrl(), "https://api.example.com");
     },
   );
+});
+
+test("isRegistrationClosed detects explicit closed registration mode", () => {
+  withEnv({ MARKETSTUDIO_REGISTRATION_MODE: undefined }, () => {
+    assert.equal(isRegistrationClosed(), false);
+  });
+  withEnv({ MARKETSTUDIO_REGISTRATION_MODE: "open" }, () => {
+    assert.equal(isRegistrationClosed(), false);
+  });
+  withEnv({ MARKETSTUDIO_REGISTRATION_MODE: "closed" }, () => {
+    assert.equal(isRegistrationClosed(), true);
+  });
+  withEnv({ MARKETSTUDIO_REGISTRATION_MODE: " CLOSED " }, () => {
+    assert.equal(isRegistrationClosed(), true);
+  });
 });

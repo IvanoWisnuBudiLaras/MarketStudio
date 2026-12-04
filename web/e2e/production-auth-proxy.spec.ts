@@ -1,9 +1,9 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import { createServer } from "node:net";
+import { request as httpRequest } from "node:http";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -29,165 +29,84 @@ async function stop(child: ChildProcess) {
   });
 }
 
-function startGoTrueStub(anonKey: string, tls: { key: Buffer; cert: Buffer }) {
-  const usersByEmail = new Map<string, { id: string; email: string; password: string; confirmedAt: string | null }>();
-  const usersById = new Map<string, { id: string; email: string; password: string; confirmedAt: string | null }>();
-  const otps = new Map<string, { uid: string; type: string }>();
-  const lastOtp = new Map<string, string>();
-  const lastRecoveryOtp = new Map<string, string>();
-  const sessions = new Map<string, { uid: string; exp: number }>();
+function startLoopbackSmtp() {
+  const messages: { to: string; body: string }[] = [];
+  const server = createServer((conn: Socket) => {
+    conn.write("220 localhost ESMTP MarketStudio-E2E\r\n");
+    let buf = "";
+    let inData = false;
+    let rcpt = "";
+    let dataBuf = "";
 
-  const server = createHttpsServer(tls, (req, res) => {
-    const send = (code: number, body: unknown) => {
-      const raw = JSON.stringify(body);
-      res.writeHead(code, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(raw) });
-      res.end(raw);
-    };
-
-    if ((req.headers["apikey"] ?? "") !== anonKey) {
-      return send(401, { error: "invalid_apikey", msg: "Invalid API key" });
-    }
-
-    const chunks: Buffer[] = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      const url = new URL(req.url ?? "/", "https://127.0.0.1");
-      const rawBody = Buffer.concat(chunks).toString("utf8");
-      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
-      const auth = String(req.headers["authorization"] ?? "");
-      const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-
-      if (req.method === "GET" && url.pathname === "/auth/v1/user") {
-        const sess = sessions.get(bearer);
-        if (!sess) return send(401, { error_code: "bad_jwt", msg: "Invalid JWT" });
-        if (sess.exp < Date.now()) return send(401, { error_code: "jwt_expired", msg: "Token is expired" });
-        const user = usersById.get(sess.uid);
-        if (!user) return send(401, { error_code: "user_not_found", msg: "User not found" });
-        return send(200, { id: user.id, email: user.email, email_confirmed_at: user.confirmedAt });
-      }
-
-      if (req.method === "PUT" && url.pathname === "/auth/v1/user") {
-        const sess = sessions.get(bearer);
-        if (!sess || sess.exp < Date.now()) return send(401, { error_code: "jwt_expired", msg: "Token is expired" });
-        const user = usersById.get(sess.uid);
-        if (!user) return send(401, { msg: "User not found" });
-        if (typeof body.password === "string") user.password = body.password;
-        return send(200, { id: user.id, email: user.email });
-      }
-
-      if (req.method === "POST" && url.pathname === "/auth/v1/signup") {
-        const email = String(body.email ?? "").trim().toLowerCase();
-        const password = String(body.password ?? "");
-        if (usersByEmail.has(email)) {
-          return send(422, { error_code: "user_already_exists", msg: "User already registered" });
+    conn.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      while (true) {
+        if (inData) {
+          const endIdx = buf.indexOf("\r\n.\r\n");
+          if (endIdx === -1) return;
+          dataBuf += buf.slice(0, endIdx);
+          buf = buf.slice(endIdx + 5);
+          inData = false;
+          messages.push({ to: rcpt, body: dataBuf });
+          dataBuf = "";
+          conn.write("250 2.0.0 Queued\r\n");
+          continue;
         }
-        const uid = randomUUID();
-        const user = { id: uid, email, password, confirmedAt: null };
-        usersByEmail.set(email, user);
-        usersById.set(uid, user);
-        const otp = String(randomInt(100000, 999999));
-        otps.set(otp, { uid, type: "signup" });
-        lastOtp.set(email, otp);
-        return send(200, { id: uid, email, identities: [{ id: uid, provider: "email" }] });
-      }
-
-      if (req.method === "POST" && url.pathname === "/auth/v1/verify") {
-        const vtype = String(body.type ?? "");
-        const tok = String(body.token ?? body.token_hash ?? "").trim();
-        const email = String(body.email ?? "").trim().toLowerCase();
-        const entry = otps.get(tok);
-        if (!entry || entry.type !== vtype) {
-          return send(400, { error_code: "otp_expired", msg: "Token has expired or is invalid" });
+        const nl = buf.indexOf("\r\n");
+        if (nl === -1) return;
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 2);
+        const upper = line.toUpperCase();
+        if (upper.startsWith("EHLO") || upper.startsWith("HELO")) {
+          conn.write("250-localhost\r\n250 OK\r\n");
+        } else if (upper.startsWith("MAIL FROM:")) {
+          conn.write("250 2.1.0 Ok\r\n");
+        } else if (upper.startsWith("RCPT TO:")) {
+          rcpt = line.split(":", 2)[1].trim().replace(/^<|>$/g, "");
+          conn.write("250 2.1.5 Ok\r\n");
+        } else if (upper === "DATA") {
+          inData = true;
+          conn.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+        } else if (upper === "QUIT") {
+          conn.write("221 2.0.0 Bye\r\n");
+          conn.end();
+          return;
+        } else {
+          conn.write("250 Ok\r\n");
         }
-        const user = usersById.get(entry.uid);
-        if (!user || (email && user.email !== email)) {
-          return send(400, { error_code: "otp_expired", msg: "Invalid verification request" });
-        }
-        otps.delete(tok);
-        if (vtype === "signup") user.confirmedAt = new Date().toISOString();
-        const accessToken = `sb.jwt.${randomBytes(24).toString("base64url")}`;
-        sessions.set(accessToken, { uid: user.id, exp: Date.now() + 3600_000 });
-        return send(200, {
-          access_token: accessToken,
-          token_type: "bearer",
-          expires_in: 3600,
-          user: { id: user.id, email: user.email, email_confirmed_at: user.confirmedAt },
-        });
       }
-
-      if (req.method === "POST" && url.pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "password") {
-        const email = String(body.email ?? "").trim().toLowerCase();
-        const password = String(body.password ?? "");
-        const user = usersByEmail.get(email);
-        if (!user || user.password !== password) {
-          return send(400, { error_code: "invalid_credentials", msg: "Invalid login credentials" });
-        }
-        if (!user.confirmedAt) {
-          return send(400, { error_code: "email_not_confirmed", msg: "Email not confirmed" });
-        }
-        const accessToken = `sb.jwt.${randomBytes(24).toString("base64url")}`;
-        sessions.set(accessToken, { uid: user.id, exp: Date.now() + 3600_000 });
-        return send(200, {
-          access_token: accessToken,
-          token_type: "bearer",
-          expires_in: 3600,
-          user: { id: user.id, email: user.email, email_confirmed_at: user.confirmedAt },
-        });
-      }
-
-      if (req.method === "POST" && url.pathname === "/auth/v1/recover") {
-        const email = String(body.email ?? "").trim().toLowerCase();
-        const user = usersByEmail.get(email);
-        if (user) {
-          const otp = String(randomInt(100000, 999999));
-          otps.set(otp, { uid: user.id, type: "recovery" });
-          lastRecoveryOtp.set(email, otp);
-        }
-        return send(200, {});
-      }
-
-      if (req.method === "POST" && url.pathname === "/auth/v1/logout") {
-        if (bearer) sessions.delete(bearer);
-        return send(200, {});
-      }
-
-      return send(404, { msg: "Not found" });
     });
   });
 
-  return new Promise<{
-    url: string;
-    lastOtp: Map<string, string>;
-    lastRecoveryOtp: Map<string, string>;
-    expireToken: (tok: string) => void;
-    close: () => Promise<void>;
-  }>((resolveStub, reject) => {
-    server.once("error", reject).listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") return reject(new Error("Missing GoTrue port"));
-      resolveStub({
-        url: `https://127.0.0.1:${addr.port}`,
-        lastOtp,
-        lastRecoveryOtp,
-        expireToken: (tok: string) => {
-          const entry = sessions.get(tok);
-          if (entry) entry.exp = Date.now() - 10_000;
-        },
-        close: () => new Promise<void>((res) => server.close(() => res())),
+  return new Promise<{ port: number; messages: { to: string; body: string }[]; close: () => Promise<void> }>(
+    (resolveSmtp, reject) => {
+      server.once("error", reject).listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") return reject(new Error("Missing SMTP port"));
+        resolveSmtp({
+          port: addr.port,
+          messages,
+          close: () => new Promise<void>((res) => server.close(() => res())),
+        });
       });
-    });
-  });
+    },
+  );
 }
 
-test("Vercel HTTPS proxy with Supabase GoTrue auth, expired session, no dev fallback, and tenant isolation", async ({
-  page,
-}) => {
-  const dir = mkdtempSync(join(tmpdir(), "ms-prod-supabase-"));
+function extractToken(body: string): string {
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^[A-Za-z0-9_-]{32,}$/.test(trimmed)) return trimmed;
+  }
+  throw new Error(`Token not found in email body: ${body}`);
+}
+
+test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and tenant isolation", async ({ page }) => {
+  const dir = mkdtempSync(join(tmpdir(), "ms-prod-proxy-"));
   const db = join(dir, "business.sqlite3");
   const identities = join(dir, "identities.json");
   const secret = randomBytes(32).toString("hex");
   const proxySecret = randomBytes(24).toString("hex");
-  const anonKey = "sb_publishable_test_key_isolated";
   writeFileSync(identities, JSON.stringify({ "e2e-unused": secret }), { mode: 0o600 });
 
   const keyPath = join(dir, "tls.key");
@@ -214,45 +133,51 @@ test("Vercel HTTPS proxy with Supabase GoTrue auth, expired session, no dev fall
     { stdio: "ignore" },
   );
 
-  const tls = { key: readFileSync(keyPath), cert: readFileSync(certPath) };
-  const gotrue = await startGoTrueStub(anonKey, tls);
+  const smtp = await startLoopbackSmtp();
   const apiPort = await freePort();
   const tlsPort = await freePort();
   const webPort = await freePort();
   const badHttpWebPort = await freePort();
 
-  const tlsProxy = createHttpsServer(tls, (req, res) => {
-    const proxyReq = httpRequest(
-      {
-        hostname: "127.0.0.1",
-        port: apiPort,
-        path: req.url,
-        method: req.method,
-        headers: req.headers,
-      },
-      (proxyRes) => {
-        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
-        proxyRes.pipe(res);
-      },
-    );
-    proxyReq.on("error", () => {
-      res.writeHead(502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ code: "upstream_unavailable" }));
-    });
-    req.pipe(proxyReq);
-  });
+  const tlsProxy = createHttpsServer(
+    { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+    (req, res) => {
+      const proxyReq = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: apiPort,
+          path: req.url,
+          method: req.method,
+          headers: req.headers,
+        },
+        (proxyRes) => {
+          res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          proxyRes.pipe(res);
+        },
+      );
+      proxyReq.on("error", () => {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "upstream_unavailable" }));
+      });
+      req.pipe(proxyReq);
+    },
+  );
   await new Promise<void>((res) => tlsProxy.listen(tlsPort, "127.0.0.1", res));
 
+  const pgTestUrl = (process.env.MARKETSTUDIO_TEST_POSTGRES_URL ?? "").trim();
   const backendEnv: NodeJS.ProcessEnv = {
     ...process.env,
     MARKETSTUDIO_ENV: "test",
     MARKETSTUDIO_PUBLIC_MODE: "1",
-    MARKETSTUDIO_V3_SQLITE: db,
+    ...(pgTestUrl
+      ? { MARKETSTUDIO_DB_BACKEND: "postgres", DATABASE_URL: pgTestUrl, MARKETSTUDIO_AUTO_MIGRATE: "1" }
+      : { MARKETSTUDIO_V3_SQLITE: db }),
     MARKETSTUDIO_V3_IDENTITIES: identities,
     MARKETSTUDIO_PROXY_SECRET: proxySecret,
-    SUPABASE_URL: gotrue.url,
-    SUPABASE_ANON_KEY: anonKey,
-    MARKETSTUDIO_SUPABASE_CA_FILE: certPath,
+    MARKETSTUDIO_SMTP_HOST: "127.0.0.1",
+    MARKETSTUDIO_SMTP_PORT: String(smtp.port),
+    MARKETSTUDIO_SMTP_SECURITY: "none",
+    MARKETSTUDIO_SMTP_FROM: "no-reply@marketstudio.test",
   };
 
   const vercelGoodEnv: NodeJS.ProcessEnv = {
@@ -313,16 +238,17 @@ test("Vercel HTTPS proxy with Supabase GoTrue auth, expired session, no dev fall
     await expect(page.getByRole("button", { name: /Masuk dengan identitas pengembang/ })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
-    await page.getByLabel("Nama Lengkap").fill("Andi Supabase");
+    await page.getByLabel("Nama Lengkap").fill("Andi Produksi");
     await page.getByLabel("NPWP (15 atau 16 Digit)").fill("01.234.567.4-901.000");
     await page.getByLabel("Alamat Email").fill("andi@produksi.id");
     await page.getByLabel("Kata Sandi").fill("SandiProduksi123!");
     await page.getByRole("button", { name: "Buat Akun" }).click();
 
     await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
+    // Critical: token is NOT auto-filled in UI response when SMTP is active
     await expect(page.getByLabel("Kode / Token Verifikasi Email")).toHaveValue("");
-    const verifyOtpA = gotrue.lastOtp.get("andi@produksi.id");
-    expect(verifyOtpA).toBeTruthy();
+    expect(smtp.messages.length).toBe(1);
+    const verifyTokenA = extractToken(smtp.messages[0].body);
 
     // Unverified user cannot login yet
     await page.getByRole("button", { name: "Kembali ke Login" }).click();
@@ -331,15 +257,15 @@ test("Vercel HTTPS proxy with Supabase GoTrue auth, expired session, no dev fall
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
     await expect(page.locator("#auth-error-alert")).toContainText("Email belum diverifikasi");
 
-    // Verify via GoTrue OTP
-    const verifyRes = await page.evaluate(async ({ tok, email }) => {
+    // Verify via token delivered to SMTP
+    const verifyRes = await page.evaluate(async (tok) => {
       const r = await fetch("/api/auth/verify-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: tok, email }),
+        body: JSON.stringify({ token: tok }),
       });
       return { status: r.status, body: await r.json() };
-    }, { tok: verifyOtpA!, email: "andi@produksi.id" });
+    }, verifyTokenA);
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body.item.session_token).toBeUndefined();
 
@@ -396,25 +322,16 @@ test("Vercel HTTPS proxy with Supabase GoTrue auth, expired session, no dev fall
     expect(aiProxy.status).toBe(403);
     expect((await aiProxy.json()).code).toBe("ai_public_disabled");
 
-    // 5. Expired session token is rejected 401
-    gotrue.expireToken(sessionCookie!.value);
-    const expiredCheck = await page.evaluate(async (ws) => {
-      const r = await fetch(`/api/workspaces/${ws}/offerings`);
-      return { status: r.status, body: await r.json() };
-    }, wsA);
-    expect(expiredCheck.status).toBe(401);
-    expect(expiredCheck.body.code).toBe("session_expired");
-
-    // 6. Forgot password -> reset via GoTrue recovery OTP -> relogin
+    // 5. Forgot password -> transitions to reset-password with empty token -> reset via SMTP token -> relogin
     await page.getByRole("button", { name: "Keluar" }).click();
     await page.getByRole("button", { name: "Lupa kata sandi?" }).click();
     await page.getByLabel("Alamat Email Terdaftar").fill("andi@produksi.id");
     await page.getByRole("button", { name: "Kirim Instruksi Reset" }).click();
     await expect(page.getByRole("heading", { name: "Atur Ulang Kata Sandi" })).toBeVisible();
     await expect(page.getByLabel("Token Reset")).toHaveValue("");
-    const resetOtpA = gotrue.lastRecoveryOtp.get("andi@produksi.id");
-    expect(resetOtpA).toBeTruthy();
-    await page.getByLabel("Token Reset").fill(resetOtpA!);
+    expect(smtp.messages.length).toBe(2);
+    const resetTokenA = extractToken(smtp.messages[1].body);
+    await page.getByLabel("Token Reset").fill(resetTokenA);
     await page.getByLabel("Kata Sandi Baru").fill("SandiBaru789!");
     await page.getByRole("button", { name: "Simpan Kata Sandi Baru" }).click();
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
@@ -424,7 +341,7 @@ test("Vercel HTTPS proxy with Supabase GoTrue auth, expired session, no dev fall
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
 
-    // 7. Per-tenant isolation through Vercel proxy: Register & verify User B -> 404 on wsA
+    // 6. Per-tenant isolation through Vercel proxy: Register & verify User B -> 404 on wsA
     await page.getByRole("button", { name: "Keluar" }).click();
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await page.getByLabel("Nama Lengkap").fill("Budi Tenant");
@@ -434,9 +351,9 @@ test("Vercel HTTPS proxy with Supabase GoTrue auth, expired session, no dev fall
     await page.getByRole("button", { name: "Buat Akun" }).click();
     await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
     await expect(page.getByLabel("Kode / Token Verifikasi Email")).toHaveValue("");
-    const verifyOtpB = gotrue.lastOtp.get("budi@produksi.id");
-    expect(verifyOtpB).toBeTruthy();
-    await page.getByLabel("Kode / Token Verifikasi Email").fill(verifyOtpB!);
+    expect(smtp.messages.length).toBe(3);
+    const verifyTokenB = extractToken(smtp.messages[2].body);
+    await page.getByLabel("Kode / Token Verifikasi Email").fill(verifyTokenB);
     await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
     await page.getByLabel("Nama Usaha / Bisnis").fill("Toko Budi");
     await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
@@ -452,7 +369,229 @@ test("Vercel HTTPS proxy with Supabase GoTrue auth, expired session, no dev fall
     await stop(web);
     await stop(badWeb);
     await new Promise<void>((res) => tlsProxy.close(() => res()));
-    await gotrue.close();
+    await smtp.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Closed registration mode (admin-only without SMTP): CLI admin provisioning, blocked self-auth, UI feedback, no public AI, and tenant isolation", async ({
+  page,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "ms-closed-prod-"));
+  const db = join(dir, "business.sqlite3");
+  const identities = join(dir, "identities.json");
+  const secret = randomBytes(32).toString("hex");
+  const proxySecret = randomBytes(24).toString("hex");
+  writeFileSync(identities, JSON.stringify({ "e2e-unused": secret }), { mode: 0o600 });
+
+  const keyPath = join(dir, "tls.key");
+  const certPath = join(dir, "tls.crt");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ],
+    { stdio: "ignore" },
+  );
+
+  const apiPort = await freePort();
+  const tlsPort = await freePort();
+  const webPort = await freePort();
+
+  const tlsProxy = createHttpsServer(
+    { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+    (req, res) => {
+      const proxyReq = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: apiPort,
+          path: req.url,
+          method: req.method,
+          headers: req.headers,
+        },
+        (proxyRes) => {
+          res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          proxyRes.pipe(res);
+        },
+      );
+      proxyReq.on("error", () => {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "upstream_unavailable" }));
+      });
+      req.pipe(proxyReq);
+    },
+  );
+  await new Promise<void>((res) => tlsProxy.listen(tlsPort, "127.0.0.1", res));
+
+  const pgTestUrl = (process.env.MARKETSTUDIO_TEST_POSTGRES_URL ?? "").trim();
+  const dbArgs = pgTestUrl ? ["--backend", "postgres", "--database-url", pgTestUrl] : ["--db-path", db];
+  const adminPwA = "AdminClosedA123!";
+  const adminPwB = "AdminClosedB123!";
+
+  // Provision two admins via server-side CLI without SMTP or passwords in argv
+  const provA = execFileSync(
+    python,
+    [
+      "-m",
+      "app.admin_cli",
+      ...dbArgs,
+      "provision-admin",
+      "--email",
+      "admin-a@closed.id",
+      "--full-name",
+      "Admin Closed A",
+      "--npwp",
+      "3171010101010011",
+      "--password-stdin",
+    ],
+    { cwd: root, input: `${adminPwA}\n`, encoding: "utf8" },
+  );
+  expect(provA).not.toContain(adminPwA);
+
+  const provB = execFileSync(
+    python,
+    [
+      "-m",
+      "app.admin_cli",
+      ...dbArgs,
+      "provision-admin",
+      "--email",
+      "admin-b@closed.id",
+      "--full-name",
+      "Admin Closed B",
+      "--npwp",
+      "3171010101010012",
+      "--workspace-name",
+      "Toko Admin Closed B",
+      "--password-stdin",
+    ],
+    { cwd: root, input: `${adminPwB}\n`, encoding: "utf8" },
+  );
+  expect(provB).not.toContain(adminPwB);
+
+  const backendEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    MARKETSTUDIO_ENV: "test",
+    MARKETSTUDIO_PUBLIC_MODE: "1",
+    MARKETSTUDIO_REGISTRATION_MODE: "closed",
+    ...(pgTestUrl
+      ? { MARKETSTUDIO_DB_BACKEND: "postgres", DATABASE_URL: pgTestUrl, MARKETSTUDIO_AUTO_MIGRATE: "1" }
+      : { MARKETSTUDIO_V3_SQLITE: db }),
+    MARKETSTUDIO_V3_IDENTITIES: identities,
+    MARKETSTUDIO_PROXY_SECRET: proxySecret,
+    MARKETSTUDIO_SMTP_HOST: "",
+  };
+
+  const vercelClosedEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    VERCEL: "1",
+    MARKETSTUDIO_ENV: "production",
+    MARKETSTUDIO_PUBLIC_MODE: "1",
+    MARKETSTUDIO_REGISTRATION_MODE: "closed",
+    MARKETSTUDIO_V3_API_URL: `https://127.0.0.1:${tlsPort}`,
+    MARKETSTUDIO_PROXY_SECRET: proxySecret,
+    NODE_EXTRA_CA_CERTS: certPath,
+  };
+
+  const origin = `http://127.0.0.1:${webPort}`;
+  const backend = spawn(python, ["-m", "uvicorn", "app.v3:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
+    cwd: root,
+    env: backendEnv,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  const web = spawn(
+    process.execPath,
+    ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)],
+    { env: vercelClosedEnv, stdio: "inherit" },
+  );
+
+  try {
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${apiPort}/health`).catch(() => undefined))?.status).toBe(200);
+    await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
+
+    // 1. UI shows closed-registration notice and hides Daftar / Lupa kata sandi / dev login
+    await page.goto(origin);
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+    await expect(page.getByTestId("closed-registration-notice")).toContainText("Mode akses terbatas (admin-only)");
+    await expect(page.getByRole("button", { name: "Daftar", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Lupa kata sandi?" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Masuk dengan identitas pengembang/ })).toHaveCount(0);
+
+    // 2. Proxy & backend reject self-registration, verify, forgot/reset password, and dev sessions
+    for (const [endpoint, body] of [
+      ["register", { full_name: "Liars", npwp: "3171010101010099", email: "liar@closed.id", password: "Password123" }],
+      ["verify-email", { token: "tok" }],
+      ["forgot-password", { email: "admin-a@closed.id" }],
+      ["reset-password", { token: "tok", new_password: "PasswordBaru123" }],
+    ] as const) {
+      const res = await fetch(`${origin}/api/auth/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).code).toBe("registration_closed");
+    }
+
+    const devRes = await fetch(`${origin}/api/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor_id: "superadmin", passcode: "password" }),
+    });
+    expect(devRes.status).toBe(403);
+    expect((await devRes.json()).code).toBe("dev_auth_disabled");
+
+    // 3. Provisioned Admin A logs in, onboards workspace, sees no public AI, and survives reload
+    await page.getByLabel("Email", { exact: true }).fill("admin-a@closed.id");
+    await page.getByLabel("Password", { exact: true }).fill(adminPwA);
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
+    await page.getByLabel("Nama Usaha / Bisnis").fill("Toko Admin Closed A");
+    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    const wsA = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+
+    const aiCheck = await page.evaluate(async () => {
+      const r = await fetch("/api/models/chat");
+      return { status: r.status, body: await r.json() };
+    });
+    expect(aiCheck.status).toBe(403);
+    expect(aiCheck.body.code).toBe("ai_public_disabled");
+
+    // 4. Logout works cleanly; Admin B logs in and cannot access Admin A's workspace (404)
+    await page.getByRole("button", { name: "Keluar" }).click();
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+    await page.getByLabel("Email", { exact: true }).fill("admin-b@closed.id");
+    await page.getByLabel("Password", { exact: true }).fill(adminPwB);
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+
+    const crossStatus = await page.evaluate(async (targetWs) => {
+      const r = await fetch(`/api/workspaces/${targetWs}/offerings`);
+      return r.status;
+    }, wsA);
+    expect(crossStatus).toBe(404);
+  } finally {
+    await stop(backend);
+    await stop(web);
+    await new Promise<void>((res) => tlsProxy.close(() => res()));
     rmSync(dir, { recursive: true, force: true });
   }
 });

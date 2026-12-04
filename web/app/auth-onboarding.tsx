@@ -34,6 +34,7 @@ interface AuthOnboardingProps {
   initialActorId?: string;
   initialBusinessName?: string;
   devAuthEnabled?: boolean;
+  registrationClosed?: boolean;
   onAuthenticated: (session: { token: string; actor_id: string; full_name?: string }) => void;
 }
 
@@ -42,6 +43,7 @@ export function AuthOnboardingModal({
   initialActorId = "",
   initialBusinessName = "",
   devAuthEnabled = true,
+  registrationClosed = false,
   onAuthenticated,
 }: AuthOnboardingProps) {
   const { resolvedMode, setMode: setThemeMode } = useTheme();
@@ -568,16 +570,18 @@ export function AuthOnboardingModal({
                   />
                   <span>Ingat saya</span>
                 </label>
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => {
-                    resetFeedback();
-                    setMode("forgot-password");
-                  }}
-                >
-                  Lupa kata sandi?
-                </button>
+                {!registrationClosed && (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => {
+                      resetFeedback();
+                      setMode("forgot-password");
+                    }}
+                  >
+                    Lupa kata sandi?
+                  </button>
+                )}
               </div>
 
               <button type="submit" className="auth-submit-btn" disabled={busy}>
@@ -593,17 +597,29 @@ export function AuthOnboardingModal({
               </div>
 
               <div className="auth-footer-text">
-                Belum punya akun?{" "}
-                <button
-                  type="button"
-                  className="link-btn bold"
-                  onClick={() => {
-                    resetFeedback();
-                    setMode("register");
-                  }}
-                >
-                  Daftar
-                </button>
+                {registrationClosed ? (
+                  <div className="auth-alert" role="status" data-testid="closed-registration-notice">
+                    <ShieldCheck size={16} aria-hidden />
+                    <span>
+                      Mode akses terbatas (admin-only): pendaftaran akun baru dan reset kata sandi mandiri
+                      dinonaktifkan. Hubungi administrator sistem untuk pembuatan atau pemulihan akun.
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    Belum punya akun?{" "}
+                    <button
+                      type="button"
+                      className="link-btn bold"
+                      onClick={() => {
+                        resetFeedback();
+                        setMode("register");
+                      }}
+                    >
+                      Daftar
+                    </button>
+                  </>
+                )}
                 {devAuthEnabled && process.env.NEXT_PUBLIC_MARKETSTUDIO_ENV !== "production" && (
                   <div className="auth-dev-switch">
                     <button

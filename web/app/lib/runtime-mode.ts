@@ -15,6 +15,11 @@ export function isLocalAiEnabled(): boolean {
   return isLocalDevMode();
 }
 
+export function isRegistrationClosed(): boolean {
+  const raw = (process.env.MARKETSTUDIO_REGISTRATION_MODE ?? "").trim().toLowerCase();
+  return raw === "closed";
+}
+
 export function resolveUpstreamApiBaseUrl(): string | null {
   const localRuntime = isLocalRuntime();
   const explicitUrl = (process.env.MARKETSTUDIO_V3_API_URL ?? "").trim();

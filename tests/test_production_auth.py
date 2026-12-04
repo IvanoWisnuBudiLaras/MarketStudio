@@ -1,339 +1,243 @@
-"""Tests for Supabase Auth (GoTrue) production auth, session expiry, trusted HTTPS proxy, and tenant isolation."""
+"""Tests for MarketStudio production auth, SMTP delivery, trusted HTTPS proxy, and tenant isolation."""
 
 from __future__ import annotations
 
-import json
 import os
-import secrets
+import re
+import socket
 import ssl
-import subprocess
 import tempfile
 import threading
-import time
 import unittest
-import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from email import message_from_bytes
 from pathlib import Path
-from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from unittest.mock import MagicMock, patch
 
 from app.domain import DomainError
+from app.mailer import SmtpConfig, resolve_smtp_config, send_auth_email
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
-from app.supabase_auth import SupabaseAuthClient, SupabaseAuthConfig, resolve_supabase_auth_config
 
 
-class _LoopbackGoTrueServer:
-    """Isolated Supabase Auth (GoTrue /auth/v1/*) test stub supporting TLS, OTP/hash, and token expiry."""
+class _LoopbackSmtpServer:
+    """Minimal pure-stdlib loopback SMTP server for isolated auth email tests."""
 
-    def __init__(self, *, anon_key: str, cert_file: str | None = None, key_file: str | None = None) -> None:
-        self.anon_key = anon_key
-        self.users_by_email: dict[str, dict[str, object]] = {}
-        self.users_by_id: dict[str, dict[str, object]] = {}
-        self.verify_tokens: dict[str, tuple[str, str]] = {}  # token -> (uid, type)
-        self.sessions: dict[str, dict[str, object]] = {}  # access_token -> {"uid": str, "exp": float}
-        self.last_signup_otp: dict[str, str] = {}
-        self.last_recovery_token: dict[str, str] = {}
-        parent = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-                return
-
-            def _send(self, code: int, payload: dict[str, object]) -> None:
-                raw = json.dumps(payload).encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def _read_json(self) -> dict[str, object]:
-                length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(length) if length else b"{}"
-                return json.loads(raw.decode("utf-8"))
-
-            def _check_apikey(self) -> bool:
-                return (self.headers.get("apikey") or "") == parent.anon_key
-
-            def do_GET(self) -> None:  # noqa: N802
-                if not self._check_apikey():
-                    self._send(401, {"error": "invalid_apikey", "msg": "Invalid API key"})
-                    return
-                path = urlsplit(self.path).path
-                if path == "/auth/v1/user":
-                    auth = self.headers.get("Authorization") or ""
-                    tok = auth[7:].strip() if auth.startswith("Bearer ") else ""
-                    sess = parent.sessions.get(tok)
-                    if not sess:
-                        self._send(401, {"error_code": "bad_jwt", "msg": "Invalid JWT"})
-                        return
-                    if float(sess["exp"]) < time.time():
-                        self._send(401, {"error_code": "jwt_expired", "msg": "Token is expired"})
-                        return
-                    user = parent.users_by_id.get(str(sess["uid"]))
-                    if not user:
-                        self._send(401, {"error_code": "user_not_found", "msg": "User not found"})
-                        return
-                    self._send(
-                        200,
-                        {
-                            "id": user["id"],
-                            "email": user["email"],
-                            "email_confirmed_at": user["email_confirmed_at"],
-                            "user_metadata": user["user_metadata"],
-                        },
-                    )
-                    return
-                self._send(404, {"msg": "Not found"})
-
-            def do_PUT(self) -> None:  # noqa: N802
-                if not self._check_apikey():
-                    self._send(401, {"error": "invalid_apikey", "msg": "Invalid API key"})
-                    return
-                path = urlsplit(self.path).path
-                if path == "/auth/v1/user":
-                    auth = self.headers.get("Authorization") or ""
-                    tok = auth[7:].strip() if auth.startswith("Bearer ") else ""
-                    sess = parent.sessions.get(tok)
-                    if not sess or float(sess["exp"]) < time.time():
-                        self._send(401, {"error_code": "jwt_expired", "msg": "Token is expired"})
-                        return
-                    body = self._read_json()
-                    user = parent.users_by_id[str(sess["uid"])]
-                    if "password" in body:
-                        user["password"] = str(body["password"])
-                        # Revoke other active sessions for this user on password change
-                        for active_tok in [k for k, v in parent.sessions.items() if v["uid"] == user["id"] and k != tok]:
-                            parent.sessions.pop(active_tok, None)
-                    self._send(200, {"id": user["id"], "email": user["email"]})
-                    return
-                self._send(404, {"msg": "Not found"})
-
-            def do_POST(self) -> None:  # noqa: N802
-                if not self._check_apikey():
-                    self._send(401, {"error": "invalid_apikey", "msg": "Invalid API key"})
-                    return
-                parsed = urlsplit(self.path)
-                path = parsed.path
-                qs = parse_qs(parsed.query)
-                body = self._read_json()
-
-                if path == "/auth/v1/signup":
-                    email = str(body.get("email") or "").strip().lower()
-                    password = str(body.get("password") or "")
-                    if email in parent.users_by_email:
-                        self._send(422, {"error_code": "user_already_exists", "msg": "User already registered"})
-                        return
-                    uid = str(uuid.uuid4())
-                    user = {
-                        "id": uid,
-                        "email": email,
-                        "password": password,
-                        "email_confirmed_at": None,
-                        "user_metadata": body.get("data") or {},
-                    }
-                    parent.users_by_email[email] = user
-                    parent.users_by_id[uid] = user
-                    otp = f"{secrets.randbelow(900000) + 100000}"
-                    parent.verify_tokens[otp] = (uid, "signup")
-                    parent.last_signup_otp[email] = otp
-                    self._send(
-                        200,
-                        {
-                            "id": uid,
-                            "email": email,
-                            "user_metadata": user["user_metadata"],
-                            "identities": [{"id": uid, "provider": "email"}],
-                        },
-                    )
-                    return
-
-                if path == "/auth/v1/verify":
-                    vtype = str(body.get("type") or "")
-                    tok = str(body.get("token") or body.get("token_hash") or "").strip()
-                    email = str(body.get("email") or "").strip().lower()
-                    entry = parent.verify_tokens.get(tok)
-                    if not entry or entry[1] != vtype:
-                        self._send(400, {"error_code": "otp_expired", "msg": "Token has expired or is invalid"})
-                        return
-                    uid = entry[0]
-                    user = parent.users_by_id[uid]
-                    if email and user["email"] != email:
-                        self._send(400, {"error_code": "otp_expired", "msg": "Email mismatch"})
-                        return
-                    parent.verify_tokens.pop(tok, None)
-                    if vtype == "signup":
-                        user["email_confirmed_at"] = "2026-12-03T00:00:00Z"
-                    access_token = f"sb.jwt.{secrets.token_urlsafe(24)}"
-                    parent.sessions[access_token] = {"uid": uid, "exp": time.time() + 3600}
-                    self._send(
-                        200,
-                        {
-                            "access_token": access_token,
-                            "token_type": "bearer",
-                            "expires_in": 3600,
-                            "user": {
-                                "id": uid,
-                                "email": user["email"],
-                                "email_confirmed_at": user["email_confirmed_at"],
-                            },
-                        },
-                    )
-                    return
-
-                if path == "/auth/v1/token" and qs.get("grant_type") == ["password"]:
-                    email = str(body.get("email") or "").strip().lower()
-                    password = str(body.get("password") or "")
-                    user = parent.users_by_email.get(email)
-                    if not user or user["password"] != password:
-                        self._send(400, {"error_code": "invalid_credentials", "msg": "Invalid login credentials"})
-                        return
-                    if not user["email_confirmed_at"]:
-                        self._send(400, {"error_code": "email_not_confirmed", "msg": "Email not confirmed"})
-                        return
-                    access_token = f"sb.jwt.{secrets.token_urlsafe(24)}"
-                    parent.sessions[access_token] = {"uid": str(user["id"]), "exp": time.time() + 3600}
-                    self._send(
-                        200,
-                        {
-                            "access_token": access_token,
-                            "token_type": "bearer",
-                            "expires_in": 3600,
-                            "user": {
-                                "id": user["id"],
-                                "email": user["email"],
-                                "email_confirmed_at": user["email_confirmed_at"],
-                            },
-                        },
-                    )
-                    return
-
-                if path == "/auth/v1/recover":
-                    email = str(body.get("email") or "").strip().lower()
-                    user = parent.users_by_email.get(email)
-                    if user:
-                        rec_tok = f"{secrets.randbelow(900000) + 100000}"
-                        parent.verify_tokens[rec_tok] = (str(user["id"]), "recovery")
-                        parent.last_recovery_token[email] = rec_tok
-                    self._send(200, {})
-                    return
-
-                if path == "/auth/v1/logout":
-                    auth = self.headers.get("Authorization") or ""
-                    tok = auth[7:].strip() if auth.startswith("Bearer ") else ""
-                    parent.sessions.pop(tok, None)
-                    self._send(204 if not tok else 200, {})
-                    return
-
-                self._send(404, {"msg": "Not found"})
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self.scheme = "http"
-        if cert_file and key_file:
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
-            self._server.socket = ctx.wrap_socket(self._server.socket, server_side=True)
-            self.scheme = "https"
-        self.port = self._server.server_port
-        self.url = f"{self.scheme}://127.0.0.1:{self.port}"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+    def __init__(self) -> None:
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(16)
+        self._sock.settimeout(0.2)
+        self.port = self._sock.getsockname()[1]
+        self.messages: list[dict[str, str]] = []
+        self.fail_next = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 
-    def expire_token(self, access_token: str) -> None:
-        if access_token in self.sessions:
-            self.sessions[access_token]["exp"] = time.time() - 10
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
+
+    def _handle_client(self, conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(3.0)
+            conn.sendall(b"220 localhost ESMTP MarketStudio-Test\r\n")
+            buf = b""
+            rcpt_to = ""
+            while True:
+                while b"\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                line_bytes, buf = buf.split(b"\r\n", 1)
+                line = line_bytes.decode("utf-8", errors="replace")
+                upper = line.upper()
+                if upper.startswith("EHLO") or upper.startswith("HELO"):
+                    conn.sendall(b"250-localhost\r\n250 AUTH PLAIN\r\n")
+                elif upper.startswith("AUTH "):
+                    conn.sendall(b"235 2.7.0 Authentication successful\r\n")
+                elif upper.startswith("MAIL FROM:"):
+                    if self.fail_next:
+                        self.fail_next = False
+                        conn.sendall(b"451 4.3.0 Temporary SMTP failure\r\n")
+                    else:
+                        conn.sendall(b"250 2.1.0 Ok\r\n")
+                elif upper.startswith("RCPT TO:"):
+                    rcpt_to = line.split(":", 1)[1].strip().strip("<>")
+                    conn.sendall(b"250 2.1.5 Ok\r\n")
+                elif upper == "DATA":
+                    conn.sendall(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                    while b"\r\n.\r\n" not in buf:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            return
+                        buf += chunk
+                    raw_msg, buf = buf.split(b"\r\n.\r\n", 1)
+                    parsed = message_from_bytes(raw_msg)
+                    body = parsed.get_content() if hasattr(parsed, "get_content") else parsed.get_payload(decode=True).decode("utf-8", errors="replace")
+                    if isinstance(body, bytes):
+                        body = body.decode("utf-8", errors="replace")
+                    self.messages.append({
+                        "to": rcpt_to or str(parsed["To"] or ""),
+                        "subject": str(parsed["Subject"] or ""),
+                        "body": str(body),
+                    })
+                    conn.sendall(b"250 2.0.0 Queued\r\n")
+                elif upper == "QUIT":
+                    conn.sendall(b"221 2.0.0 Bye\r\n")
+                    return
+                else:
+                    conn.sendall(b"250 Ok\r\n")
 
     def close(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
+        self._stop.set()
+        self._sock.close()
         self._thread.join(timeout=2.0)
 
 
-def _generate_self_signed_tls(directory: Path) -> tuple[str, str]:
-    key_path = directory / "tls.key"
-    cert_path = directory / "tls.crt"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-keyout",
-            str(key_path),
-            "-out",
-            str(cert_path),
-            "-days",
-            "1",
-            "-subj",
-            "/CN=127.0.0.1",
-            "-addext",
-            "subjectAltName=IP:127.0.0.1",
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return str(cert_path), str(key_path)
+def _extract_token(body: str) -> str:
+    for line in body.splitlines():
+        stripped = line.strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{32,}", stripped):
+            return stripped
+    raise AssertionError(f"Token not found in email body: {body!r}")
 
 
-class SupabaseAuthClientTests(unittest.TestCase):
+class ProductionAuthServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        cert_file, key_file = _generate_self_signed_tls(Path(self.tmp.name))
-        self.cert_file = cert_file
-        self.anon_key = "sb_publishable_test_key_isolated"
-        self.gotrue = _LoopbackGoTrueServer(anon_key=self.anon_key, cert_file=cert_file, key_file=key_file)
-        self.addCleanup(self.gotrue.close)
+        self.db_path = str(Path(self.tmp.name) / "prod_auth.sqlite3")
+        self.smtp = _LoopbackSmtpServer()
+        self.addCleanup(self.smtp.close)
+        self.smtp_cfg = SmtpConfig(
+            host="127.0.0.1",
+            port=self.smtp.port,
+            sender="no-reply@marketstudio.test",
+            security="none",
+            username="mailer-user",
+            password="mailer-test-password",
+            app_base_url="https://app.marketstudio.test",
+        )
 
-    def test_supabase_config_requires_https_and_keys_in_production(self):
-        with patch.dict(os.environ, {"MARKETSTUDIO_ENV": "production"}, clear=True):
+    def test_mailer_requires_tls_in_production_and_uses_starttls_or_ssl(self):
+        with patch.dict(
+            os.environ,
+            {
+                "MARKETSTUDIO_ENV": "production",
+                "MARKETSTUDIO_SMTP_HOST": "smtp.example.com",
+                "MARKETSTUDIO_SMTP_FROM": "no-reply@example.com",
+                "MARKETSTUDIO_SMTP_SECURITY": "none",
+            },
+            clear=False,
+        ):
             with self.assertRaises(RuntimeError):
-                resolve_supabase_auth_config(require_in_production=True)
+                resolve_smtp_config(require_in_production=True)
+
+        with patch.dict(os.environ, {"MARKETSTUDIO_ENV": "production"}, clear=False):
+            os.environ.pop("MARKETSTUDIO_SMTP_HOST", None)
+            with self.assertRaises(RuntimeError):
+                resolve_smtp_config(require_in_production=True)
 
         with patch.dict(
             os.environ,
             {
                 "MARKETSTUDIO_ENV": "production",
-                "SUPABASE_URL": "http://127.0.0.1:54321",
-                "SUPABASE_ANON_KEY": self.anon_key,
+                "MARKETSTUDIO_SMTP_HOST": "smtp.example.com",
+                "MARKETSTUDIO_SMTP_PORT": "587",
+                "MARKETSTUDIO_SMTP_FROM": "no-reply@example.com",
+                "MARKETSTUDIO_SMTP_USER": "user",
+                "MARKETSTUDIO_SMTP_PASSWORD": "secret",
+                "MARKETSTUDIO_APP_BASE_URL": "https://app.example.com",
             },
-            clear=True,
+            clear=False,
         ):
-            with self.assertRaises(RuntimeError):
-                resolve_supabase_auth_config(require_in_production=True)
-
-        with patch.dict(
-            os.environ,
-            {
-                "MARKETSTUDIO_ENV": "production",
-                "SUPABASE_URL": self.gotrue.url,
-                "SUPABASE_ANON_KEY": self.anon_key,
-                "MARKETSTUDIO_SUPABASE_CA_FILE": self.cert_file,
-            },
-            clear=True,
-        ):
-            cfg = resolve_supabase_auth_config(require_in_production=True)
+            cfg = resolve_smtp_config(require_in_production=True)
             assert cfg is not None
-            self.assertEqual(cfg.url, self.gotrue.url)
-            client = SupabaseAuthClient(cfg)
-            uid = client.sign_up(email="owner@test.id", password="Password123!", full_name="Owner")
-            self.assertTrue(uid)
-            with self.assertRaises(DomainError) as unconfirmed:
-                client.login(email="owner@test.id", password="Password123!")
-            self.assertEqual(unconfirmed.exception.code, "email_not_verified")
+            self.assertEqual(cfg.security, "starttls")
+            with patch("smtplib.SMTP") as mock_smtp:
+                srv = MagicMock()
+                mock_smtp.return_value.__enter__.return_value = srv
+                send_auth_email(cfg, to_email="owner@example.com", subject="Test", text_body="Token")
+                srv.starttls.assert_called_once()
+                ctx = srv.starttls.call_args.kwargs["context"]
+                self.assertIsInstance(ctx, ssl.SSLContext)
+                self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+                srv.login.assert_called_once_with("user", "secret")
+                srv.send_message.assert_called_once()
 
-            otp = self.gotrue.last_signup_otp["owner@test.id"]
-            v_uid, _, tok = client.verify_email(token=otp, email="owner@test.id")
-            self.assertEqual(v_uid, uid)
-            self.assertEqual(client.get_user(tok)[0], uid)
+    def test_production_service_disables_dev_auth_and_auto_verification_with_smtp_rollback(self):
+        from app.db import init_db
 
-            self.gotrue.expire_token(tok)
-            with self.assertRaises(DomainError) as expired:
-                client.get_user(tok)
-            self.assertEqual(expired.exception.code, "session_expired")
+        with patch.dict(
+            os.environ,
+            {
+                "MARKETSTUDIO_ENV": "production",
+                "MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN": "1",
+            },
+            clear=False,
+        ):
+            svc = BaselineService(self.db_path, session_principals={}, smtp_config=self.smtp_cfg)
+            self.addCleanup(svc.close)
+            init_db(svc.db_config)
+
+            # Dev identities cannot create sessions in production
+            actor, secret = next(iter(SYNTHETIC_PRINCIPALS.items()))
+            with self.assertRaises(DomainError) as dev_err:
+                svc.create_session(actor, secret)
+            self.assertEqual(dev_err.exception.code, "dev_auth_disabled")
+
+            payload = {
+                "full_name": "Siti Rahma",
+                "npwp": "01.234.567.4-901.000",
+                "email": "siti@tokorahma.id",
+                "password": "PasswordKuat123!",
+            }
+
+            # If SMTP fails during registration, DB transaction rolls back cleanly so retry succeeds
+            self.smtp.fail_next = True
+            with self.assertRaises(DomainError) as smtp_err:
+                svc.register_user(payload)
+            self.assertEqual(smtp_err.exception.code, "email_delivery_unavailable")
+            self.assertEqual(len(self.smtp.messages), 0)
+
+            reg = svc.register_user(payload)
+            self.assertNotIn("verification_token", reg)
+            self.assertTrue(reg["verification_sent"])
+            self.assertEqual(len(self.smtp.messages), 1)
+            self.assertEqual(self.smtp.messages[0]["to"], "siti@tokorahma.id")
+            v_token = _extract_token(self.smtp.messages[0]["body"])
+
+            # Unverified user cannot login or complete onboarding
+            with self.assertRaises(DomainError) as login_unverified:
+                svc.login_user({"email": "siti@tokorahma.id", "password": "PasswordKuat123!"})
+            self.assertEqual(login_unverified.exception.code, "email_not_verified")
+
+            with self.assertRaises(DomainError) as onboard_unverified:
+                svc.complete_business_onboarding(reg["user_id"], {"business_name": "Toko Rahma"})
+            self.assertEqual(onboard_unverified.exception.code, "email_not_verified")
+
+            # Verify via SMTP token -> unlocks login & onboarding
+            verified = svc.verify_email(v_token)
+            self.assertTrue(verified["verified"])
+
+            reset_req = svc.request_password_reset({"email": "siti@tokorahma.id"})
+            self.assertNotIn("reset_token", reset_req)
+            self.assertEqual(len(self.smtp.messages), 2)
+            r_token = _extract_token(self.smtp.messages[1]["body"])
+            svc.reset_password({"token": r_token, "new_password": "PasswordBaru456!"})
+
+            # Session created before reset is revoked; new password works
+            with self.assertRaises(DomainError):
+                svc.resolve_session(verified["session_token"])
+            logged_in = svc.login_user({"email": "siti@tokorahma.id", "password": "PasswordBaru456!"})
+            self.assertEqual(logged_in["user_id"], reg["user_id"])
 
 
 try:
@@ -344,20 +248,21 @@ except ModuleNotFoundError:
     v3_mod = None  # type: ignore[assignment]
 
 
-@unittest.skipUnless(TestClient is not None and v3_mod is not None, "Install the v3 extra to run FastAPI Supabase auth tests.")
-class ProductionSupabaseFastApiTests(unittest.TestCase):
+@unittest.skipUnless(TestClient is not None and v3_mod is not None, "Install the v3 extra to run FastAPI production auth tests.")
+class ProductionFastApiAuthTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.db_path = Path(self.tmp.name) / "prod_supabase.sqlite3"
-        cert_file, key_file = _generate_self_signed_tls(Path(self.tmp.name))
-        self.anon_key = "sb_publishable_test_key_isolated"
-        self.gotrue = _LoopbackGoTrueServer(anon_key=self.anon_key, cert_file=cert_file, key_file=key_file)
-        self.addCleanup(self.gotrue.close)
-        self.supabase_cfg = SupabaseAuthConfig(
-            url=self.gotrue.url,
-            anon_key=self.anon_key,
-            ca_file=cert_file,
+        self.db_path = Path(self.tmp.name) / "prod_v3.sqlite3"
+        self.smtp = _LoopbackSmtpServer()
+        self.addCleanup(self.smtp.close)
+        self.smtp_cfg = SmtpConfig(
+            host="127.0.0.1",
+            port=self.smtp.port,
+            sender="no-reply@marketstudio.test",
+            security="none",
+            username="mailer-user",
+            password="mailer-test-password",
             app_base_url="https://app.marketstudio.test",
         )
         self.allowed_origins = frozenset({"https://app.marketstudio.test"})
@@ -369,46 +274,76 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
             "MARKETSTUDIO_PUBLIC_MODE": "1",
             "MARKETSTUDIO_DB_BACKEND": "postgres",
             "DATABASE_URL": "postgresql://svc:pw@db.example.com:6543/postgres?sslmode=require",
-            "SUPABASE_URL": self.gotrue.url,
-            "SUPABASE_ANON_KEY": self.anon_key,
             "MARKETSTUDIO_ALLOWED_ORIGINS": "https://app.marketstudio.test",
+            "MARKETSTUDIO_SMTP_HOST": "smtp.example.com",
+            "MARKETSTUDIO_SMTP_FROM": "no-reply@example.com",
+            "MARKETSTUDIO_SMTP_SECURITY": "starttls",
             "MARKETSTUDIO_PROXY_SECRET": self.proxy_secret,
         }
         with patch.dict(os.environ, base, clear=True):
-            backend, _, identities, sb_cfg, origins, secret = v3_mod.runtime_settings()
+            backend, _, identities, smtp_cfg, origins, secret = v3_mod.runtime_settings()
             self.assertEqual(backend, "postgres")
             self.assertEqual(identities, {})
-            self.assertEqual(sb_cfg.url, self.gotrue.url)
+            self.assertIsNotNone(smtp_cfg)
             self.assertEqual(origins, frozenset({"https://app.marketstudio.test"}))
             self.assertEqual(secret, self.proxy_secret)
+
+        for local_dsn in (
+            "postgresql://ms_runtime:pw@127.0.0.1:5432/marketstudio?sslmode=disable",
+            "postgresql://ms_runtime:pw@localhost:5432/marketstudio?sslmode=disable",
+            "postgresql://ms_runtime:pw@postgres:5432/marketstudio?sslmode=disable",
+            "postgresql://ms_runtime:pw@10.0.1.5:5432/marketstudio?sslmode=disable",
+        ):
+            with patch.dict(os.environ, {**base, "DATABASE_URL": local_dsn}, clear=True):
+                backend, _, _, _, _, _ = v3_mod.runtime_settings()
+                self.assertEqual(backend, "postgres")
 
         bad_cases = [
             {"MARKETSTUDIO_DB_BACKEND": "sqlite"},
             {"DATABASE_URL": "sqlite:///tmp/x.db"},
             {"DATABASE_URL": "postgresql://svc:pw@db.example.com:6543/postgres?sslmode=disable"},
-            {"SUPABASE_URL": ""},
-            {"SUPABASE_URL": "http://127.0.0.1:54321"},
-            {"SUPABASE_ANON_KEY": ""},
+            {"MARKETSTUDIO_PG_SSLMODE": "disable"},
+            {"MARKETSTUDIO_REGISTRATION_MODE": "open", "MARKETSTUDIO_SMTP_HOST": ""},
+            {"MARKETSTUDIO_REGISTRATION_MODE": "invalid-mode"},
             {"MARKETSTUDIO_ALLOWED_ORIGINS": "http://app.marketstudio.test"},
             {"MARKETSTUDIO_ALLOWED_ORIGINS": ""},
+            {"MARKETSTUDIO_SMTP_HOST": ""},
+            {"MARKETSTUDIO_SMTP_SECURITY": "none"},
             {"MARKETSTUDIO_PROXY_SECRET": "too-short"},
             {"MARKETSTUDIO_V3_IDENTITIES": "/tmp/identities.json"},
             {"MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN": "1"},
             {"MARKETSTUDIO_ENABLE_AI_STUBS": "1"},
         ]
+        # Closed registration mode permits production startup without SMTP
+        closed_env = {
+            "MARKETSTUDIO_ENV": "production",
+            "MARKETSTUDIO_PUBLIC_MODE": "1",
+            "MARKETSTUDIO_REGISTRATION_MODE": "closed",
+            "MARKETSTUDIO_DB_BACKEND": "postgres",
+            "DATABASE_URL": "postgresql://ms_runtime:pw@127.0.0.1:5432/marketstudio?sslmode=disable",
+            "MARKETSTUDIO_ALLOWED_ORIGINS": "https://app.marketstudio.test",
+            "MARKETSTUDIO_PROXY_SECRET": self.proxy_secret,
+        }
+        with patch.dict(os.environ, closed_env, clear=True):
+            backend, _, identities, smtp_cfg, origins, _ = v3_mod.runtime_settings()
+            self.assertEqual(backend, "postgres")
+            self.assertEqual(identities, {})
+            self.assertIsNone(smtp_cfg)
+            self.assertEqual(origins, frozenset({"https://app.marketstudio.test"}))
+
         for override in bad_cases:
             env = {**base, **override}
             with patch.dict(os.environ, env, clear=True):
                 with self.assertRaises(RuntimeError, msg=f"Expected fail-closed for {override}"):
                     v3_mod.runtime_settings()
 
-    def test_gotrue_production_auth_expiry_no_dev_fallback_proxy_and_tenant_isolation(self):
+    def test_production_auth_cookie_csrf_public_ai_off_and_tenant_isolation(self):
         assert TestClient is not None and v3_mod is not None
         prod_env = {
             "MARKETSTUDIO_ENV": "production",
             "MARKETSTUDIO_PUBLIC_MODE": "1",
         }
-        fake_settings = ("sqlite", self.db_path, {}, self.supabase_cfg, self.allowed_origins, self.proxy_secret)
+        fake_settings = ("sqlite", self.db_path, {}, self.smtp_cfg, self.allowed_origins, self.proxy_secret)
         proxy_hdrs = {
             "X-MarketStudio-Client": "browser",
             "X-MarketStudio-Proxy-Secret": self.proxy_secret,
@@ -422,28 +357,23 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                 TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client_a,
                 TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client_b,
             ):
-                # 1. Proxy secret enforced on /v1/*; /health open
+                # 1. Proxy secret enforced on /v1/*, /health remains reachable
                 self.assertEqual(client_a.get("/health").status_code, 200)
-                self.assertEqual(client_a.get("/v1/auth/session").status_code, 403)
+                no_proxy = client_a.get("/v1/auth/session")
+                self.assertEqual(no_proxy.status_code, 403)
+                self.assertEqual(no_proxy.json()["code"], "proxy_auth_required")
 
-                # 2. No dev fallback: /v1/sessions -> 403, synthetic/fake tokens -> 401
+                # 2. Dev sessions disabled in production
                 dev_sess = client_a.post("/v1/sessions", headers=proxy_hdrs, json={"actor_id": "superadmin", "passcode": "password"})
                 self.assertEqual(dev_sess.status_code, 403)
                 self.assertEqual(dev_sess.json()["code"], "dev_auth_disabled")
-                for actor_id, passcode in SYNTHETIC_PRINCIPALS.items():
-                    res = client_a.post("/v1/sessions", headers=proxy_hdrs, json={"actor_id": actor_id, "passcode": passcode})
-                    self.assertEqual(res.status_code, 403)
-                self.assertEqual(
-                    client_a.get("/v1/workspaces", headers={**proxy_hdrs, "Authorization": "Bearer sess_fake_local"}).status_code,
-                    401,
-                )
 
-                # 3. Sign up via GoTrue -> no verification_token exposed, no auto-verify
+                # 3. Register User A -> no token leaked in response; verify via SMTP email
                 reg_a = client_a.post(
                     "/v1/auth/register",
                     headers=proxy_hdrs,
                     json={
-                        "full_name": "Andi Supabase",
+                        "full_name": "Andi Pemilik",
                         "business_name": "Warung Andi",
                         "npwp": "01.234.567.4-901.000",
                         "email": "andi@warungandi.id",
@@ -453,7 +383,7 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                 self.assertEqual(reg_a.status_code, 201, reg_a.text)
                 self.assertNotIn("verification_token", reg_a.json()["item"])
 
-                # Unverified login rejected 403
+                # Cannot login before email verification
                 pre_login = client_a.post(
                     "/v1/auth/login",
                     headers=proxy_hdrs,
@@ -462,13 +392,8 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                 self.assertEqual(pre_login.status_code, 403)
                 self.assertEqual(pre_login.json()["code"], "email_not_verified")
 
-                # Verify email via GoTrue OTP -> sets Secure HttpOnly SameSite=lax cookie
-                otp_a = self.gotrue.last_signup_otp["andi@warungandi.id"]
-                ver_a = client_a.post(
-                    "/v1/auth/verify-email",
-                    headers=proxy_hdrs,
-                    json={"token": otp_a, "email": "andi@warungandi.id"},
-                )
+                tok_a = _extract_token(self.smtp.messages[-1]["body"])
+                ver_a = client_a.post("/v1/auth/verify-email", headers=proxy_hdrs, json={"token": tok_a})
                 self.assertEqual(ver_a.status_code, 200, ver_a.text)
                 self.assertNotIn("session_token", ver_a.json()["item"])
                 set_cookie_hdr = ver_a.headers.get("set-cookie", "")
@@ -477,10 +402,7 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                 self.assertIn("Secure", set_cookie_hdr)
                 self.assertIn("SameSite=lax", set_cookie_hdr)
 
-                # Valid session works
-                self.assertEqual(client_a.get("/v1/auth/session", headers=proxy_hdrs).status_code, 200)
-
-                # Spoofed X-Forwarded-Host + evil Origin rejected 403
+                # 4. Spoofed X-Forwarded-Host + evil Origin is rejected despite matching spoofed host
                 spoof_csrf = client_a.post(
                     "/v1/auth/onboarding",
                     headers={
@@ -495,7 +417,7 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                 self.assertEqual(spoof_csrf.status_code, 403)
                 self.assertEqual(spoof_csrf.json()["code"], "csrf_origin_mismatch")
 
-                # Onboarding & ledger offering
+                # 5. Valid origin onboarding + ledger flow
                 onb_a = client_a.post(
                     "/v1/auth/onboarding",
                     headers=proxy_hdrs,
@@ -503,16 +425,15 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                 )
                 self.assertEqual(onb_a.status_code, 201, onb_a.text)
                 ws_a = onb_a.json()["item"]["workspace_id"]
-                self.assertEqual(
-                    client_a.post(
-                        f"/v1/workspaces/{ws_a}/offerings",
-                        headers=proxy_hdrs,
-                        json={"name": "Kopi Tubruk", "offering_type": "goods", "unit": "gelas", "unit_price_idr": 10000},
-                    ).status_code,
-                    201,
-                )
 
-                # Public AI remains disabled (403)
+                off = client_a.post(
+                    f"/v1/workspaces/{ws_a}/offerings",
+                    headers=proxy_hdrs,
+                    json={"name": "Kopi Tubruk", "offering_type": "goods", "unit": "gelas", "unit_price_idr": 10000},
+                )
+                self.assertEqual(off.status_code, 201, off.text)
+
+                # 6. Public AI stays strictly off (403 ai_public_disabled)
                 for method, path, body in (
                     ("GET", "/v1/models/chat", None),
                     ("GET", "/v1/models/image", None),
@@ -525,67 +446,29 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                     self.assertEqual(res.status_code, 403, f"{method} {path}: {res.text}")
                     self.assertEqual(res.json()["code"], "ai_public_disabled")
 
-                # 4. Expired session rejected 401 session_expired; logout revokes session
-                active_tok = client_a.cookies.get("ms_session")
-                assert active_tok is not None
-                self.gotrue.expire_token(active_tok)
-                expired_res = client_a.get("/v1/workspaces", headers=proxy_hdrs)
-                self.assertEqual(expired_res.status_code, 401)
-                self.assertEqual(expired_res.json()["code"], "session_expired")
-
-                # Forgot + reset password via GoTrue -> login with new password -> logout revokes
-                forgot = client_a.post("/v1/auth/forgot-password", headers=proxy_hdrs, json={"email": "andi@warungandi.id"})
-                self.assertEqual(forgot.status_code, 200)
-                self.assertNotIn("reset_token", forgot.json()["item"])
-                rec_otp = self.gotrue.last_recovery_token["andi@warungandi.id"]
-                reset = client_a.post(
-                    "/v1/auth/reset-password",
-                    headers=proxy_hdrs,
-                    json={"token": rec_otp, "email": "andi@warungandi.id", "new_password": "SandiAndiBaru789!"},
-                )
-                self.assertEqual(reset.status_code, 200, reset.text)
-
-                relogin = client_a.post(
-                    "/v1/auth/login",
-                    headers=proxy_hdrs,
-                    json={"email": "andi@warungandi.id", "password": "SandiAndiBaru789!"},
-                )
-                self.assertEqual(relogin.status_code, 200, relogin.text)
-                new_tok = client_a.cookies.get("ms_session")
-                self.assertEqual(client_a.get("/v1/workspaces", headers=proxy_hdrs).status_code, 200)
-                self.assertEqual(client_a.post("/v1/auth/logout", headers=proxy_hdrs).status_code, 200)
-                self.assertEqual(
-                    client_a.get("/v1/workspaces", headers={**proxy_hdrs, "Authorization": f"Bearer {new_tok}"}).status_code,
-                    401,
-                )
-
-                # 5. Per-tenant isolation: User B via GoTrue -> 404 non-member, 403 viewer write
+                # 7. Per-tenant isolation: User B registers, verifies via SMTP, onboards ws_B, cannot touch ws_A
                 reg_b = client_b.post(
                     "/v1/auth/register",
                     headers=proxy_hdrs,
                     json={
-                        "full_name": "Budi Tenant",
+                        "full_name": "Budi Tetangga",
                         "npwp": "3171010101010002",
                         "email": "budi@warungbudi.id",
                         "password": "SandiBudi123!",
                     },
                 )
                 self.assertEqual(reg_b.status_code, 201, reg_b.text)
-                otp_b = self.gotrue.last_signup_otp["budi@warungbudi.id"]
-                self.assertEqual(
-                    client_b.post("/v1/auth/verify-email", headers=proxy_hdrs, json={"token": otp_b, "email": "budi@warungbudi.id"}).status_code,
-                    200,
+                tok_b = _extract_token(self.smtp.messages[-1]["body"])
+                self.assertEqual(client_b.post("/v1/auth/verify-email", headers=proxy_hdrs, json={"token": tok_b}).status_code, 200)
+                onb_b = client_b.post(
+                    "/v1/auth/onboarding",
+                    headers=proxy_hdrs,
+                    json={"business_name": "Warung Budi", "business_type": "service", "sector": "Jasa"},
                 )
-                self.assertEqual(
-                    client_b.post(
-                        "/v1/auth/onboarding",
-                        headers=proxy_hdrs,
-                        json={"business_name": "Warung Budi", "business_type": "service", "sector": "Jasa"},
-                    ).status_code,
-                    201,
-                )
+                self.assertEqual(onb_b.status_code, 201, onb_b.text)
                 usr_b = reg_b.json()["item"]["user_id"]
 
+                # Non-member cross-tenant access returns 404 anti-enumeration
                 self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/offerings", headers=proxy_hdrs).status_code, 404)
                 self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/reports/daily", headers=proxy_hdrs).status_code, 404)
                 self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/workbook", headers=proxy_hdrs).status_code, 404)
@@ -598,6 +481,7 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                     404,
                 )
 
+                # Viewer membership allows read, rejects write (403)
                 v3_mod.app.state.service.add_membership(ws_a, usr_b, role="viewer")
                 self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/offerings", headers=proxy_hdrs).status_code, 200)
                 self.assertEqual(
@@ -612,3 +496,190 @@ class ProductionSupabaseFastApiTests(unittest.TestCase):
                     client_b.put(f"/v1/workspaces/{ws_a}/profile", headers=proxy_hdrs, json={"sector": "Hack"}).status_code,
                     403,
                 )
+
+                # 8. Expired session (> 7 days) is rejected cleanly in production
+                with v3_mod.app.state.service._tx(immediate=True) as conn:
+                    conn.execute(
+                        "UPDATE sessions SET created_at = '2020-01-01T00:00:00+00:00' WHERE actor_id = ?",
+                        (usr_b,),
+                    )
+                expired_res = client_b.get("/v1/auth/session", headers=proxy_hdrs)
+                self.assertEqual(expired_res.status_code, 401)
+                self.assertEqual(expired_res.json()["code"], "session_expired")
+
+    def test_closed_registration_mode_admin_cli_no_smtp_no_public_ai_and_tenant_acl(self):
+        import io
+        import subprocess
+        import sys
+        assert TestClient is not None and v3_mod is not None
+
+        secret_pw_a = "SandiAdminA123!"
+        secret_pw_b = "SandiAdminB123!"
+
+        # 1. --password CLI flag is rejected (never accepted in argv)
+        bad_cli = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.admin_cli",
+                "--db-path",
+                self.db_path,
+                "provision-admin",
+                "--email",
+                "bad@admin.id",
+                "--full-name",
+                "Bad Arg",
+                "--npwp",
+                "01.234.567.4-901.000",
+                "--password",
+                "ShouldFail123",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(bad_cli.returncode, 0)
+
+        # 2. Provision admin A & B via --password-stdin without leaking password/hash to stdout/stderr
+        prov_a = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.admin_cli",
+                "--db-path",
+                self.db_path,
+                "provision-admin",
+                "--email",
+                "admin-a@marketstudio.id",
+                "--full-name",
+                "Admin Pertama",
+                "--npwp",
+                "01.234.567.4-901.000",
+                "--password-stdin",
+            ],
+            input=f"{secret_pw_a}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(prov_a.returncode, 0, prov_a.stderr)
+        self.assertNotIn(secret_pw_a, prov_a.stdout)
+        self.assertNotIn(secret_pw_a, prov_a.stderr)
+        self.assertNotIn("pbkdf2_sha256", prov_a.stdout)
+        admin_a_info = io.StringIO(prov_a.stdout).getvalue()
+        self.assertIn('"is_email_verified": true', admin_a_info)
+
+        prov_b = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.admin_cli",
+                "--db-path",
+                self.db_path,
+                "provision-admin",
+                "--email",
+                "admin-b@marketstudio.id",
+                "--full-name",
+                "Admin Kedua",
+                "--npwp",
+                "3171010101010002",
+                "--workspace-name",
+                "Toko Admin B",
+                "--password-stdin",
+            ],
+            input=f"{secret_pw_b}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(prov_b.returncode, 0, prov_b.stderr)
+        self.assertNotIn(secret_pw_b, prov_b.stdout)
+
+        prod_closed_env = {
+            "MARKETSTUDIO_ENV": "production",
+            "MARKETSTUDIO_PUBLIC_MODE": "1",
+            "MARKETSTUDIO_REGISTRATION_MODE": "closed",
+        }
+        fake_settings = ("sqlite", self.db_path, {}, None, self.allowed_origins, self.proxy_secret)
+        proxy_hdrs = {
+            "X-MarketStudio-Client": "browser",
+            "X-MarketStudio-Proxy-Secret": self.proxy_secret,
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "app.marketstudio.test",
+            "Origin": "https://app.marketstudio.test",
+        }
+
+        with patch.dict(os.environ, prod_closed_env, clear=False), patch.object(
+            v3_mod, "production_settings", return_value=fake_settings
+        ):
+            with (
+                TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client_a,
+                TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client_b,
+            ):
+                health = client_a.get("/health")
+                self.assertEqual(health.status_code, 200)
+                self.assertEqual(health.json()["registration_mode"], "closed")
+
+                # Self-registration, email verify, forgot-password, reset-password, and dev auth are blocked
+                for path, payload in (
+                    (
+                        "/v1/auth/register",
+                        {
+                            "full_name": "Pendaftar Liar",
+                            "npwp": "01.234.567.4-901.999",
+                            "email": "liar@example.id",
+                            "password": "Password123",
+                        },
+                    ),
+                    ("/v1/auth/verify-email", {"token": "any-token"}),
+                    ("/v1/auth/forgot-password", {"email": "admin-a@marketstudio.id"}),
+                    ("/v1/auth/reset-password", {"token": "any-token", "new_password": "PasswordBaru123"}),
+                ):
+                    res = client_a.post(path, headers=proxy_hdrs, json=payload)
+                    self.assertEqual(res.status_code, 403, f"{path}: {res.text}")
+                    self.assertEqual(res.json()["code"], "registration_closed")
+
+                dev_res = client_a.post(
+                    "/v1/sessions",
+                    headers=proxy_hdrs,
+                    json={"actor_id": "superadmin", "passcode": "password"},
+                )
+                self.assertEqual(dev_res.status_code, 403)
+                self.assertEqual(dev_res.json()["code"], "dev_auth_disabled")
+
+                # Provisioned admin A logs in without SMTP, onboards workspace, and creates offering
+                login_a = client_a.post(
+                    "/v1/auth/login",
+                    headers=proxy_hdrs,
+                    json={"email": "admin-a@marketstudio.id", "password": secret_pw_a},
+                )
+                self.assertEqual(login_a.status_code, 200, login_a.text)
+                self.assertNotIn("token", login_a.json()["item"])
+                onb_a = client_a.post(
+                    "/v1/auth/onboarding",
+                    headers=proxy_hdrs,
+                    json={"business_name": "Toko Admin A", "business_type": "goods", "sector": "Ritel"},
+                )
+                self.assertEqual(onb_a.status_code, 201, onb_a.text)
+                ws_a = onb_a.json()["item"]["workspace_id"]
+
+                # Public AI stays off
+                ai_res = client_a.get("/v1/models/chat", headers=proxy_hdrs)
+                self.assertEqual(ai_res.status_code, 403)
+                self.assertEqual(ai_res.json()["code"], "ai_public_disabled")
+
+                # Admin B logs in and cannot access Admin A's workspace (404)
+                login_b = client_b.post(
+                    "/v1/auth/login",
+                    headers=proxy_hdrs,
+                    json={"email": "admin-b@marketstudio.id", "password": secret_pw_b},
+                )
+                self.assertEqual(login_b.status_code, 200, login_b.text)
+                self.assertIsNotNone(login_b.json()["item"]["workspace"])
+                self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/offerings", headers=proxy_hdrs).status_code, 404)
+
+                # Logout revokes session
+                logout_a = client_a.post("/v1/auth/logout", headers=proxy_hdrs)
+                self.assertEqual(logout_a.status_code, 200)
+                self.assertEqual(client_a.get("/v1/auth/session", headers=proxy_hdrs).status_code, 401)
+

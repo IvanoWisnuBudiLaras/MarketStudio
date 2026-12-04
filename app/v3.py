@@ -27,11 +27,11 @@ from app.chat_9router import (
     list_chat_models,
     open_9router_chat_stream,
 )
-from app.db import init_db, is_postgres_dsn
-from app.domain import DomainError, is_transaction_write_permitted, validate_registration_input
+from app.db import init_db, is_postgres_dsn, is_private_or_local_pg_host
+from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
+from app.mailer import SmtpConfig, resolve_registration_mode, resolve_smtp_config
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
-from app.supabase_auth import SupabaseAuthClient, SupabaseAuthConfig, resolve_supabase_auth_config
 from app.workbook import ensure_workbook_table, register_workbook_routes
 
 
@@ -119,7 +119,7 @@ def _parse_allowed_origins(raw: str) -> frozenset[str]:
     return frozenset(origins)
 
 
-def production_settings() -> tuple[str, str, dict[str, str], SupabaseAuthConfig, frozenset[str], str | None]:
+def production_settings() -> tuple[str, str, dict[str, str], SmtpConfig | None, frozenset[str], str | None]:
     if os.environ.get("MARKETSTUDIO_ENV") != "production":
         raise RuntimeError("production_settings requires MARKETSTUDIO_ENV=production.")
     forbidden_tokens = ("STUB", "BOOTSTRAP", "EXPOSE_TEST", "ENABLE_TEST_FAULTS", "ENABLE_AI_STUBS", "V3_IDENTITIES", "SQLITE")
@@ -137,13 +137,17 @@ def production_settings() -> tuple[str, str, dict[str, str], SupabaseAuthConfig,
     if not is_postgres_dsn(pg_url):
         raise RuntimeError("Configure valid DATABASE_URL when MARKETSTUDIO_ENV=production.")
 
-    dsn_params = {k.lower(): v.strip().lower() for k, v in parse_qsl(urlsplit(pg_url).query, keep_blank_values=True)}
+    parsed_pg = urlsplit(pg_url)
+    pg_host = (parsed_pg.hostname or "").strip().lower()
+    dsn_params = {k.lower(): v.strip().lower() for k, v in parse_qsl(parsed_pg.query, keep_blank_values=True)}
     env_sslmode = (os.environ.get("MARKETSTUDIO_PG_SSLMODE") or "").strip().lower()
-    if dsn_params.get("sslmode") == "disable" or env_sslmode == "disable":
-        raise RuntimeError("Production PostgreSQL connection cannot disable SSL.")
+    if (dsn_params.get("sslmode") == "disable" or env_sslmode == "disable") and not is_private_or_local_pg_host(pg_host):
+        raise RuntimeError("Production PostgreSQL connection cannot disable SSL on non-private hosts.")
 
-    supabase_cfg = resolve_supabase_auth_config(require_in_production=True)
-    assert supabase_cfg is not None
+    reg_mode = resolve_registration_mode()
+    smtp_cfg = resolve_smtp_config(require_in_production=(reg_mode == "open"))
+    if reg_mode == "open":
+        assert smtp_cfg is not None
     allowed_origins = _parse_allowed_origins(os.environ.get("MARKETSTUDIO_ALLOWED_ORIGINS") or "")
 
     raw_proxy_secret = (os.environ.get("MARKETSTUDIO_PROXY_SECRET") or "").strip()
@@ -151,33 +155,37 @@ def production_settings() -> tuple[str, str, dict[str, str], SupabaseAuthConfig,
         raise RuntimeError("MARKETSTUDIO_PROXY_SECRET must be at least 24 characters when configured.")
     proxy_secret = raw_proxy_secret or None
 
-    return "postgres", pg_url, {}, supabase_cfg, allowed_origins, proxy_secret
+    return "postgres", pg_url, {}, smtp_cfg, allowed_origins, proxy_secret
 
 
-def runtime_settings() -> tuple[str, str | Path, dict[str, str], SupabaseAuthConfig | None, frozenset[str] | None, str | None]:
+def runtime_settings() -> tuple[str, str | Path, dict[str, str], SmtpConfig | None, frozenset[str] | None, str | None]:
     env_mode = (os.environ.get("MARKETSTUDIO_ENV") or "").strip()
     if env_mode == "production":
         return production_settings()
     if env_mode in {"development", "test"}:
         backend, db_target, identities = local_settings()
-        supabase_cfg = resolve_supabase_auth_config(require_in_production=False)
+        resolve_registration_mode()
+        smtp_cfg = resolve_smtp_config(require_in_production=False)
         raw_origins = (os.environ.get("MARKETSTUDIO_ALLOWED_ORIGINS") or "").strip()
         allowed_origins = _parse_allowed_origins(raw_origins) if raw_origins else None
         raw_proxy_secret = (os.environ.get("MARKETSTUDIO_PROXY_SECRET") or "").strip()
         proxy_secret = raw_proxy_secret or None
-        return backend, db_target, identities, supabase_cfg, allowed_origins, proxy_secret
+        return backend, db_target, identities, smtp_cfg, allowed_origins, proxy_secret
     raise RuntimeError("Configure MARKETSTUDIO_ENV as 'development', 'test', or 'production'.")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    backend, db_target, identities, supabase_cfg, allowed_origins, proxy_secret = runtime_settings()
+    backend, db_target, identities, smtp_cfg, allowed_origins, proxy_secret = runtime_settings()
+    reg_mode = resolve_registration_mode()
     env_mode = (os.environ.get("MARKETSTUDIO_ENV") or "").strip()
     if backend == "postgres":
         service = BaselineService(
             database_url=str(db_target),
             backend="postgres",
             session_principals=identities,
+            smtp_config=smtp_cfg,
+            registration_mode=reg_mode,
         )
         init_db(service.db_config, auto_migrate=service.db_config.auto_migrate)
     else:
@@ -185,6 +193,8 @@ async def lifespan(app: FastAPI):
             str(db_target),
             backend="sqlite",
             session_principals=identities,
+            smtp_config=smtp_cfg,
+            registration_mode=reg_mode,
         )
         init_db(service.db_config)
     if backend == "sqlite":
@@ -231,7 +241,7 @@ async def lifespan(app: FastAPI):
     app.state.identities = frozenset(identities)
     app.state.allowed_origins = allowed_origins
     app.state.proxy_secret = proxy_secret
-    app.state.supabase_auth = SupabaseAuthClient(supabase_cfg) if supabase_cfg is not None else None
+    app.state.registration_mode = reg_mode
     try:
         yield
     finally:
@@ -384,13 +394,11 @@ def actor(request: Request):
     token, from_cookie = _extract_token(request)
     if from_cookie:
         _verify_cookie_csrf(request)
-    supabase_auth = getattr(request.app.state, "supabase_auth", None)
-    if supabase_auth is not None:
-        supabase_uid, _ = supabase_auth.get_user(token)
-        return request.app.state.service.ensure_supabase_actor_active(supabase_uid=supabase_uid)
-    if _is_production(request):
-        raise DomainError(503, "auth_provider_unconfigured", "Konfigurasi Supabase Auth produksi belum tersedia.")
     principal = request.app.state.service.resolve_session(token)
+    if _is_production(request):
+        if principal.startswith("usr_"):
+            return principal
+        raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
     # Principal is valid if it's in configured local dev identities or is a registered user
     if principal in request.app.state.identities or principal.startswith("usr_"):
         return principal
@@ -430,7 +438,12 @@ def body_schema(*fields: str):
 
 @app.get("/health")
 def health(request: Request):
-    return {"status": "ok", "service": "marketstudio-v3", "db_backend": getattr(request.app.state, "db_backend", "sqlite")}
+    return {
+        "status": "ok",
+        "service": "marketstudio-v3",
+        "db_backend": getattr(request.app.state, "db_backend", "sqlite"),
+        "registration_mode": getattr(request.app.state, "registration_mode", "open"),
+    }
 
 
 @app.post("/v1/sessions", response_model=Item, status_code=201, openapi_extra=body_schema("actor_id", "passcode"))
@@ -458,8 +471,18 @@ def _get_pending_business_name(service: BaselineService, user_id: str) -> str | 
     return str(row["business_name"]) if row else None
 
 
+def _assert_registration_open(request: Request) -> None:
+    if getattr(request.app.state, "registration_mode", "open") == "closed":
+        raise DomainError(
+            403,
+            "registration_closed",
+            "Pendaftaran mandiri dan reset kata sandi dinonaktifkan pada mode akses admin-only. Hubungi admin sistem.",
+        )
+
+
 @app.post("/v1/auth/register", response_model=Item, status_code=201, openapi_extra=body_schema("full_name", "business_name", "npwp", "email", "password"))
 def auth_register(request: Request, data: dict = Depends(payload)):
+    _assert_registration_open(request)
     raw_bname = data.get("business_name")
     clean_bname: str | None = None
     if raw_bname is not None:
@@ -485,51 +508,13 @@ def auth_register(request: Request, data: dict = Depends(payload)):
         )
         result["pending_business_name"] = clean_bname
 
-    supabase_auth = getattr(request.app.state, "supabase_auth", None)
-    if supabase_auth is not None:
-        full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(data)
-        request.app.state.service.check_registration_conflicts(email, npwp_digits)
-        supabase_uid = supabase_auth.sign_up(email=email, password=password, full_name=full_name)
-        result = request.app.state.service.record_supabase_user(
-            supabase_uid=supabase_uid,
-            full_name=full_name,
-            npwp_digits=npwp_digits,
-            npwp_masked=npwp_masked,
-            email=email,
-            post_insert_hook=save_pending_business,
-        )
-        return reply(request, 201, item=result)
-
-    if _is_production(request):
-        raise DomainError(503, "auth_provider_unconfigured", "Konfigurasi Supabase Auth produksi belum tersedia.")
     result = request.app.state.service.register_user(data, post_insert_hook=save_pending_business)
     return reply(request, 201, item=result)
 
 
 @app.post("/v1/auth/verify-email", response_model=Item, status_code=200, openapi_extra=body_schema("token"))
 def auth_verify_email(request: Request, data: dict = Depends(payload)):
-    supabase_auth = getattr(request.app.state, "supabase_auth", None)
-    if supabase_auth is not None:
-        supabase_uid, _, session_token = supabase_auth.verify_email(
-            token=data.get("token", ""),
-            email=data.get("email"),
-        )
-        synced = request.app.state.service.sync_supabase_verified_user(supabase_uid=supabase_uid)
-        result = {
-            "verified": True,
-            "user_id": synced["user_id"],
-            "email": synced["email"],
-            "full_name": synced["full_name"],
-            "session_token": session_token,
-        }
-        pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
-        if pending_bname:
-            result["pending_business_name"] = pending_bname
-        body = {k: v for k, v in result.items() if k != "session_token"} if _is_browser_client(request) else result
-        return _set_session_cookie(request, reply(request, 200, item=body), session_token, remember_me=True)
-
-    if _is_production(request):
-        raise DomainError(503, "auth_provider_unconfigured", "Konfigurasi Supabase Auth produksi belum tersedia.")
+    _assert_registration_open(request)
     result = request.app.state.service.verify_email(data.get("token", ""))
     pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
     if pending_bname:
@@ -541,19 +526,7 @@ def auth_verify_email(request: Request, data: dict = Depends(payload)):
 
 @app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password", "remember_me"))
 def auth_login(request: Request, data: dict = Depends(payload)):
-    supabase_auth = getattr(request.app.state, "supabase_auth", None)
-    if supabase_auth is not None:
-        email_raw = data.get("email")
-        password_raw = data.get("password")
-        if not isinstance(email_raw, str) or not email_raw.strip() or not isinstance(password_raw, str) or not password_raw:
-            raise DomainError(422, "validation_error", "Email dan password wajib diisi.")
-        supabase_uid, _, token = supabase_auth.login(email=email_raw.strip().lower(), password=password_raw)
-        result = request.app.state.service.sync_supabase_verified_user(supabase_uid=supabase_uid)
-        result["token"] = token
-    else:
-        if _is_production(request):
-            raise DomainError(503, "auth_provider_unconfigured", "Konfigurasi Supabase Auth produksi belum tersedia.")
-        result = request.app.state.service.login_user(data)
+    result = request.app.state.service.login_user(data)
     if result.get("workspace") is None:
         pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
         if pending_bname:
@@ -576,13 +549,9 @@ def auth_logout(request: Request):
         header_tok,
         cookie_tok,
     }
-    supabase_auth = getattr(request.app.state, "supabase_auth", None)
     for tok in tokens:
         if tok:
-            if supabase_auth is not None:
-                supabase_auth.logout(tok)
-            else:
-                request.app.state.service.revoke_session(tok)
+            request.app.state.service.revoke_session(tok)
     response = reply(request, 200, item={"message": "Sesi berhasil ditutup."})
     response.delete_cookie(key=SESSION_COOKIE, path="/", secure=_cookie_secure(request), samesite="lax", httponly=True)
     return response
@@ -613,31 +582,14 @@ def auth_session(request: Request, principal: str = Depends(actor)):
 
 @app.post("/v1/auth/forgot-password", response_model=Item, status_code=200, openapi_extra=body_schema("email"))
 def auth_forgot_password(request: Request, data: dict = Depends(payload)):
-    supabase_auth = getattr(request.app.state, "supabase_auth", None)
-    if supabase_auth is not None:
-        email_raw = data.get("email")
-        if not isinstance(email_raw, str) or not email_raw.strip():
-            raise DomainError(422, "validation_error", "Email wajib diisi.", {"email": "Email wajib diisi."})
-        supabase_auth.request_password_reset(email=email_raw.strip().lower())
-        return reply(request, 200, item={"message": "Jika alamat email terdaftar, instruksi reset password telah dikirimkan."})
-    if _is_production(request):
-        raise DomainError(503, "auth_provider_unconfigured", "Konfigurasi Supabase Auth produksi belum tersedia.")
+    _assert_registration_open(request)
     result = request.app.state.service.request_password_reset(data)
     return reply(request, 200, item=result)
 
 
 @app.post("/v1/auth/reset-password", response_model=Item, status_code=200, openapi_extra=body_schema("token", "new_password"))
 def auth_reset_password(request: Request, data: dict = Depends(payload)):
-    supabase_auth = getattr(request.app.state, "supabase_auth", None)
-    if supabase_auth is not None:
-        supabase_auth.reset_password(
-            token=data.get("token", ""),
-            new_password=data.get("new_password", data.get("password")),
-            email=data.get("email"),
-        )
-        return reply(request, 200, item={"message": "Password berhasil diubah. Silakan masuk kembali dengan password baru Anda."})
-    if _is_production(request):
-        raise DomainError(503, "auth_provider_unconfigured", "Konfigurasi Supabase Auth produksi belum tersedia.")
+    _assert_registration_open(request)
     result = request.app.state.service.reset_password(data)
     return reply(request, 200, item=result)
 

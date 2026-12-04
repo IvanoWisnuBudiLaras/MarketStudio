@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import sqlite3
 from contextlib import closing, contextmanager
@@ -21,6 +22,19 @@ DEFAULT_DB_PATH = os.environ.get(
 
 _SENSITIVE_DSN_QUERY_KEYS = frozenset({"password", "pass", "pgpassword", "sslpassword"})
 _LOCAL_PG_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1"})
+
+
+def is_private_or_local_pg_host(host: str) -> bool:
+    """Return True if PostgreSQL host is loopback, RFC1918/RFC4193 private IP, or single-label private service."""
+    clean = host.strip().lower().rstrip(".")
+    if clean in _LOCAL_PG_HOSTS:
+        return True
+    try:
+        addr = ipaddress.ip_address(clean)
+        return addr.is_loopback or addr.is_private or addr.is_link_local
+    except ValueError:
+        # Single-label hostnames (e.g. Docker Compose service name "postgres") are private-network only.
+        return "." not in clean and "/" not in clean and len(clean) > 0
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -537,7 +551,7 @@ def resolve_db_config(
         sslmode = env_sslmode
     else:
         host = (parsed.hostname or "").strip().lower()
-        sslmode = None if host in _LOCAL_PG_HOSTS else "require"
+        sslmode = None if is_private_or_local_pg_host(host) else "require"
 
     connect_timeout = _parse_int_env("MARKETSTUDIO_DB_CONNECT_TIMEOUT", 10, minimum=1)
     pool_min_size = _parse_int_env("MARKETSTUDIO_DB_POOL_MIN", 1, minimum=1)
