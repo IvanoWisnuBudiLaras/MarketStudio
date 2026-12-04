@@ -26,6 +26,7 @@ export interface WorkspaceTab {
   type: ArtifactType;
   title: string;
   data: Record<string, unknown>;
+  origin?: "assistant";
 }
 
 export interface SavedArtifact {
@@ -34,6 +35,7 @@ export interface SavedArtifact {
   type: ArtifactType;
   title: string;
   data: Record<string, unknown>;
+  origin?: "assistant";
   updatedAt: string;
 }
 

@@ -65,7 +65,9 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
       return;
     }
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-    res.write('data: {"choices":[{"delta":{"content":"Analisis singkat siap membantu."},"finish_reason":"stop"}]}\n\n');
+    const artifact = JSON.stringify({ type: "table", data: { columns: ["Produk"], rows: [["Contoh AI"]] } });
+    const content = `Analisis singkat siap membantu.\n\`\`\`mermaid\nflowchart LR\nA-->B\n\`\`\`\n\`\`\`marketstudio-artifact\n${artifact}\n\`\`\``;
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] })}\n\n`);
     res.write("data: [DONE]\n\n");
     res.end();
   });
@@ -163,6 +165,16 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     await expect(reviewArticle).toBeVisible();
     await expect(reviewArticle).toContainText("Ringkasan Analisis");
     await expect(reviewArticle).toContainText("Snapshot:");
+
+    await page.getByRole("button", { name: "Buka artefak" }).click();
+    await expect(page.getByRole("cell", { name: "Contoh AI" })).toBeVisible();
+    await expect(page.getByText("Dibuat dari jawaban AI. Periksa angka pada laporan usaha sebelum digunakan.")).toBeVisible();
+    await page.getByRole("tab", { name: "AI Business Review" }).click();
+    // AI output can be opened only through the bounded, validated Mermaid artifact.
+    await page.getByRole("button", { name: "Buka diagram" }).click();
+    await expect(page.getByRole("img", { name: "Diagram Mermaid" })).toBeVisible();
+    await page.getByRole("tab", { name: "AI Business Review" }).click();
+    await expect(reviewArticle).toBeVisible();
 
     // Toggle close right panel -> chat history & unsent draft stay intact (no remount)
     const toggleBtn = page.getByTestId("intelligence-split-toggle");

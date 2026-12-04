@@ -38,6 +38,7 @@ import {
   type StoredChatConversation,
 } from "./intelligence-chat-store";
 import { Panel } from "./panel";
+import { extractMermaid, extractStructuredArtifact, type ArtifactData } from "./intelligence/artifact-schema";
 
 const STARTER_PROMPTS = [
   "Ringkasan omzet, HPP, dan arus kas hari ini",
@@ -66,6 +67,8 @@ export function IntelligenceChatPanel({
   offerings,
   periodDate,
   store = intelligenceChatStore,
+  onOpenDiagram,
+  onOpenArtifact,
 }: {
   workspace: Workspace;
   accountId: string;
@@ -73,6 +76,8 @@ export function IntelligenceChatPanel({
   offerings: Offering[];
   periodDate?: string;
   store?: IntelligenceChatStore;
+  onOpenDiagram?: (source: string) => void;
+  onOpenArtifact?: (artifact: ArtifactData) => void;
 }) {
   const safeAccountId = accountId.trim();
   const safeWorkspaceId = workspace.workspace_id.trim();
@@ -936,6 +941,18 @@ export function IntelligenceChatPanel({
 
                     {msg.content && (
                       <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                    )}
+                    {!isUser && msg.status === "done" && onOpenDiagram && extractMermaid(msg.content) && (
+                      <button type="button" className="btn-secondary mt-2" onClick={() => {
+                        const source = extractMermaid(msg.content);
+                        if (source) onOpenDiagram(source);
+                      }}>Buka diagram</button>
+                    )}
+                    {!isUser && msg.status === "done" && onOpenArtifact && extractStructuredArtifact(msg.content) && (
+                      <button type="button" className="btn-secondary mt-2" onClick={() => {
+                        const artifact = extractStructuredArtifact(msg.content);
+                        if (artifact) onOpenArtifact(artifact);
+                      }}>Buka artefak</button>
                     )}
 
                     {!isUser && msg.status === "streaming" && (

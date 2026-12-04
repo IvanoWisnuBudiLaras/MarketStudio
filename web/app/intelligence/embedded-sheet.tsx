@@ -7,6 +7,7 @@ import enUS from "@univerjs/preset-sheets-core/locales/en-US";
 import "@univerjs/preset-sheets-core/lib/index.css";
 import { useTheme } from "../theme";
 import { buildUniverTheme } from "../worksheet/univer-theme";
+import { artifactCell } from "./artifact-schema";
 
 export interface EmbeddedSheetProps {
   sheetId: string;
@@ -34,14 +35,14 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
     if (columns.length > 0) {
       cellData[0] = {};
       columns.forEach((col, cIdx) => {
-        cellData[0][cIdx] = { v: col, s: { bl: 1 } };
+        cellData[0][cIdx] = { ...artifactCell(col), s: { bl: 1 } };
       });
     }
     rows.forEach((r, rIdx) => {
       const targetRow = columns.length > 0 ? rIdx + 1 : rIdx;
       cellData[targetRow] = {};
       r.forEach((val, cIdx) => {
-        cellData[targetRow][cIdx] = { v: val };
+        cellData[targetRow][cIdx] = artifactCell(val);
       });
     });
 

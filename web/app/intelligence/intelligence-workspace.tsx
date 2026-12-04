@@ -96,14 +96,15 @@ export function IntelligenceWorkspace({
     void saveWorkspaceTabs(partitionKey, tabs);
   }, [partitionKey, tabs, tabsLoaded]);
 
-  function addArtifactTab(type: ArtifactType, customTitle?: string, data: Record<string, unknown> = {}) {
+  function addArtifactTab(type: ArtifactType, customTitle?: string, data: Record<string, unknown> = {}, origin?: "assistant") {
     const def = ARTIFACT_CATALOG.find((c) => c.type === type);
-    const id = `art_${Date.now().toString(36)}`;
+    const id = `art_${crypto.randomUUID()}`;
     const newTab: WorkspaceTab = {
       id,
       type,
       title: customTitle ?? def?.label ?? "Artefak",
       data,
+      origin,
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(id);
@@ -122,6 +123,7 @@ export function IntelligenceWorkspace({
       type: activeArtifactTab.type,
       title: activeArtifactTab.title,
       data: activeArtifactTab.data,
+      origin: activeArtifactTab.origin,
       updatedAt: new Date().toISOString(),
     };
     await saveArtifact(artifact);
@@ -134,7 +136,7 @@ export function IntelligenceWorkspace({
   function handleOpenSavedArtifact(art: SavedArtifact) {
     setTabs((prev) => {
       if (prev.some((t) => t.id === art.id)) return prev;
-      return [...prev, { id: art.id, type: art.type, title: art.title, data: art.data }];
+      return [...prev, { id: art.id, type: art.type, title: art.title, data: art.data, origin: art.origin }];
     });
     setActiveTabId(art.id);
     setOpenSignal((n) => n + 1);
@@ -268,6 +270,7 @@ export function IntelligenceWorkspace({
 
       {activeArtifactTab ? (
         <div className="min-h-[360px] min-w-0">
+          {activeArtifactTab.origin === "assistant" && <p role="status" className="text-xs text-[var(--text-muted)]">Dibuat dari jawaban AI. Periksa angka pada laporan usaha sebelum digunakan.</p>}
           {activeArtifactTab.type === "diagram" && (
             <label className="mb-3">
               Sumber diagram Mermaid
@@ -311,6 +314,11 @@ export function IntelligenceWorkspace({
             accountId={actorId}
             token={token}
             offerings={offerings}
+            onOpenDiagram={(source) => addArtifactTab("diagram", "Diagram dari percakapan", { source }, "assistant")}
+            onOpenArtifact={(artifact) => {
+              const { type, ...data } = artifact;
+              addArtifactTab(type, "Artefak dari percakapan", data, "assistant");
+            }}
           />
         }
         secondary={secondaryPane}

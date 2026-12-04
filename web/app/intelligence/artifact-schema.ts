@@ -1,5 +1,9 @@
 /** Validate untrusted artifact data before passing it to visualization libraries. */
 export type CellValue = string | number;
+/** Model-supplied strings are literal cells, never executable spreadsheet formulas. */
+export function artifactCell(value: CellValue): { v: CellValue; t: 2 | 4 } {
+  return typeof value === "string" ? { v: value, t: 4 } : { v: value, t: 2 };
+}
 export type ArtifactData =
   | { type: "table" | "spreadsheet"; columns: string[]; rows: CellValue[][] }
   | { type: "chart"; chartKind: "bar" | "line" | "pie"; series: { label: string; value: number }[] }
@@ -7,6 +11,27 @@ export type ArtifactData =
 
 const text = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
 const cell = (value: unknown): value is CellValue => text(value, 1000) || (typeof value === "number" && Number.isFinite(value));
+
+/** Only explicit Mermaid fences can be offered as an artifact; opening remains a user action. */
+export function extractMermaid(content: string): string | null {
+  const match = /```mermaid[ \t]*\r?\n([\s\S]{1,8000}?)```/i.exec(content);
+  const source = match?.[1]?.trim();
+  return source && parseArtifact("diagram", { source }) ? source : null;
+}
+
+/** Only allowlisted, bounded data can cross from an AI response into the registry. */
+export function extractStructuredArtifact(content: string): ArtifactData | null {
+  const match = /```marketstudio-artifact[ \t]*\r?\n([\s\S]{1,16000}?)```/i.exec(content);
+  if (!match) return null;
+  try {
+    const envelope: unknown = JSON.parse(match[1]);
+    if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return null;
+    const candidate = envelope as Record<string, unknown>;
+    return parseArtifact(candidate.type, candidate.data);
+  } catch {
+    return null;
+  }
+}
 
 export function parseArtifact(type: unknown, data: unknown): ArtifactData | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
