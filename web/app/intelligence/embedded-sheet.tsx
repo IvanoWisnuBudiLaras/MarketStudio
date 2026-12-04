@@ -14,9 +14,10 @@ export interface EmbeddedSheetProps {
   sheetName: string;
   columns?: string[];
   rows?: (string | number)[][];
+  minimal?: boolean;
 }
 
-export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows = [] }: EmbeddedSheetProps) {
+export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows = [], minimal = false }: EmbeddedSheetProps) {
   const { preset, resolvedMode } = useTheme();
   const hostRef = useRef<HTMLDivElement>(null);
   const univerApiRef = useRef<ReturnType<typeof createUniver>["univerAPI"] | null>(null);
@@ -52,9 +53,9 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
       presets: [
         UniverSheetsCorePreset({
           container,
-          header: true,
-          toolbar: true,
-          footer: {
+          header: !minimal,
+          toolbar: !minimal,
+          footer: minimal ? false : {
             sheetBar: true,
             statisticBar: true,
             menus: true,
@@ -98,7 +99,7 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
       });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sheetId]);
+  }, [sheetId, minimal]);
 
   useEffect(() => {
     const api = univerApiRef.current;

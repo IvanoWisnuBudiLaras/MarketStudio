@@ -45,6 +45,7 @@ test("design preview is explicit, local-only, and does not call the backend", as
     await page.getByRole("button", { name: "Intelligence Studio" }).click();
     await page.getByRole("button", { name: "Creative Studio" }).click();
     await page.getByRole("button", { name: "Spreadsheet Studio" }).click();
+    await expect(page.getByLabel("Spreadsheet Pratinjau")).toBeVisible();
     expect(apiCalls).toEqual([]);
     const accessibility = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
     expect(accessibility.violations).toEqual([]);

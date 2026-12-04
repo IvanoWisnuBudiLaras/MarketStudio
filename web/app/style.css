@@ -632,7 +632,7 @@ h2 { font-weight: 680; font-size: 1.05rem; margin-bottom: 10px; color: var(--tex
   :focus-visible { outline: 3px solid #60A5FA; outline-offset: 2px; }
   [role="alert"] { color: var(--danger-text); overflow-wrap: anywhere; }
   th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
-  th { font-weight: 600; color: var(--text-muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+  th { font-weight: 600; color: var(--text-secondary); font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
 }
 dt { color: var(--text-muted); font-size: 13px; font-weight: 550; }
 dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 700; color: var(--text-primary); }
