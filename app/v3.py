@@ -154,6 +154,8 @@ def production_settings() -> tuple[str, str, dict[str, str], SmtpConfig | None, 
     if raw_proxy_secret and len(raw_proxy_secret) < 24:
         raise RuntimeError("MARKETSTUDIO_PROXY_SECRET must be at least 24 characters when configured.")
     proxy_secret = raw_proxy_secret or None
+    if reg_mode == "trial" and not proxy_secret:
+        raise RuntimeError("Trial registration requires MARKETSTUDIO_PROXY_SECRET.")
 
     return "postgres", pg_url, {}, smtp_cfg, allowed_origins, proxy_secret
 
@@ -508,7 +510,14 @@ def auth_register(request: Request, data: dict = Depends(payload)):
         )
         result["pending_business_name"] = clean_bname
 
-    result = request.app.state.service.register_user(data, post_insert_hook=save_pending_business)
+    trial_client = "local"
+    if getattr(request.app.state, "registration_mode", "open") == "trial" and _is_production(request):
+        import ipaddress
+        try:
+            trial_client = str(ipaddress.ip_address(request.headers.get("x-marketstudio-client-ip", "")))
+        except ValueError:
+            raise DomainError(403, "client_ip_required", "Identitas jaringan tidak tersedia; gunakan situs MarketStudio.") from None
+    result = request.app.state.service.register_user(data, post_insert_hook=save_pending_business, trial_client=trial_client)
     return reply(request, 201, item=result)
 
 

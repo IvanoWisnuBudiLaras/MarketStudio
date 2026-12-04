@@ -11,6 +11,7 @@ export default function WorksheetPage() {
       aiEnabled={isLocalAiEnabled()}
       devAuthEnabled={isLocalDevMode()}
       registrationClosed={isRegistrationClosed()}
+      trialRegistration={(process.env.MARKETSTUDIO_REGISTRATION_MODE ?? "").trim().toLowerCase() === "trial"}
     />
   );
 }

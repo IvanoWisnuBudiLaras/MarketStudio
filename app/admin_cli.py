@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
     )
     prov.add_argument("--email", required=True, help="Admin email address")
     prov.add_argument("--full-name", required=True, help="Admin full name")
-    prov.add_argument("--npwp", required=True, help="NPWP (15 or 16 digits)")
+    prov.add_argument("--npwp", default=None, help="Optional NPWP (15 or 16 digits)")
     prov.add_argument("--workspace-name", default=None, help="Optional initial workspace name")
     prov.add_argument(
         "--business-type",

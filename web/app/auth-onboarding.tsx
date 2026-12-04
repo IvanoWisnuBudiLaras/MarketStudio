@@ -35,6 +35,7 @@ interface AuthOnboardingProps {
   initialBusinessName?: string;
   devAuthEnabled?: boolean;
   registrationClosed?: boolean;
+  trialRegistration?: boolean;
   onAuthenticated: (session: { token: string; actor_id: string; full_name?: string }) => void;
 }
 
@@ -44,6 +45,7 @@ export function AuthOnboardingModal({
   initialBusinessName = "",
   devAuthEnabled = true,
   registrationClosed = false,
+  trialRegistration = false,
   onAuthenticated,
 }: AuthOnboardingProps) {
   const { resolvedMode, setMode: setThemeMode } = useTheme();
@@ -155,7 +157,7 @@ export function AuthOnboardingModal({
     setBusy(true);
     try {
       const res = await api<{
-        item: { user_id: string; email: string; verification_token?: string; pending_business_name?: string };
+        item: { user_id: string; email: string; verification_token?: string; pending_business_name?: string; login_allowed_without_verification?: boolean };
       }>("auth/register", "", {
         full_name: fullName,
         npwp,
@@ -166,6 +168,11 @@ export function AuthOnboardingModal({
 
       const savedBname = res.item.pending_business_name || regBusinessName.trim();
       if (savedBname) setBusinessName(savedBname);
+      if (res.item.login_allowed_without_verification) {
+        setSuccess("Pendaftaran berhasil. Silakan masuk; email belum diverifikasi.");
+        setMode("login");
+        return;
+      }
       if (res.item.verification_token) {
         setVerificationToken(res.item.verification_token);
         setSuccess("Pendaftaran berhasil! Token verifikasi email telah dibuat.");
@@ -570,7 +577,7 @@ export function AuthOnboardingModal({
                   />
                   <span>Ingat saya</span>
                 </label>
-                {!registrationClosed && (
+                {!registrationClosed && !trialRegistration && (
                   <button
                     type="button"
                     className="link-btn"
@@ -728,14 +735,13 @@ export function AuthOnboardingModal({
               <div className="auth-field">
                 <div className="field-split">
                   <label htmlFor="reg-npwp">NPWP (15 atau 16 Digit)</label>
-                  <span className="field-hint">Validasi format lokal</span>
+                  <span className="field-hint">Opsional · validasi format lokal</span>
                 </div>
                 <div className="input-wrap">
                   <FileText size={17} className="input-icon" aria-hidden />
                   <input
                     id="reg-npwp"
                     type="text"
-                    required
                     placeholder="01.234.567.8-901.000 atau NIK 16 digit"
                     value={npwp}
                     onChange={(e) => setNpwp(e.target.value)}

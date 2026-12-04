@@ -126,6 +126,63 @@ class ProductionAuthServiceTests(unittest.TestCase):
             app_base_url="https://app.marketstudio.test",
         )
 
+    def test_trial_registration_without_npwp_and_email_verification(self):
+        from app.db import init_db
+
+        with patch.dict(os.environ, {"MARKETSTUDIO_ENV": "production"}, clear=False), patch(
+            "app.service.resolve_smtp_config", return_value=None
+        ):
+            svc = BaselineService(self.db_path, session_principals={}, registration_mode="trial")
+            self.addCleanup(svc.close)
+            init_db(svc.db_config)
+            svc._registration_mode = "open"
+            svc._smtp_config = self.smtp_cfg
+            old = {"full_name": "Old User", "email": "old@example.id", "password": "TrialPass123"}
+            with patch("app.service.send_auth_email"):
+                svc.register_user(old)
+            svc._registration_mode = "trial"
+            svc._smtp_config = None
+            with self.assertRaises(DomainError) as old_login:
+                svc.login_user(old)
+            self.assertEqual(old_login.exception.code, "email_not_verified")
+
+            payload = {"full_name": "Trial User", "email": "trial@example.id", "password": "TrialPass123"}
+            reg = svc.register_user(payload)
+            with svc._tx() as conn:
+                attempts = conn.execute("SELECT attempt_count FROM auth_rate_limits WHERE key LIKE ?", ("trial_registration:%",)).fetchone()["attempt_count"]
+            with self.assertRaises(DomainError):
+                svc.register_user(payload)
+            with svc._tx() as conn:
+                self.assertEqual(conn.execute("SELECT attempt_count FROM auth_rate_limits WHERE key LIKE ?", ("trial_registration:%",)).fetchone()["attempt_count"], attempts)
+            self.assertFalse(reg["is_email_verified"])
+            self.assertTrue(reg["login_allowed_without_verification"])
+            with svc._tx() as conn:
+                self.assertIsNone(conn.execute("SELECT tax_identity_id FROM tax_identities WHERE user_id = ?", (reg["user_id"],)).fetchone())
+            login = svc.login_user(payload)
+            self.assertEqual(svc.resolve_session(login["token"]), reg["user_id"])
+            ws = svc.complete_business_onboarding(reg["user_id"], {"business_name": "Usaha Trial"})
+            other = svc.register_user({"full_name": "Other User", "email": "other@example.id", "password": "OtherPass123"})
+            with self.assertRaises(DomainError):
+                svc.list_offerings(ws["workspace_id"], other["user_id"])
+            with self.assertRaises(RuntimeError):
+                svc.register_user({"full_name": "Fail User", "email": "fail@example.id", "password": "TrialPass123"}, post_insert_hook=lambda *_: (_ for _ in ()).throw(RuntimeError("rollback")))
+            with svc._tx() as conn:
+                self.assertIsNone(conn.execute("SELECT user_id FROM users WHERE email = ?", ("fail@example.id",)).fetchone())
+            with self.assertRaises(DomainError):
+                svc.request_password_reset({"email": payload["email"]})
+            with svc._tx(immediate=True) as conn:
+                conn.execute("UPDATE auth_rate_limits SET attempt_count = 5 WHERE key LIKE ?", ("trial_registration:%",))
+            with patch("app.service._hash_password") as hash_password:
+                with self.assertRaises(DomainError) as limited:
+                    svc.register_user({"full_name": "Limit User", "email": "limit@example.id", "password": "TrialPass123"})
+                self.assertEqual(limited.exception.code, "rate_limited")
+                hash_password.assert_not_called()
+            svc._registration_mode = "open"
+            with self.assertRaises(DomainError):
+                svc.resolve_session(login["token"])
+            with self.assertRaises(DomainError):
+                svc.login_user(payload)
+
     def test_mailer_requires_tls_in_production_and_uses_starttls_or_ssl(self):
         with patch.dict(
             os.environ,
@@ -336,6 +393,28 @@ class ProductionFastApiAuthTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True):
                 with self.assertRaises(RuntimeError, msg=f"Expected fail-closed for {override}"):
                     v3_mod.runtime_settings()
+
+    def test_trial_registration_requires_authenticated_proxy_and_valid_client_ip(self):
+        assert TestClient is not None and v3_mod is not None
+        env = {"MARKETSTUDIO_ENV": "production", "MARKETSTUDIO_PUBLIC_MODE": "1", "MARKETSTUDIO_REGISTRATION_MODE": "trial"}
+        fake_settings = ("sqlite", self.db_path, {}, None, self.allowed_origins, self.proxy_secret)
+        payload = {"full_name": "Trial Proxy", "email": "proxy-trial@example.id", "password": "TrialPass123"}
+        headers = {"X-MarketStudio-Proxy-Secret": self.proxy_secret, "X-MarketStudio-Client": "browser", "X-Forwarded-Proto": "https", "Origin": "https://app.marketstudio.test"}
+        with patch.dict(os.environ, env, clear=False), patch.object(v3_mod, "production_settings", return_value=fake_settings), patch("app.service.resolve_smtp_config", return_value=None):
+            with TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client:
+                forged = client.post("/v1/auth/register", headers={"X-MarketStudio-Client-IP": "192.0.2.1"}, json=payload)
+                self.assertEqual(forged.status_code, 403)
+                self.assertEqual(forged.json()["code"], "proxy_auth_required")
+                missing = client.post("/v1/auth/register", headers=headers, json=payload)
+                self.assertEqual(missing.status_code, 403)
+                self.assertEqual(missing.json()["code"], "client_ip_required")
+                headers["X-MarketStudio-Client-IP"] = "192.0.2.1"
+                reg = client.post("/v1/auth/register", headers=headers, json=payload)
+                self.assertEqual(reg.status_code, 201, reg.text)
+                login = client.post("/v1/auth/login", headers=headers, json=payload)
+                self.assertEqual(login.status_code, 200, login.text)
+                self.assertIn("ms_session", login.cookies)
+                self.assertEqual(client.get("/v1/auth/session", headers=headers).status_code, 200)
 
     def test_production_auth_cookie_csrf_public_ai_off_and_tenant_isolation(self):
         assert TestClient is not None and v3_mod is not None
@@ -581,8 +660,6 @@ class ProductionFastApiAuthTests(unittest.TestCase):
                 "admin-b@marketstudio.id",
                 "--full-name",
                 "Admin Kedua",
-                "--npwp",
-                "3171010101010002",
                 "--workspace-name",
                 "Toko Admin B",
                 "--password-stdin",

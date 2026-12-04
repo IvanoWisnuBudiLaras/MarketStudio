@@ -10,6 +10,7 @@ export default function BusinessPage() {
       aiEnabled={isLocalAiEnabled()}
       devAuthEnabled={isLocalDevMode()}
       registrationClosed={isRegistrationClosed()}
+      trialRegistration={(process.env.MARKETSTUDIO_REGISTRATION_MODE ?? "").trim().toLowerCase() === "trial"}
     />
   );
 }

@@ -1042,6 +1042,24 @@ class PostgresIntegrationTest(unittest.TestCase):
         self.assertEqual(d_past_rep["report"]["net_cash_flow_idr"], -150000)
         self.assertEqual(d_past_rep["report"]["ending_inventory"]["total_value_idr"], 174000)
 
+    def test_trial_rate_limit_is_atomic_under_concurrency(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def register(i: int) -> str:
+            svc = BaselineService(database_url=self.pg_url, backend="postgres", registration_mode="trial")
+            try:
+                svc.register_user({"full_name": "Concurrent Trial", "email": f"parallel-{i}@example.id", "password": "TrialPass123"}, trial_client="192.0.2.10")
+                return "ok"
+            except DomainError as exc:
+                return exc.code
+            finally:
+                svc.close()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(register, range(8)))
+        self.assertEqual(results.count("ok"), 5, results)
+        self.assertEqual(results.count("rate_limited"), 3, results)
+
     def test_pg_native_separated_runtime_role_nobypassrls_auth_and_backup_restore(self) -> None:
         import psycopg
         from scripts.backup_restore import backup_postgres, restore_postgres
@@ -1142,8 +1160,6 @@ class PostgresIntegrationTest(unittest.TestCase):
                         "pg-admin@native.id",
                         "--full-name",
                         "Admin PG Native",
-                        "--npwp",
-                        "3171010101010003",
                         "--workspace-name",
                         "Warung Admin PG",
                         "--password-stdin",
@@ -1170,11 +1186,26 @@ class PostgresIntegrationTest(unittest.TestCase):
                         )
                     self.assertEqual(closed_reg.exception.code, "registration_closed")
 
+                    with db_transaction(database_url=self.pg_url) as conn:
+                        self.assertIsNone(conn.execute(
+                            "SELECT t.tax_identity_id FROM tax_identities t JOIN users u ON u.user_id = t.user_id WHERE u.email = ?",
+                            ("pg-admin@native.id",),
+                        ).fetchone())
+
                     login_res = closed_svc.login_user({"email": "pg-admin@native.id", "password": admin_pw})
                     self.assertTrue(login_res["is_email_verified"])
                     self.assertEqual(login_res["workspace"]["name"], "Warung Admin PG")
                     self.assertEqual(closed_svc.resolve_session(login_res["token"]), login_res["user_id"])
                     closed_svc.revoke_session(login_res["token"])
+                    closed_svc._registration_mode = "trial"
+                    trial = closed_svc.register_user({"full_name": "Trial PG", "email": "trial-pg@native.id", "password": "TrialPassword123"})
+                    self.assertFalse(trial["is_email_verified"])
+                    self.assertTrue(trial["login_allowed_without_verification"])
+                    trial_login = closed_svc.login_user({"email": "trial-pg@native.id", "password": "TrialPassword123"})
+                    self.assertEqual(closed_svc.resolve_session(trial_login["token"]), trial["user_id"])
+                    closed_svc.complete_business_onboarding(trial["user_id"], {"business_name": "Trial PG"})
+                    with db_transaction(database_url=self.pg_url) as conn:
+                        self.assertIsNone(conn.execute("SELECT tax_identity_id FROM tax_identities WHERE user_id = ?", (trial["user_id"],)).fetchone())
                 finally:
                     closed_svc.close()
             finally:

@@ -851,7 +851,7 @@ def validate_password_strength(password: Any) -> str:
     return password
 
 
-def validate_registration_input(payload: dict[str, Any]) -> tuple[str, str, str, str, str]:
+def validate_registration_input(payload: dict[str, Any], *, npwp_optional: bool = False) -> tuple[str, str | None, str | None, str, str]:
     """Validate 4 mandatory fields for registration: full_name, npwp, email, password.
 
     Returns (full_name, npwp_digits, npwp_masked, email, password).
@@ -872,7 +872,8 @@ def validate_registration_input(payload: dict[str, Any]) -> tuple[str, str, str,
             errors["email"] = "Format alamat email tidak valid."
 
     npwp_raw = payload.get("npwp")
-    if npwp_raw is None or (isinstance(npwp_raw, str) and not npwp_raw.strip()):
+    npwp_missing = npwp_raw is None or (isinstance(npwp_raw, str) and not npwp_raw.strip())
+    if npwp_missing and not npwp_optional:
         errors["npwp"] = "NPWP wajib diisi."
 
     password_raw = payload.get("password")
@@ -885,7 +886,7 @@ def validate_registration_input(payload: dict[str, Any]) -> tuple[str, str, str,
     assert isinstance(full_name_raw, str) and isinstance(email_raw, str)
     email = email_raw.strip().lower()
     full_name = full_name_raw.strip()
-    digits, masked = validate_npwp(npwp_raw)
+    digits, masked = (None, None) if npwp_missing else validate_npwp(npwp_raw)
     password = validate_password_strength(password_raw)
 
     return full_name, digits, masked, email, password

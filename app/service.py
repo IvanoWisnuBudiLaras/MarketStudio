@@ -316,6 +316,14 @@ class BaselineService:
             return self._registration_mode
         return resolve_registration_mode()
 
+    def _can_access_unverified(self, conn: Any, user_id: str) -> bool:
+        if self._active_registration_mode() != "trial":
+            return False
+        return bool(conn.execute(
+            "SELECT event_id FROM audit_events WHERE action = ? AND entity_type = ? AND entity_id = ? LIMIT 1",
+            ("auth.trial_registered", "user", user_id),
+        ).fetchone())
+
     def close(self) -> None:
         """Close owned database pool resources cleanly."""
         if self._owns_pool and self._pool is not None:
@@ -371,7 +379,7 @@ class BaselineService:
                     "SELECT status, is_email_verified FROM users WHERE user_id = ?",
                     (actor_id,),
                 ).fetchone()
-                if not user or user["status"] != "active" or not bool(user["is_email_verified"]):
+                if not user or user["status"] != "active" or (not bool(user["is_email_verified"]) and not self._can_access_unverified(conn, actor_id)):
                     raise DomainError(401, "unauthenticated", "Session tidak valid atau akun belum terverifikasi.")
             return actor_id
 
@@ -424,8 +432,9 @@ class BaselineService:
         self,
         payload: dict[str, Any],
         post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
+        trial_client: str = "local",
     ) -> dict[str, Any]:
-        """Register a new user with 4 mandatory fields: full_name, npwp, email, password."""
+        """Register a user, with an optional NPWP."""
         if self._active_registration_mode() == "closed":
             raise DomainError(
                 403,
@@ -434,15 +443,37 @@ class BaselineService:
             )
         is_prod = _is_production_env()
         smtp_cfg = self._active_smtp_config()
-        if is_prod and smtp_cfg is None:
+        if is_prod and smtp_cfg is None and self._active_registration_mode() != "trial":
             raise DomainError(503, "email_delivery_unconfigured", "Konfigurasi pengiriman email (SMTP) produksi belum tersedia.")
 
-        full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(payload)
+        full_name, npwp_digits, npwp_masked, email, password = validate_registration_input(payload, npwp_optional=True)
+        if self._active_registration_mode() == "trial":
+            with self._tx() as conn:
+                if conn.execute("SELECT user_id FROM users WHERE email = ?", (email,)).fetchone():
+                    raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
+            client_key = hashlib.sha256(trial_client.encode("utf-8")).hexdigest()
+            bucket = datetime.now(timezone.utc).strftime("trial_registration:%Y%m%d%H:") + client_key
+            with self._tx(immediate=True) as rate_conn:
+                rate_conn.acquire_write_lock(f"trial_registration_budget:{client_key}")
+                row = rate_conn.execute("SELECT attempt_count FROM auth_rate_limits WHERE key = ?", (bucket,)).fetchone()
+                limited = bool(row and int(row["attempt_count"]) >= 5)
+                if not limited:
+                    if row:
+                        rate_conn.execute("UPDATE auth_rate_limits SET attempt_count = attempt_count + 1, last_attempt_at = ? WHERE key = ?", (_utc_now(), bucket))
+                    else:
+                        rate_conn.execute("INSERT INTO auth_rate_limits (key, attempt_count, last_attempt_at, blocked_until) VALUES (?, 1, ?, NULL)", (bucket, _utc_now()))
+            if limited:
+                raise DomainError(429, "rate_limited", "Batas pendaftaran trial sementara tercapai. Coba lagi nanti.")
         password_hash = _hash_password(password)
-        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
-        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii")
+        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest() if npwp_digits is not None else None
+        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii") if npwp_digits is not None else None
 
         with self._tx(immediate=True) as conn:
+            if self._active_registration_mode() == "trial":
+                conn.acquire_write_lock("trial_registration_capacity")
+                count = conn.execute("SELECT COUNT(*) AS n FROM audit_events a JOIN users u ON u.user_id = a.entity_id WHERE a.action = ? AND a.entity_type = ?", ("auth.trial_registered", "user")).fetchone()
+                if int(count["n"]) >= 100:
+                    raise DomainError(429, "trial_capacity_reached", "Kapasitas akun trial telah tercapai.")
             conn.acquire_write_lock(f"auth_user:{email}")
             # Check unique email
             existing_email = conn.execute("SELECT user_id FROM users WHERE email = ?", (email,)).fetchone()
@@ -450,7 +481,7 @@ class BaselineService:
                 raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
 
             # Check unique NPWP
-            existing_npwp = conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone()
+            existing_npwp = conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone() if npwp_digest is not None else None
             if existing_npwp:
                 raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
 
@@ -466,13 +497,14 @@ class BaselineService:
                 (user_id, full_name, email, password_hash, now, now),
             )
 
-            conn.execute(
-                """
-                INSERT INTO tax_identities (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, issuing_country, identity_type, validation_status, created_at)
-                VALUES (?, ?, ?, ?, ?, 'ID', 'individual', 'format_valid', ?)
-                """,
-                (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
-            )
+            if npwp_digest is not None:
+                conn.execute(
+                    """
+                    INSERT INTO tax_identities (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, issuing_country, identity_type, validation_status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'ID', 'individual', 'format_valid', ?)
+                    """,
+                    (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
+                )
 
             # Issue email verification token (valid 24 hours)
             token = secrets.token_urlsafe(32)
@@ -497,6 +529,9 @@ class BaselineService:
             if post_insert_hook is not None:
                 post_insert_hook(conn, result)
 
+            if self._active_registration_mode() == "trial":
+                _record_audit(conn, "system", user_id, "auth.trial_registered", "user", user_id, {})
+                result["login_allowed_without_verification"] = True
             if smtp_cfg is not None:
                 subject, text_body = build_verification_email(
                     full_name=full_name,
@@ -504,7 +539,7 @@ class BaselineService:
                     app_base_url=smtp_cfg.app_base_url,
                 )
                 send_auth_email(smtp_cfg, to_email=email, subject=subject, text_body=text_body)
-            elif not is_prod:
+            elif not is_prod and self._active_registration_mode() != "trial":
                 result["verification_token"] = token
 
             return result
@@ -513,7 +548,7 @@ class BaselineService:
         self,
         *,
         full_name: str,
-        npwp: str,
+        npwp: str | None = None,
         email: str,
         password: str,
         workspace_name: str | None = None,
@@ -526,21 +561,21 @@ class BaselineService:
                 "npwp": npwp,
                 "email": email,
                 "password": password,
-            }
+            },
+            npwp_optional=True,
         )
         password_hash = _hash_password(valid_password)
-        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
-        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii")
+        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest() if npwp_digits is not None else None
+        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii") if npwp_digits is not None else None
 
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"auth_user:{clean_email}")
             if conn.execute("SELECT user_id FROM users WHERE email = ?", (clean_email,)).fetchone():
                 raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
-            if conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone():
+            if npwp_digest is not None and conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone():
                 raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
 
             user_id = f"usr_{uuid.uuid4().hex[:12]}"
-            tax_identity_id = f"tax_{uuid.uuid4().hex[:12]}"
             now = _utc_now()
 
             conn.execute(
@@ -550,13 +585,14 @@ class BaselineService:
                 """,
                 (user_id, clean_name, clean_email, password_hash, now, now),
             )
-            conn.execute(
-                """
-                INSERT INTO tax_identities (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, issuing_country, identity_type, validation_status, created_at)
-                VALUES (?, ?, ?, ?, ?, 'ID', 'individual', 'format_valid', ?)
-                """,
-                (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
-            )
+            if npwp_digest is not None:
+                conn.execute(
+                    """
+                    INSERT INTO tax_identities (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, issuing_country, identity_type, validation_status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'ID', 'individual', 'format_valid', ?)
+                    """,
+                    (f"tax_{uuid.uuid4().hex[:12]}", user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
+                )
             _record_audit(
                 conn,
                 "system",
@@ -656,7 +692,7 @@ class BaselineService:
             if user["status"] != "active":
                 raise DomainError(403, "account_suspended", "Akun Anda telah dinonaktifkan.")
 
-            if not bool(user["is_email_verified"]):
+            if not bool(user["is_email_verified"]) and not self._can_access_unverified(conn, str(user["user_id"])):
                 raise DomainError(
                     403,
                     "email_not_verified",
@@ -848,7 +884,7 @@ class BaselineService:
             user = conn.execute("SELECT user_id, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
             if not user:
                 raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
-            if not bool(user["is_email_verified"]):
+            if not bool(user["is_email_verified"]) and not self._can_access_unverified(conn, user_id):
                 raise DomainError(403, "email_not_verified", "Email harus diverifikasi sebelum membuat profil usaha.")
 
             # Rule: One Account, One Business
