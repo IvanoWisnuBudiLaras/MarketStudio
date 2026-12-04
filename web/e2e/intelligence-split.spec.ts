@@ -65,7 +65,7 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
       return;
     }
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-    const artifact = JSON.stringify({ type: "table", data: { columns: ["Produk"], rows: [["Contoh AI"]] } });
+    const artifact = JSON.stringify({ type: "form", data: { action: "simulate_offering_price", offeringId: "off_other_tenant", price: 20000, discount: 10 } });
     const content = `Analisis singkat siap membantu.\n\`\`\`mermaid\nflowchart LR\nA-->B\n\`\`\`\n\`\`\`marketstudio-artifact\n${artifact}\n\`\`\``;
     res.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] })}\n\n`);
     res.write("data: [DONE]\n\n");
@@ -167,7 +167,16 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     await expect(reviewArticle).toContainText("Snapshot:");
 
     await page.getByRole("button", { name: "Buka artefak" }).click();
-    await expect(page.getByRole("cell", { name: "Contoh AI" })).toBeVisible();
+    const reference = page.getByLabel("Produk referensi (opsional)");
+    await expect(reference).toHaveValue("");
+    await reference.selectOption({ label: "Kopi Susu" });
+    await page.route("**/simulations", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ item: { read_only: false, net_price_idr: 18000, unit_cost_idr: null, gross_delta_idr: null } }) }));
+    await page.getByRole("button", { name: "Hitung simulasi" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Respons simulasi tidak valid" })).toBeVisible();
+    await expect(page.getByText("Hasil simulasi", { exact: true })).toHaveCount(0);
+    await page.unroute("**/simulations");
+    await page.getByRole("button", { name: "Hitung simulasi" }).click();
+    await expect(page.getByText(/Harga setelah diskon:.*18\.000/)).toBeVisible();
     await expect(page.getByText("Dibuat dari jawaban AI. Periksa angka pada laporan usaha sebelum digunakan.")).toBeVisible();
     await page.getByRole("tab", { name: "AI Business Review" }).click();
     // AI output can be opened only through the bounded, validated Mermaid artifact.

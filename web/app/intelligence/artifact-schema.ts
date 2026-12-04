@@ -7,6 +7,7 @@ export function artifactCell(value: CellValue): { v: CellValue; t: 2 | 4 } {
 export type ArtifactData =
   | { type: "table" | "spreadsheet"; columns: string[]; rows: CellValue[][] }
   | { type: "chart"; chartKind: "bar" | "line" | "pie"; series: { label: string; value: number }[] }
+  | { type: "form"; action: "simulate_offering_price"; offeringId?: string; price?: number; discount?: number }
   | { type: "diagram"; source: string };
 
 const text = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
@@ -58,6 +59,13 @@ export function parseArtifact(type: unknown, data: unknown): ArtifactData | null
     if (/%%\s*\{|<|\bclick\b|\bhref\b|\b(?:https?|data|blob|javascript)\s*:|\b(?:url|img|image)\s*[:(]/i.test(source)) return null;
     if (source && !/^\s*(?:flowchart\s+(?:TD|TB|BT|RL|LR)|graph\s+(?:TD|TB|BT|RL|LR)|sequenceDiagram|stateDiagram(?:-v2)?|erDiagram|gantt)\b/i.test(source)) return null;
     return { type, source };
+  }
+  if (type === "form") {
+    if (input.action !== "simulate_offering_price") return null;
+    if (input.offeringId !== undefined && (!text(input.offeringId, 80) || !/^off_[A-Za-z0-9_-]+$/.test(input.offeringId))) return null;
+    if (input.price !== undefined && (typeof input.price !== "number" || !Number.isSafeInteger(input.price) || input.price < 0)) return null;
+    if (input.discount !== undefined && (typeof input.discount !== "number" || !Number.isFinite(input.discount) || input.discount < 0 || input.discount > 100)) return null;
+    return { type, action: "simulate_offering_price", offeringId: input.offeringId as string | undefined, price: input.price as number | undefined, discount: input.discount as number | undefined };
   }
   return null;
 }

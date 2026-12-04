@@ -19,7 +19,7 @@ export interface ToolActivity {
   status: ToolExecutionStatus;
 }
 
-export type ArtifactType = "spreadsheet" | "table" | "chart" | "diagram";
+export type ArtifactType = "spreadsheet" | "table" | "chart" | "diagram" | "form";
 
 export interface WorkspaceTab {
   id: string;

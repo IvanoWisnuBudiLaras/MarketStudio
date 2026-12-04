@@ -17,6 +17,8 @@ import {
 } from "recharts";
 import type { ArtifactType, WorkspaceTab } from "./types";
 import { parseArtifact } from "./artifact-schema";
+import type { Offering } from "../client";
+import { SimulationForm } from "./simulation-form";
 
 const EmbeddedSheet = dynamic(() => import("./embedded-sheet"), {
   ssr: false,
@@ -44,7 +46,7 @@ const CHART_COLORS = [
   "var(--chart-5)",
 ];
 
-export function WorkspaceComponentRenderer({ tab }: { tab: WorkspaceTab }) {
+export function WorkspaceComponentRenderer({ tab, offerings, workspaceId, token }: { tab: WorkspaceTab; offerings: Offering[]; workspaceId: string; token: string }) {
   const artifact = parseArtifact(tab.type, tab.data);
   if (!artifact) return <p role="alert" className="p-4 text-sm">Data artefak tidak valid atau melebihi batas.</p>;
   switch (artifact.type) {
@@ -161,5 +163,7 @@ export function WorkspaceComponentRenderer({ tab }: { tab: WorkspaceTab }) {
     }
     case "diagram":
       return <MermaidDiagram source={artifact.source} />;
+    case "form":
+      return <SimulationForm key={tab.id} data={artifact} offerings={offerings} workspaceId={workspaceId} token={token} />;
   }
 }

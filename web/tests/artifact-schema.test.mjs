@@ -26,6 +26,10 @@ test("structured model artifacts accept only registered bounded data", () => {
   });
   assert.equal(extractStructuredArtifact(fence({ type: "html", data: { source: "<script>" } })), null);
   assert.equal(extractStructuredArtifact(fence({ type: "chart", data: { series: [{ label: "A", value: "bad" }] } })), null);
+  assert.equal(extractStructuredArtifact(fence({ type: "form", data: { action: "delete_everything" } })), null);
+  assert.equal(extractStructuredArtifact(fence({ type: "form", data: { action: "simulate_offering_price", discount: 101 } })), null);
+  assert.equal(extractStructuredArtifact(fence({ type: "form", data: { action: "simulate_offering_price", offeringId: "../../other" } })), null);
+  assert.equal(extractStructuredArtifact(fence({ type: "form", data: { action: "simulate_offering_price", price: 10000 } })).action, "simulate_offering_price");
   assert.equal(extractStructuredArtifact("```marketstudio-artifact\n{bad\n```"), null);
   assert.deepEqual(artifactCell("=1+1"), { v: "=1+1", t: 4 });
   assert.deepEqual(artifactCell(42), { v: 42, t: 2 });

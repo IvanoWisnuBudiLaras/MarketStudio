@@ -272,7 +272,7 @@ export function IntelligenceWorkspace({
           })}
         </div>
 
-        {activeArtifactTab && (
+        {activeArtifactTab && activeArtifactTab.type !== "form" && (
           <Button
             variant="secondary"
             size="sm"
@@ -302,7 +302,7 @@ export function IntelligenceWorkspace({
               />
             </label>
           )}
-          <WorkspaceComponentRenderer tab={activeArtifactTab} />
+          <WorkspaceComponentRenderer tab={activeArtifactTab} offerings={offerings} workspaceId={workspace.workspace_id} token={token} />
         </div>
       ) : (
         <AIReviewPanel
