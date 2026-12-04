@@ -39,7 +39,7 @@
   /* Text */
   --text-primary: #071B2B;
   --text-secondary: #526B78;
-  --text-muted: #647D8A;
+  --text-muted: #4B6370;
 
   /* Borders & Interaction */
   --border: #D5E2E6;
@@ -989,7 +989,7 @@ button.icon-btn:hover:not(:disabled) {
   padding: 4px 10px;
   border-radius: 9999px;
   background: var(--brand-soft);
-  color: var(--brand);
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
   border: 1px solid var(--border);

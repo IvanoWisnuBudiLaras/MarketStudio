@@ -10,6 +10,8 @@ Setelah `npm ci` di direktori `web`, jalankan `MARKETSTUDIO_ENV=development MARK
 
 Endpoint arsip dan pemulihan produk memerlukan body JSON `{"reason":"..."}` (1–500 karakter setelah dipangkas); alasan disimpan pada audit. Perubahan ini memerlukan pembaruan klien dan backend yang terkoordinasi saat deployment.
 
+Audit aksesibilitas lokal pada toolbar Univer 1.6.2 masih menemukan kontrol tanpa nama dan atribut ARIA yang tidak sesuai. Pratinjau lembar baca-saja memakai tampilan ringkas; toolbar editor lengkap memerlukan perbaikan dan verifikasi sebelum deployment perubahan ini.
+
 ## Peta baca
 - AGENTS.md: aturan eksekusi dan prioritas sumber.
 - PROJECT_CONTEXT.md: sejarah, alasan dan batas pengetahuan.

@@ -8,6 +8,7 @@ import "@univerjs/preset-sheets-core/lib/index.css";
 import { useTheme } from "../theme";
 import { buildUniverTheme } from "../worksheet/univer-theme";
 import { artifactCell } from "./artifact-schema";
+import { labelUniverControls } from "../worksheet/univer-accessibility";
 
 export interface EmbeddedSheetProps {
   sheetId: string;
@@ -31,6 +32,7 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
     container.style.width = "100%";
     container.style.position = "relative";
     hostRef.current?.append(container);
+    const stopLabeling = hostRef.current ? labelUniverControls(hostRef.current) : undefined;
 
     const cellData: Record<number, Record<number, ICellData>> = {};
     if (columns.length > 0) {
@@ -92,6 +94,7 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
 
     return () => {
       active = false;
+      stopLabeling?.();
       univerApiRef.current = null;
       queueMicrotask(() => {
         dispose?.();

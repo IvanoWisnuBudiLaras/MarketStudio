@@ -20,6 +20,7 @@ import { api, ApiError } from "../client";
 import { useTheme } from "../theme";
 import { buildUniverTheme, UNIVER_PRESET_PALETTES } from "./univer-theme";
 import { csvField } from "./csv";
+import { labelUniverControls } from "./univer-accessibility";
 import {
   LEGACY_SHEET_ID,
   buildUniverLegacyWorksheet,
@@ -165,9 +166,11 @@ export default function Worksheet({
 
   useEffect(() => {
     mountedRef.current = true;
+    const stopLabeling = hostRef.current ? labelUniverControls(hostRef.current) : undefined;
     return () => {
       mountedRef.current = false;
       clearAutosaveTimer();
+      stopLabeling?.();
     };
   }, [clearAutosaveTimer]);
 
@@ -607,10 +610,9 @@ export default function Worksheet({
               </h1>
               <span className="text-xs font-medium text-[var(--text-muted)]">· Data Usaha</span>
               <Badge variant="neutral" label={saveBadgeLabel} />
-              <Badge
-                variant={syncState === "connected" ? "success" : syncState === "error" ? "error" : "info"}
-                label={syncBadgeLabel}
-              />
+              <span className={`status-pill ${syncState === "connected" ? "ok" : syncState === "error" ? "danger" : "neutral"}`}>
+                {syncBadgeLabel}
+              </span>
             </div>
             {reportSummary ? (
               <p className="m-0 text-[11px] text-[var(--text-muted)] truncate" aria-label="Referensi laporan">

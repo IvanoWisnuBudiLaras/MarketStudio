@@ -517,7 +517,7 @@ export default function Studio({
           <div className="sidebar-group">
             <Link
               href="/worksheet"
-              aria-label="Lembar kerja"
+              aria-label="Spreadsheet Studio"
               aria-current={isWorksheet ? "page" : undefined}
               title="Spreadsheet Studio"
               className={`nav-link ${isWorksheet ? "active-studio" : ""}`}
@@ -698,7 +698,7 @@ export default function Studio({
               type="button"
               className="topbar-search-trigger hidden sm:inline-flex"
               onClick={() => setSearchOpen(true)}
-              aria-label="Cari data, transaksi, atau fitur (Ctrl+K)"
+              aria-keyshortcuts="Control+K Meta+K"
             >
               <Search size={15} aria-hidden />
               <span>Cari data atau fitur…</span>

@@ -80,7 +80,7 @@ export default function DesignPreview() {
           <div className="studio-heading"><h1>{title}</h1><p>Pratinjau tampilan kosong. Operasi memerlukan aplikasi dan backend yang terhubung.</p></div>
           {notice && <div className="state-box" role="status"><span>{notice}</span><button type="button" className="btn-secondary" aria-label="Tutup pemberitahuan" onClick={() => setNotice("")}><X size={14} aria-hidden /></button></div>}
           {studio === "business" && businessPage === "Ringkasan" ? <div className="preview-summary">
-            {["Omzet", "HPP", "Laba kotor", "Arus kas bersih"].map((label) => <section className="panel" key={label}><h2>{label}</h2><p>Belum ada data</p></section>)}
+            {["Omzet", "HPP", "Laba kotor", "Margin", "Kas masuk", "Kas keluar", "Arus kas bersih", "Persediaan", "Jumlah transaksi"].map((label) => <section className="panel" key={label}><h2>{label}</h2><p>Belum ada data</p></section>)}
             <section className="panel preview-wide"><BarChart3 size={18} aria-hidden /><h2>Aktivitas usaha</h2><p>Transaksi akan tampil setelah tersedia di workspace.</p></section>
           </div> : studio === "spreadsheet" ? <section className="min-w-0">
             <p className="text-xs text-[var(--text-secondary)]">Lembar kosong baca-saja untuk pratinjau; toolbar lengkap tersedia di aplikasi.</p>

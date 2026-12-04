@@ -69,6 +69,7 @@ export function CreativeImageStudio({
   const [error, setError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [archiveTarget, setArchiveTarget] = useState<StoredCreativeImage | null>(null);
   const [archiveReason, setArchiveReason] = useState("");
   const [archiveBusy, setArchiveBusy] = useState(false);
@@ -122,6 +123,7 @@ export function CreativeImageStudio({
     setError("");
     setArchiveTarget(null);
     setShowArchived(false);
+    setSearchQuery("");
     setArchiveBusy(false);
     archiveRunningRef.current = false;
     setLoadingStorage(true);
@@ -145,7 +147,7 @@ export function CreativeImageStudio({
     };
   }, [accountId, workspaceId]);
 
-  const visibleArtifacts = artifacts.filter((item) => !!item.archived === showArchived);
+  const visibleArtifacts = artifacts.filter((item) => !!item.archived === showArchived && String(item.prompt ?? "").toLocaleLowerCase("id-ID").includes(searchQuery.trim().toLocaleLowerCase("id-ID")));
   const activeItem = visibleArtifacts.find((a) => a.id === selectedId) ?? visibleArtifacts[0] ?? null;
 
   async function runGenerate(rawPrompt: string, targetSize: ImageSize) {
@@ -285,6 +287,8 @@ export function CreativeImageStudio({
           <button type="button" role="tab" tabIndex={showArchived ? 0 : -1} aria-selected={showArchived} onClick={() => { setShowArchived(true); setSelectedId(null); }}>Arsip ({artifacts.filter((item) => item.archived).length})</button>
         </div>
 
+        <label className="col-span-12">Cari gambar<input type="search" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSelectedId(null); }} placeholder="Cari berdasarkan deskripsi" /></label>
+
         <div className="col-span-12 grid gap-4 content-start">
           {generating ? (
             <div className="grid gap-2" role="status" aria-busy="true">
@@ -333,7 +337,7 @@ export function CreativeImageStudio({
           ) : (
             <div className="state-box empty">
               <ImageIcon size={20} className="text-[var(--text-muted)]" aria-hidden />
-              <p className="text-sm font-medium">{showArchived ? "Belum ada gambar dalam arsip." : "Belum ada gambar AI tersimpan."}</p>
+              <p className="text-sm font-medium">{searchQuery.trim() ? "Tidak ada gambar yang cocok." : showArchived ? "Belum ada gambar dalam arsip." : "Belum ada gambar AI tersimpan."}</p>
               <p className="text-xs text-[var(--text-muted)]">
                 Pilih Buat Konten untuk membuat gambar promosi baru untuk ruang kerja ini.
               </p>

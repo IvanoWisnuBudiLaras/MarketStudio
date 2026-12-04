@@ -13,7 +13,7 @@ export const UNIVER_PRESET_PALETTES: Record<
 > = {
   "ocean-blue": {
     primary500: "#1E92A4",
-    primary600: "#167D8D",
+    primary600: "#126B79",
     primary700: "#126673",
     linkedTab: "#167D8D",
     customTab: "#071B2B",

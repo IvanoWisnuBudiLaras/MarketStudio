@@ -153,7 +153,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       }
       await route.continue();
     });
-    await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
+    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/worksheet`);
     await expect(page.locator('p[role="alert"]')).toContainText("Gagal memuat sementara.");
     await page.getByRole("button", { name: "Muat ulang lembar kerja" }).click();
@@ -162,6 +162,17 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     const editorRegion = page.getByLabel("Editor lembar kerja");
     const worksheetCanvas = editorRegion.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     await expect(worksheetCanvas).toBeVisible();
+    await expect(editorRegion.getByLabel("Nama sel")).toBeVisible();
+    await expect(editorRegion.getByRole("button", { name: "Tambah lembar" })).toBeVisible();
+    await expect(editorRegion.getByRole("button", { name: "Daftar lembar" })).toBeVisible();
+    const zoomSlider = editorRegion.getByRole("slider");
+    await expect(zoomSlider).toBeVisible();
+    const initialZoom = await zoomSlider.getAttribute("aria-valuenow");
+    await zoomSlider.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(zoomSlider).not.toHaveAttribute("aria-valuenow", initialZoom!);
+    await page.keyboard.press("ArrowLeft");
+    await expect(zoomSlider).toHaveAttribute("aria-valuenow", initialZoom!);
     await editorRegion.getByText("Ringkasan", { exact: true }).click();
 
     // Both exports generate an actual file from the current workbook.
@@ -307,7 +318,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect(sale2Dialog).toHaveCount(0);
 
     const ledgerAfterSale2 = ledgerSnapshot();
-    await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
+    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
     await expect(worksheetCanvas).toBeVisible();
     await worksheetCanvas.click({ position: { x: 64, y: 30 } });
     await page.keyboard.press("Control+c");
@@ -529,7 +540,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
     await selector.selectOption({ label: "Toko Tanpa Legacy" });
     await expect(selector.locator("option:checked")).toHaveText("Toko Tanpa Legacy");
-    await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
+    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
     await expect(worksheetCanvas).toBeVisible();
     await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);
 

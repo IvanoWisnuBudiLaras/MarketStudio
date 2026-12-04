@@ -86,7 +86,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     );
     const worksheetCanvas = page.getByLabel("Editor lembar kerja").locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     const openWorksheet = async () => {
-      await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
+      await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
       await expect(page).toHaveURL(`${origin}/worksheet`);
       await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
       await expect(worksheetCanvas).toBeVisible();
@@ -269,7 +269,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     for (const width of [1440, 1280, 768, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(page.getByRole("link", { name: "Business Studio", exact: true })).toHaveAttribute("aria-current", "page");
-      await expect(page.getByRole("link", { name: "Lembar kerja", exact: true })).toHaveCount(1);
+      await expect(page.getByRole("link", { name: "Spreadsheet Studio", exact: true })).toHaveCount(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await page.screenshot({ path: testInfo.outputPath(`business-${width}.png`), fullPage: true });
       if (width === 390) {

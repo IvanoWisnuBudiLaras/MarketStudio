@@ -233,6 +233,10 @@ test("creative studio: generate, regenerate, download, archive, restore and isol
     await imageStudio.getByRole("button", { name: "Buat Ulang" }).click();
     await expect(imageStudio.getByText("Riwayat Gambar Lokal (2)")).toBeVisible();
     expect(requestCount).toBe(2);
+    await imageStudio.getByLabel("Cari gambar").fill("tidak ada kecocokan");
+    await expect(imageStudio.getByText("Tidak ada gambar yang cocok.")).toBeVisible();
+    await imageStudio.getByLabel("Cari gambar").clear();
+    await expect(imageStudio.getByText("Riwayat Gambar Lokal (2)")).toBeVisible();
 
     // Download triggers browser download
     const [download] = await Promise.all([
