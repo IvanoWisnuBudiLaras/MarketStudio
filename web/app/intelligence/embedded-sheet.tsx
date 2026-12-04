@@ -69,7 +69,7 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
     univerAPI.setTheme(buildUniverTheme(preset));
     univerAPI.toggleDarkMode(resolvedMode === "dark");
 
-    univerAPI.createWorkbook({
+    const workbook = univerAPI.createWorkbook({
       id: `intel-${sheetId}`,
       name: sheetName,
       sheetOrder: [sheetId],
@@ -83,6 +83,8 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
         },
       },
     });
+    // Artifact storage currently persists the supplied cells, not Univer edits.
+    workbook.setEditable(false);
 
     dispose = () => univer.dispose();
     if (active) setReady(true);
@@ -107,6 +109,7 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
 
   return (
     <div className="relative w-full h-full min-h-[380px] rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+      <p className="sr-only">Spreadsheet artefak ini baca-saja; pengeditan belum didukung.</p>
       {!ready && (
         <div className="absolute inset-0 z-10 p-4 bg-[var(--surface)] flex flex-col gap-2" aria-busy="true">
           <div className="skeleton h-7 w-full rounded" />

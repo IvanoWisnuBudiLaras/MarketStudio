@@ -234,6 +234,10 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     await page.getByRole("button", { name: "Tambah Artefak" }).click();
     await page.getByRole("menuitem", { name: "Tabel Interaktif" }).click();
     await expect(page.getByText("Belum ada baris data pada tabel ini.")).toBeVisible();
+    await page.evaluate(() => Object.defineProperty(indexedDB, "open", { configurable: true, value: () => { throw new Error("blocked"); } }));
+    await page.getByRole("button", { name: "Simpan", exact: true }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Artefak gagal disimpan di browser." })).toBeVisible();
+    await page.evaluate(() => { delete (indexedDB as unknown as { open?: unknown }).open; });
     await page.getByRole("button", { name: "Simpan", exact: true }).click();
     await expect(page.getByRole("button", { name: "Artefak (1)" })).toBeVisible();
     await page.getByRole("button", { name: "Tambah Artefak" }).click();
@@ -257,6 +261,8 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     await expect(page.getByText("Diagram tidak valid atau tidak dapat ditampilkan.")).toBeVisible();
     await diagramInput.fill("flowchart LR\nclick A https://example.com");
     await expect(page.getByText("Data artefak tidak valid atau melebihi batas.")).toBeVisible();
+    await page.getByRole("button", { name: "Simpan", exact: true }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Data artefak tidak valid atau melebihi batas." }).first()).toBeVisible();
     await page.getByRole("tab", { name: "AI Business Review" }).click();
     await expect(reviewArticle).toBeVisible();
     await expect(chatInput).toHaveValue("Draf belum terkirim");

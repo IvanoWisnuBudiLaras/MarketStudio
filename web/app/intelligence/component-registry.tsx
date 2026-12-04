@@ -50,7 +50,10 @@ export function WorkspaceComponentRenderer({ tab }: { tab: WorkspaceTab }) {
   switch (artifact.type) {
     case "spreadsheet": {
       const { columns, rows } = artifact;
-      return <EmbeddedSheet sheetId={tab.id} sheetName={tab.title} columns={columns} rows={rows} />;
+      return <div className="h-full min-h-[380px]">
+        <p role="status" className="text-xs text-[var(--text-muted)]">Spreadsheet artefak baca-saja; pengeditan belum didukung.</p>
+        <EmbeddedSheet sheetId={tab.id} sheetName={tab.title} columns={columns} rows={rows} />
+      </div>;
     }
 
     case "table": {

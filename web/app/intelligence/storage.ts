@@ -108,13 +108,18 @@ export async function listArtifacts(accountKey: string): Promise<SavedArtifact[]
 export async function saveArtifact(artifact: SavedArtifact): Promise<void> {
   if (!artifact.accountKey.trim()) return;
   const db = await openArtifactsDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(ARTIFACTS_STORE_NAME, "readwrite");
-    const store = tx.objectStore(ARTIFACTS_STORE_NAME);
-    const req = store.put(artifact);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(ARTIFACTS_STORE_NAME, "readwrite");
+      const store = tx.objectStore(ARTIFACTS_STORE_NAME);
+      store.put(artifact);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Gagal menyimpan artefak."));
+      tx.onabort = () => reject(tx.error ?? new Error("Penyimpanan artefak dibatalkan."));
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export async function deleteArtifact(id: string, accountKey?: string): Promise<void> {

@@ -27,6 +27,7 @@ import {
   saveWorkspaceTabs,
 } from "./storage";
 import type { ArtifactType, SavedArtifact, WorkspaceTab } from "./types";
+import { parseArtifact } from "./artifact-schema";
 
 const AI_REVIEW_TAB_ID = "__ai_review__";
 
@@ -63,6 +64,7 @@ export function IntelligenceWorkspace({
   const [renamingArtifactId, setRenamingArtifactId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
+  const [saveError, setSaveError] = useState("");
   const [addMenuOpen, setAddMenuOpen] = useState(false);
 
   useEffect(() => {
@@ -96,6 +98,8 @@ export function IntelligenceWorkspace({
     void saveWorkspaceTabs(partitionKey, tabs);
   }, [partitionKey, tabs, tabsLoaded]);
 
+  useEffect(() => { setSaveError(""); setSaveNotice(""); }, [activeTabId]);
+
   function addArtifactTab(type: ArtifactType, customTitle?: string, data: Record<string, unknown> = {}, origin?: "assistant") {
     const def = ARTIFACT_CATALOG.find((c) => c.type === type);
     const id = `art_${crypto.randomUUID()}`;
@@ -117,6 +121,10 @@ export function IntelligenceWorkspace({
 
   async function handleSaveActiveTab() {
     if (!activeArtifactTab || !partitionKey) return;
+    if (!parseArtifact(activeArtifactTab.type, activeArtifactTab.data)) {
+      setSaveError("Data artefak tidak valid atau melebihi batas.");
+      return;
+    }
     const artifact: SavedArtifact = {
       id: activeArtifactTab.id,
       accountKey: partitionKey,
@@ -126,11 +134,17 @@ export function IntelligenceWorkspace({
       origin: activeArtifactTab.origin,
       updatedAt: new Date().toISOString(),
     };
-    await saveArtifact(artifact);
-    const updated = await listArtifacts(partitionKey);
-    setSavedArtifacts(updated);
-    setSaveNotice(`Artefak "${activeArtifactTab.title}" tersimpan.`);
-    setTimeout(() => setSaveNotice(""), 2000);
+    setSaveError("");
+    setSaveNotice("");
+    try {
+      await saveArtifact(artifact);
+      const updated = await listArtifacts(partitionKey);
+      setSavedArtifacts(updated);
+      setSaveNotice(`Artefak "${activeArtifactTab.title}" tersimpan.`);
+      setTimeout(() => setSaveNotice(""), 2000);
+    } catch {
+      setSaveError("Artefak gagal disimpan di browser. Coba lagi.");
+    }
   }
 
   function handleOpenSavedArtifact(art: SavedArtifact) {
@@ -198,6 +212,7 @@ export function IntelligenceWorkspace({
       />
 
       {saveNotice && <Badge variant="success" label={saveNotice} />}
+      {saveError && <span role="alert" className="text-xs text-[var(--danger-text)]">{saveError}</span>}
     </div>
   );
 
