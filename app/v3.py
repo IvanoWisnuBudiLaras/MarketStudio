@@ -199,6 +199,25 @@ async def lifespan(app: FastAPI):
             registration_mode=reg_mode,
         )
         init_db(service.db_config)
+    if os.environ.get("MARKETSTUDIO_ISOLATED_DEMO") == "1":
+        if backend != "postgres" or env_mode != "production" or reg_mode != "closed" or not proxy_secret:
+            service.close()
+            raise RuntimeError("Demo terisolasi memerlukan PostgreSQL, production, registrasi tertutup, dan proxy secret.")
+        with service._tx() as conn:
+            identity = conn.execute(
+                "SELECT current_database() AS database_name, current_user AS role_name, "
+                "session_user AS session_role, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+            ).fetchone()
+            completed = conn.execute(
+                "SELECT event_id FROM audit_events WHERE action = ? AND entity_type = ? LIMIT 1",
+                ("demo.sembako_seed_completed", "workspace"),
+            ).fetchone()
+        if (not identity or identity["database_name"] != "marketstudio_demo"
+            or identity["role_name"] != "marketstudio_demo_runtime"
+            or identity["session_role"] != "marketstudio_demo_runtime"
+            or identity["rolsuper"] or identity["rolbypassrls"] or not completed):
+            service.close()
+            raise RuntimeError("Database demo tidak cocok atau seed belum selesai; service tidak dijalankan.")
     if backend == "sqlite":
         with service._tx(immediate=True) as conn:
             conn.execute("""

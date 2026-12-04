@@ -33,7 +33,9 @@ export function resolveUpstreamApiBaseUrl(): string | null {
     if (parsed.username || parsed.password || parsed.search || parsed.hash) {
       return null;
     }
-    if (parsed.pathname !== "/" && parsed.pathname !== "") {
+    const demoPath = (process.env.MARKETSTUDIO_ISOLATED_DEMO ?? "").trim() === "1"
+      && parsed.pathname === "/marketstudio-demo";
+    if (parsed.pathname !== "/" && parsed.pathname !== "" && !demoPath) {
       return null;
     }
     if (!localRuntime && parsed.protocol !== "https:") {
@@ -42,7 +44,7 @@ export function resolveUpstreamApiBaseUrl(): string | null {
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
       return null;
     }
-    return parsed.origin;
+    return parsed.origin + (demoPath ? parsed.pathname : "");
   }
 
   if (!localRuntime) {

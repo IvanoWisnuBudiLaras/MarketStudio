@@ -136,3 +136,15 @@ test("isRegistrationClosed detects explicit closed registration mode", () => {
     assert.equal(isRegistrationClosed(), true);
   });
 });
+
+test("isolated demo permits only its dedicated upstream prefix", () => {
+  withEnv({ MARKETSTUDIO_ENV: "production", VERCEL: "1", MARKETSTUDIO_ISOLATED_DEMO: "1", MARKETSTUDIO_V3_API_URL: "https://api.example.com/marketstudio-demo" }, () => {
+    assert.equal(resolveUpstreamApiBaseUrl(), "https://api.example.com/marketstudio-demo");
+  });
+  withEnv({ MARKETSTUDIO_ENV: "production", VERCEL: "1", MARKETSTUDIO_ISOLATED_DEMO: undefined, MARKETSTUDIO_V3_API_URL: "https://api.example.com/marketstudio-demo" }, () => {
+    assert.equal(resolveUpstreamApiBaseUrl(), null);
+  });
+  withEnv({ MARKETSTUDIO_ENV: "production", VERCEL: "1", MARKETSTUDIO_ISOLATED_DEMO: "1", MARKETSTUDIO_V3_API_URL: "http://api.example.com/marketstudio-demo" }, () => {
+    assert.equal(resolveUpstreamApiBaseUrl(), null);
+  });
+});
