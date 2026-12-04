@@ -1122,6 +1122,61 @@ class PostgresIntegrationTest(unittest.TestCase):
                         restored = svc.list_offerings(ws_id, reg["user_id"])
                         self.assertEqual(len(restored), 1)
                         self.assertEqual(restored[0]["unit_price_idr"], 6000)
+
+                # Closed-registration mode + CLI admin provisioning without SMTP on separated PG runtime role
+                import subprocess
+                import sys
+
+                admin_pw = "NativeAdminPg123!"
+                prov = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "app.admin_cli",
+                        "--backend",
+                        "postgres",
+                        "--database-url",
+                        runtime_dsn,
+                        "provision-admin",
+                        "--email",
+                        "pg-admin@native.id",
+                        "--full-name",
+                        "Admin PG Native",
+                        "--npwp",
+                        "3171010101010003",
+                        "--workspace-name",
+                        "Warung Admin PG",
+                        "--password-stdin",
+                    ],
+                    input=f"{admin_pw}\n",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(prov.returncode, 0, prov.stderr)
+                self.assertNotIn(admin_pw, prov.stdout)
+                self.assertNotIn(test_pw, prov.stdout)
+
+                closed_svc = BaselineService(database_url=runtime_dsn, backend="postgres", registration_mode="closed")
+                try:
+                    with self.assertRaises(DomainError) as closed_reg:
+                        closed_svc.register_user(
+                            {
+                                "full_name": "Blocked User",
+                                "npwp": "3171010101010004",
+                                "email": "blocked@native.id",
+                                "password": "BlockedUser123!",
+                            }
+                        )
+                    self.assertEqual(closed_reg.exception.code, "registration_closed")
+
+                    login_res = closed_svc.login_user({"email": "pg-admin@native.id", "password": admin_pw})
+                    self.assertTrue(login_res["is_email_verified"])
+                    self.assertEqual(login_res["workspace"]["name"], "Warung Admin PG")
+                    self.assertEqual(closed_svc.resolve_session(login_res["token"]), login_res["user_id"])
+                    closed_svc.revoke_session(login_res["token"])
+                finally:
+                    closed_svc.close()
             finally:
                 svc.close()
         finally:

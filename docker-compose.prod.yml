@@ -1,5 +1,5 @@
 # VPS production compose: PostgreSQL 17 native (localhost/private only) + Python/FastAPI backend (Next.js runs on Vercel).
-# Requires PostgreSQL native, HTTPS allowed origins, and SMTP delivery configured (fail-closed).
+# Requires PostgreSQL native, HTTPS allowed origins, and SMTP delivery (mandatory on open registration; optional on closed admin-only mode).
 services:
   postgres:
     container_name: ${MARKETSTUDIO_PG_CONTAINER:-marketstudio-postgres-prod}
@@ -28,6 +28,7 @@ services:
     environment:
       - MARKETSTUDIO_ENV=production
       - MARKETSTUDIO_PUBLIC_MODE=1
+      - MARKETSTUDIO_REGISTRATION_MODE=${MARKETSTUDIO_REGISTRATION_MODE:-open}
       - MARKETSTUDIO_DB_BACKEND=postgres
       - DATABASE_URL=${DATABASE_URL:-}
       - DIRECT_DATABASE_URL=${DIRECT_DATABASE_URL:-}

@@ -228,11 +228,12 @@ class AIReviewTest(unittest.TestCase):
             self.assertEqual(ctx_to.exception.status_code, 422)
 
         # HTTP 404 for non-member on POST /reports/daily/ai-review and GET /ai-review/config
+        from datetime import datetime, timezone
         token = "tok_intruder_99"
         with db_transaction(self.db_path) as conn:
             conn.execute(
                 "INSERT INTO sessions (token, actor_id, created_at) VALUES (?, ?, ?)",
-                (token, "intruder_99", "2026-11-27T00:00:00+00:00"),
+                (token, "intruder_99", datetime.now(timezone.utc).isoformat()),
             )
         req_http_404_post = urllib.request.Request(
             f"{base}/v1/workspaces/{self.ws_id}/reports/daily/ai-review",

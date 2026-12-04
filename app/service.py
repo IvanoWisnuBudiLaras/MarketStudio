@@ -66,6 +66,7 @@ from app.mailer import (
     SmtpConfig,
     build_password_reset_email,
     build_verification_email,
+    resolve_registration_mode,
     resolve_smtp_config,
     send_auth_email,
 )
@@ -295,18 +296,25 @@ class BaselineService:
         creative_assets_dir: str | Path | None = None,
         session_principals: dict[str, str] | None = None,
         smtp_config: SmtpConfig | None = None,
+        registration_mode: str | None = None,
     ) -> None:
         self.db_config = resolve_db_config(db_path=db_path, database_url=database_url, backend=backend)
         self.backend = self.db_config.backend
         self.db_path = self.db_config.target if self.backend == "sqlite" else self.db_config.display_target
         self._session_principals = SYNTHETIC_PRINCIPALS if session_principals is None else session_principals
         self._smtp_config = smtp_config
+        self._registration_mode = registration_mode
         self._pool = pool
         self._owns_pool = False
         self.creative_assets_dir = Path(creative_assets_dir) if creative_assets_dir is not None else DEFAULT_ASSETS_DIR
 
     def _active_smtp_config(self) -> SmtpConfig | None:
         return self._smtp_config if self._smtp_config is not None else resolve_smtp_config(require_in_production=False)
+
+    def _active_registration_mode(self) -> str:
+        if self._registration_mode is not None:
+            return self._registration_mode
+        return resolve_registration_mode()
 
     def close(self) -> None:
         """Close owned database pool resources cleanly."""
@@ -418,6 +426,12 @@ class BaselineService:
         post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Register a new user with 4 mandatory fields: full_name, npwp, email, password."""
+        if self._active_registration_mode() == "closed":
+            raise DomainError(
+                403,
+                "registration_closed",
+                "Pendaftaran mandiri dinonaktifkan pada mode akses admin-only. Hubungi admin sistem.",
+            )
         is_prod = _is_production_env()
         smtp_cfg = self._active_smtp_config()
         if is_prod and smtp_cfg is None:
@@ -495,8 +509,89 @@ class BaselineService:
 
             return result
 
+    def provision_admin_user(
+        self,
+        *,
+        full_name: str,
+        npwp: str,
+        email: str,
+        password: str,
+        workspace_name: str | None = None,
+        business_type: str = "hybrid",
+    ) -> dict[str, Any]:
+        """Provision a verified active admin user via server-side CLI without SMTP or public auto-verification."""
+        clean_name, npwp_digits, npwp_masked, clean_email, valid_password = validate_registration_input(
+            {
+                "full_name": full_name,
+                "npwp": npwp,
+                "email": email,
+                "password": password,
+            }
+        )
+        password_hash = _hash_password(valid_password)
+        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest()
+        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii")
+
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"auth_user:{clean_email}")
+            if conn.execute("SELECT user_id FROM users WHERE email = ?", (clean_email,)).fetchone():
+                raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
+            if conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone():
+                raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
+
+            user_id = f"usr_{uuid.uuid4().hex[:12]}"
+            tax_identity_id = f"tax_{uuid.uuid4().hex[:12]}"
+            now = _utc_now()
+
+            conn.execute(
+                """
+                INSERT INTO users (user_id, full_name, email, password_hash, is_email_verified, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, 'active', ?, ?)
+                """,
+                (user_id, clean_name, clean_email, password_hash, now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO tax_identities (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, issuing_country, identity_type, validation_status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'ID', 'individual', 'format_valid', ?)
+                """,
+                (tax_identity_id, user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
+            )
+            _record_audit(
+                conn,
+                "system",
+                user_id,
+                "auth.admin_provisioned",
+                "user",
+                user_id,
+                {"email": clean_email, "npwp_masked": npwp_masked},
+            )
+
+        workspace_info: dict[str, Any] | None = None
+        if workspace_name and workspace_name.strip():
+            workspace_info = self.complete_business_onboarding(
+                user_id,
+                {"business_name": workspace_name.strip(), "business_type": business_type},
+            )
+
+        return {
+            "user_id": user_id,
+            "full_name": clean_name,
+            "email": clean_email,
+            "npwp_masked": npwp_masked,
+            "is_email_verified": True,
+            "status": "active",
+            "workspace": workspace_info,
+        }
+
     def verify_email(self, token: str) -> dict[str, Any]:
         """Verify email using single-use time-bound verification token."""
+        if self._active_registration_mode() == "closed":
+            raise DomainError(
+                403,
+                "registration_closed",
+                "Verifikasi email mandiri dinonaktifkan pada mode akses admin-only.",
+            )
         if not isinstance(token, str) or not token.strip():
             raise DomainError(422, "invalid_token", "Token verifikasi wajib diisi.")
         clean_token = token.strip()
@@ -616,6 +711,12 @@ class BaselineService:
 
     def request_password_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Request a password reset token. Anti-enumeration: returns identical message even if email not found."""
+        if self._active_registration_mode() == "closed":
+            raise DomainError(
+                403,
+                "registration_closed",
+                "Reset kata sandi mandiri dinonaktifkan pada mode akses admin-only. Hubungi admin sistem.",
+            )
         is_prod = _is_production_env()
         smtp_cfg = self._active_smtp_config()
         if is_prod and smtp_cfg is None:
@@ -660,6 +761,12 @@ class BaselineService:
 
     def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Reset password using valid reset token."""
+        if self._active_registration_mode() == "closed":
+            raise DomainError(
+                403,
+                "registration_closed",
+                "Reset kata sandi mandiri dinonaktifkan pada mode akses admin-only. Hubungi admin sistem.",
+            )
         token_raw = payload.get("token")
         password_raw = payload.get("new_password", payload.get("password"))
         if not isinstance(token_raw, str) or not token_raw.strip():

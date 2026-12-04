@@ -60,6 +60,16 @@ def _validate_app_base_url(raw: str, *, is_production: bool) -> str | None:
     return f"{scheme}://{parsed.netloc}"
 
 
+def resolve_registration_mode() -> str:
+    """Resolve and validate registration mode ('open' or 'closed')."""
+    raw = (os.environ.get("MARKETSTUDIO_REGISTRATION_MODE") or "").strip().lower()
+    if not raw:
+        return "open"
+    if raw not in {"open", "closed"}:
+        raise RuntimeError("MARKETSTUDIO_REGISTRATION_MODE harus bernilai 'open' atau 'closed'.")
+    return raw
+
+
 def resolve_smtp_config(*, require_in_production: bool = False) -> SmtpConfig | None:
     """Resolve SMTP settings from environment variables, failing closed in production when required."""
     env_mode = (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower()
@@ -67,7 +77,7 @@ def resolve_smtp_config(*, require_in_production: bool = False) -> SmtpConfig | 
 
     host = (os.environ.get("MARKETSTUDIO_SMTP_HOST") or "").strip()
     if not host:
-        if require_in_production or is_production:
+        if require_in_production:
             raise RuntimeError("Configure MARKETSTUDIO_SMTP_HOST and MARKETSTUDIO_SMTP_FROM for production auth.")
         return None
 

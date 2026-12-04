@@ -373,3 +373,225 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Closed registration mode (admin-only without SMTP): CLI admin provisioning, blocked self-auth, UI feedback, no public AI, and tenant isolation", async ({
+  page,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "ms-closed-prod-"));
+  const db = join(dir, "business.sqlite3");
+  const identities = join(dir, "identities.json");
+  const secret = randomBytes(32).toString("hex");
+  const proxySecret = randomBytes(24).toString("hex");
+  writeFileSync(identities, JSON.stringify({ "e2e-unused": secret }), { mode: 0o600 });
+
+  const keyPath = join(dir, "tls.key");
+  const certPath = join(dir, "tls.crt");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ],
+    { stdio: "ignore" },
+  );
+
+  const apiPort = await freePort();
+  const tlsPort = await freePort();
+  const webPort = await freePort();
+
+  const tlsProxy = createHttpsServer(
+    { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+    (req, res) => {
+      const proxyReq = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: apiPort,
+          path: req.url,
+          method: req.method,
+          headers: req.headers,
+        },
+        (proxyRes) => {
+          res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          proxyRes.pipe(res);
+        },
+      );
+      proxyReq.on("error", () => {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "upstream_unavailable" }));
+      });
+      req.pipe(proxyReq);
+    },
+  );
+  await new Promise<void>((res) => tlsProxy.listen(tlsPort, "127.0.0.1", res));
+
+  const pgTestUrl = (process.env.MARKETSTUDIO_TEST_POSTGRES_URL ?? "").trim();
+  const dbArgs = pgTestUrl ? ["--backend", "postgres", "--database-url", pgTestUrl] : ["--db-path", db];
+  const adminPwA = "AdminClosedA123!";
+  const adminPwB = "AdminClosedB123!";
+
+  // Provision two admins via server-side CLI without SMTP or passwords in argv
+  const provA = execFileSync(
+    python,
+    [
+      "-m",
+      "app.admin_cli",
+      ...dbArgs,
+      "provision-admin",
+      "--email",
+      "admin-a@closed.id",
+      "--full-name",
+      "Admin Closed A",
+      "--npwp",
+      "3171010101010011",
+      "--password-stdin",
+    ],
+    { cwd: root, input: `${adminPwA}\n`, encoding: "utf8" },
+  );
+  expect(provA).not.toContain(adminPwA);
+
+  const provB = execFileSync(
+    python,
+    [
+      "-m",
+      "app.admin_cli",
+      ...dbArgs,
+      "provision-admin",
+      "--email",
+      "admin-b@closed.id",
+      "--full-name",
+      "Admin Closed B",
+      "--npwp",
+      "3171010101010012",
+      "--workspace-name",
+      "Toko Admin Closed B",
+      "--password-stdin",
+    ],
+    { cwd: root, input: `${adminPwB}\n`, encoding: "utf8" },
+  );
+  expect(provB).not.toContain(adminPwB);
+
+  const backendEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    MARKETSTUDIO_ENV: "test",
+    MARKETSTUDIO_PUBLIC_MODE: "1",
+    MARKETSTUDIO_REGISTRATION_MODE: "closed",
+    ...(pgTestUrl
+      ? { MARKETSTUDIO_DB_BACKEND: "postgres", DATABASE_URL: pgTestUrl, MARKETSTUDIO_AUTO_MIGRATE: "1" }
+      : { MARKETSTUDIO_V3_SQLITE: db }),
+    MARKETSTUDIO_V3_IDENTITIES: identities,
+    MARKETSTUDIO_PROXY_SECRET: proxySecret,
+    MARKETSTUDIO_SMTP_HOST: "",
+  };
+
+  const vercelClosedEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    VERCEL: "1",
+    MARKETSTUDIO_ENV: "production",
+    MARKETSTUDIO_PUBLIC_MODE: "1",
+    MARKETSTUDIO_REGISTRATION_MODE: "closed",
+    MARKETSTUDIO_V3_API_URL: `https://127.0.0.1:${tlsPort}`,
+    MARKETSTUDIO_PROXY_SECRET: proxySecret,
+    NODE_EXTRA_CA_CERTS: certPath,
+  };
+
+  const origin = `http://127.0.0.1:${webPort}`;
+  const backend = spawn(python, ["-m", "uvicorn", "app.v3:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
+    cwd: root,
+    env: backendEnv,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  const web = spawn(
+    process.execPath,
+    ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)],
+    { env: vercelClosedEnv, stdio: "inherit" },
+  );
+
+  try {
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${apiPort}/health`).catch(() => undefined))?.status).toBe(200);
+    await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
+
+    // 1. UI shows closed-registration notice and hides Daftar / Lupa kata sandi / dev login
+    await page.goto(origin);
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+    await expect(page.getByTestId("closed-registration-notice")).toContainText("Mode akses terbatas (admin-only)");
+    await expect(page.getByRole("button", { name: "Daftar", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Lupa kata sandi?" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Masuk dengan identitas pengembang/ })).toHaveCount(0);
+
+    // 2. Proxy & backend reject self-registration, verify, forgot/reset password, and dev sessions
+    for (const [endpoint, body] of [
+      ["register", { full_name: "Liars", npwp: "3171010101010099", email: "liar@closed.id", password: "Password123" }],
+      ["verify-email", { token: "tok" }],
+      ["forgot-password", { email: "admin-a@closed.id" }],
+      ["reset-password", { token: "tok", new_password: "PasswordBaru123" }],
+    ] as const) {
+      const res = await fetch(`${origin}/api/auth/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).code).toBe("registration_closed");
+    }
+
+    const devRes = await fetch(`${origin}/api/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor_id: "superadmin", passcode: "password" }),
+    });
+    expect(devRes.status).toBe(403);
+    expect((await devRes.json()).code).toBe("dev_auth_disabled");
+
+    // 3. Provisioned Admin A logs in, onboards workspace, sees no public AI, and survives reload
+    await page.getByLabel("Email", { exact: true }).fill("admin-a@closed.id");
+    await page.getByLabel("Password", { exact: true }).fill(adminPwA);
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
+    await page.getByLabel("Nama Usaha / Bisnis").fill("Toko Admin Closed A");
+    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    const wsA = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+
+    const aiCheck = await page.evaluate(async () => {
+      const r = await fetch("/api/models/chat");
+      return { status: r.status, body: await r.json() };
+    });
+    expect(aiCheck.status).toBe(403);
+    expect(aiCheck.body.code).toBe("ai_public_disabled");
+
+    // 4. Logout works cleanly; Admin B logs in and cannot access Admin A's workspace (404)
+    await page.getByRole("button", { name: "Keluar" }).click();
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+    await page.getByLabel("Email", { exact: true }).fill("admin-b@closed.id");
+    await page.getByLabel("Password", { exact: true }).fill(adminPwB);
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+
+    const crossStatus = await page.evaluate(async (targetWs) => {
+      const r = await fetch(`/api/workspaces/${targetWs}/offerings`);
+      return r.status;
+    }, wsA);
+    expect(crossStatus).toBe(404);
+  } finally {
+    await stop(backend);
+    await stop(web);
+    await new Promise<void>((res) => tlsProxy.close(() => res()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

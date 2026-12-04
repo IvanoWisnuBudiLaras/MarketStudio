@@ -113,10 +113,12 @@ export default function Studio({
   destination,
   aiEnabled = true,
   devAuthEnabled = true,
+  registrationClosed = false,
 }: {
   destination: "business" | "worksheet";
   aiEnabled?: boolean;
   devAuthEnabled?: boolean;
+  registrationClosed?: boolean;
 }) {
   const isWorksheet = destination === "worksheet";
   const { resolvedMode, setMode } = useTheme();
@@ -393,6 +395,7 @@ export default function Studio({
         initialActorId={pendingOnboarding?.actor_id ?? ""}
         initialBusinessName={pendingOnboarding?.businessName ?? ""}
         devAuthEnabled={devAuthEnabled}
+        registrationClosed={registrationClosed}
         onAuthenticated={(newSession) => {
           setPendingOnboarding(null);
           setSession(newSession);

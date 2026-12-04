@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { isLocalAiEnabled, isLocalDevMode, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
+import { isLocalAiEnabled, isLocalDevMode, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
 const routes = {
   GET: /^(?:models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
@@ -10,6 +10,7 @@ const AI_ROUTES = {
   GET: /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/ai-review\/config)$/,
   POST: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:reports\/daily\/ai-review|chat\/completions|images\/generations|creative-drafts\/caption)$/,
 };
+const CLOSED_REGISTRATION_ROUTES = /^auth\/(?:register|verify-email|forgot-password|reset-password)$/;
 const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-zA-Z0-9_-]+\/chat\/completions$/;
 const IMAGE_GENERATION_ROUTE = /^workspaces\/ws_[a-zA-Z0-9_-]+\/images\/generations$/;
 const DEFAULT_PROXY_TIMEOUT_MS = 15000;
@@ -39,6 +40,14 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
 
   if (!isLocalDevMode() && method === "POST" && path === "sessions") {
     return failure(403, "dev_auth_disabled", "Login identitas pengembang dinonaktifkan pada mode publik.");
+  }
+
+  if (isRegistrationClosed() && method === "POST" && CLOSED_REGISTRATION_ROUTES.test(path)) {
+    return failure(
+      403,
+      "registration_closed",
+      "Pendaftaran mandiri dan reset kata sandi dinonaktifkan pada mode akses admin-only. Hubungi admin sistem.",
+    );
   }
 
   if (!isLocalAiEnabled() && (method === "GET" || method === "POST") && AI_ROUTES[method].test(path)) {

@@ -1,0 +1,110 @@
+"""Server-side CLI for provisioning verified MarketStudio admin accounts without exposing passwords in argv/logs."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import sys
+from typing import TextIO
+
+from app.db import init_db, resolve_db_config
+from app.domain import DomainError
+from app.service import BaselineService
+
+
+def _read_password(*, password_stdin: bool, stdin: TextIO | None = None) -> str:
+    stream = stdin if stdin is not None else sys.stdin
+    if password_stdin:
+        raw = stream.readline()
+        password = raw.rstrip("\r\n")
+        if not password:
+            raise DomainError(422, "validation_error", "Password dari stdin wajib diisi.")
+        return password
+    if not sys.stdin.isatty():
+        raise DomainError(
+            422,
+            "interactive_tty_required",
+            "Gunakan terminal interaktif atau flag --password-stdin agar kata sandi tidak masuk argumen/log.",
+        )
+    first = getpass.getpass("Kata sandi admin: ")
+    confirm = getpass.getpass("Ulangi kata sandi admin: ")
+    if first != confirm:
+        raise DomainError(422, "validation_error", "Konfirmasi kata sandi tidak cocok.")
+    return first
+
+
+def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="MarketStudio server-side admin provisioning CLI (password never accepted via CLI flags)"
+    )
+    parser.add_argument("--database-url", default=None, help="PostgreSQL DSN (default: DATABASE_URL)")
+    parser.add_argument("--db-path", default=None, help="SQLite path (default: MARKETSTUDIO_DB_PATH)")
+    parser.add_argument("--backend", default=None, choices=("sqlite", "postgres"), help="Database backend override")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+    prov = sub.add_parser(
+        "provision-admin",
+        help="Provision a verified active admin user (reads password interactively or via --password-stdin)",
+    )
+    prov.add_argument("--email", required=True, help="Admin email address")
+    prov.add_argument("--full-name", required=True, help="Admin full name")
+    prov.add_argument("--npwp", required=True, help="NPWP (15 or 16 digits)")
+    prov.add_argument("--workspace-name", default=None, help="Optional initial workspace name")
+    prov.add_argument(
+        "--business-type",
+        default="hybrid",
+        choices=("goods", "service", "hybrid"),
+        help="Optional initial workspace business type (default: hybrid)",
+    )
+    prov.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="Read password from a single line on stdin instead of interactive prompt",
+    )
+
+    args = parser.parse_args(argv)
+    if args.command != "provision-admin":
+        return 1
+
+    try:
+        password = _read_password(password_stdin=args.password_stdin, stdin=stdin)
+        db_cfg = resolve_db_config(
+            db_path=args.db_path,
+            database_url=args.database_url,
+            backend=args.backend,
+        )
+        service = BaselineService(db_cfg)
+        try:
+            init_db(service.db_config)
+            result = service.provision_admin_user(
+                full_name=args.full_name,
+                npwp=args.npwp,
+                email=args.email,
+                password=password,
+                workspace_name=args.workspace_name,
+                business_type=args.business_type,
+            )
+            print(
+                json.dumps(
+                    {
+                        "target": service.db_config.display_target,
+                        "backend": service.backend,
+                        **result,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        finally:
+            service.close()
+    except DomainError as exc:
+        print(json.dumps({"code": exc.code, "message": exc.message, "field_errors": exc.field_errors}), file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        print(json.dumps({"code": "provision_error", "message": str(exc)}), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

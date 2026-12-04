@@ -13,10 +13,14 @@ Pada revisi awal D22, target produksi diarahkan ke Supabase PostgreSQL dan Supab
 
 ## Keputusan
 
-1. **First-Party Auth Produksi + SMTP (`app/mailer.py`, `app/service.py`, `app/v3.py`)**
+1. **First-Party Auth Produksi + Mode Terbuka/Tertutup (`app/mailer.py`, `app/service.py`, `app/v3.py`, `app/admin_cli.py`)**
    - Menghapus klien dan ketergantungan `SupabaseAuthClient` (`app/supabase_auth.py`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`).
    - Memakai ulang komponen first-party auth dari `689aa589`: delivery token verifikasi email & reset password melalui SMTP TLS (`STARTTLS`/`SSL`), cookie `ms_session` `HttpOnly` + `Secure` + `SameSite=Lax`, verifikasi CSRF origin/scheme, penolakan dev principal/bypass di produksi, serta pemblokiran AI pada mode publik (`MARKETSTUDIO_PUBLIC_MODE=1`).
-   - Proxy Vercel Next.js (`web/app/api/[...route]/route.ts`) mewajibkan upstream `https://` pada runtime non-lokal dan menyertakan `x-marketstudio-proxy-secret` bila dikonfigurasi.
+   - Mendukung dua mode registrasi produksi via `MARKETSTUDIO_REGISTRATION_MODE`:
+     - `open` (default): registrasi mandiri aktif dan **mewajibkan** konfigurasi SMTP TLS (`resolve_smtp_config(require_in_production=True)` fail-closed).
+     - `closed` (admin-only awal tanpa SMTP): SMTP bersifat opsional; endpoint `register`, `verify-email`, `forgot-password`, dan `reset-password` ditolak `403 registration_closed` di proxy maupun backend; UI menyembunyikan tombol daftar & lupa sandi serta menampilkan pemberitahuan mode terbatas; `login`, `logout`, `auth/session`, `auth/me`, dan `onboarding` tetap berjalan.
+   - Provisioning akun admin dilakukan lewat CLI server-side `python3 -m app.admin_cli provision-admin` yang membaca sandi secara interaktif (`getpass`) atau `--password-stdin` (tanpa argumen CLI, tanpa seed credentials, dan tanpa mencetak sandi/hash ke log).
+   - Proxy Vercel Next.js (`web/app/api/[...route]/route.ts`) mewajibkan upstream `https://` pada runtime non-lokal, menyertakan `x-marketstudio-proxy-secret` bila dikonfigurasi, dan memblokir endpoint registrasi/reset saat `MARKETSTUDIO_REGISTRATION_MODE=closed`.
 
 2. **Bind Lokal/Privat & Kebijakan SSL (`app/db.py`, `app/v3.py`, `docker-compose.prod.yml`)**
    - `docker-compose.prod.yml` menjalankan `postgres:17-alpine` terikat hanya pada `127.0.0.1:${MARKETSTUDIO_PG_PORT:-5432}:5432`.
@@ -33,5 +37,6 @@ Pada revisi awal D22, target produksi diarahkan ke Supabase PostgreSQL dan Supab
 
 ## Konsekuensi & Kebutuhan Operasional
 
-- **Kebutuhan produksi wajib:** Kredensial relay SMTP (`MARKETSTUDIO_SMTP_HOST`, `MARKETSTUDIO_SMTP_PORT`, `MARKETSTUDIO_SMTP_SECURITY`, `MARKETSTUDIO_SMTP_USER`, `MARKETSTUDIO_SMTP_PASSWORD`, `MARKETSTUDIO_SMTP_FROM`), `DATABASE_URL` untuk role runtime, `DIRECT_DATABASE_URL` untuk role migrator, `MARKETSTUDIO_ALLOWED_ORIGINS` (`https://...`), dan `MARKETSTUDIO_PROXY_SECRET`.
-- Tanpa konfigurasi SMTP yang valid, mode `MARKETSTUDIO_ENV=production` akan **fail-closed** saat startup (`RuntimeError`).
+- **Mode `open` (registrasi mandiri):** Wajib menyetel kredensial relay SMTP (`MARKETSTUDIO_SMTP_HOST`, `MARKETSTUDIO_SMTP_PORT`, `MARKETSTUDIO_SMTP_SECURITY`, `MARKETSTUDIO_SMTP_USER`, `MARKETSTUDIO_SMTP_PASSWORD`, `MARKETSTUDIO_SMTP_FROM`); tanpa SMTP yang valid, mode `open` akan **fail-closed** saat startup (`RuntimeError`).
+- **Mode `closed` (rilis awal admin-only):** Dapat berjalan tanpa SMTP dengan `MARKETSTUDIO_REGISTRATION_MODE=closed`; admin dibuat melalui `python3 -m app.admin_cli provision-admin` di server.
+- **Kebutuhan produksi umum:** `DATABASE_URL` untuk role runtime (`NOBYPASSRLS`), `DIRECT_DATABASE_URL` untuk role migrator, `MARKETSTUDIO_ALLOWED_ORIGINS` (`https://...`), dan `MARKETSTUDIO_PROXY_SECRET`.

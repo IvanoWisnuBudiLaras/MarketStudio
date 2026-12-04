@@ -30,7 +30,7 @@ from app.chat_9router import (
 from app.db import init_db, is_postgres_dsn, is_private_or_local_pg_host
 from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
-from app.mailer import SmtpConfig, resolve_smtp_config
+from app.mailer import SmtpConfig, resolve_registration_mode, resolve_smtp_config
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
 from app.workbook import ensure_workbook_table, register_workbook_routes
 
@@ -119,7 +119,7 @@ def _parse_allowed_origins(raw: str) -> frozenset[str]:
     return frozenset(origins)
 
 
-def production_settings() -> tuple[str, str, dict[str, str], SmtpConfig, frozenset[str], str | None]:
+def production_settings() -> tuple[str, str, dict[str, str], SmtpConfig | None, frozenset[str], str | None]:
     if os.environ.get("MARKETSTUDIO_ENV") != "production":
         raise RuntimeError("production_settings requires MARKETSTUDIO_ENV=production.")
     forbidden_tokens = ("STUB", "BOOTSTRAP", "EXPOSE_TEST", "ENABLE_TEST_FAULTS", "ENABLE_AI_STUBS", "V3_IDENTITIES", "SQLITE")
@@ -144,8 +144,10 @@ def production_settings() -> tuple[str, str, dict[str, str], SmtpConfig, frozens
     if (dsn_params.get("sslmode") == "disable" or env_sslmode == "disable") and not is_private_or_local_pg_host(pg_host):
         raise RuntimeError("Production PostgreSQL connection cannot disable SSL on non-private hosts.")
 
-    smtp_cfg = resolve_smtp_config(require_in_production=True)
-    assert smtp_cfg is not None
+    reg_mode = resolve_registration_mode()
+    smtp_cfg = resolve_smtp_config(require_in_production=(reg_mode == "open"))
+    if reg_mode == "open":
+        assert smtp_cfg is not None
     allowed_origins = _parse_allowed_origins(os.environ.get("MARKETSTUDIO_ALLOWED_ORIGINS") or "")
 
     raw_proxy_secret = (os.environ.get("MARKETSTUDIO_PROXY_SECRET") or "").strip()
@@ -162,6 +164,7 @@ def runtime_settings() -> tuple[str, str | Path, dict[str, str], SmtpConfig | No
         return production_settings()
     if env_mode in {"development", "test"}:
         backend, db_target, identities = local_settings()
+        resolve_registration_mode()
         smtp_cfg = resolve_smtp_config(require_in_production=False)
         raw_origins = (os.environ.get("MARKETSTUDIO_ALLOWED_ORIGINS") or "").strip()
         allowed_origins = _parse_allowed_origins(raw_origins) if raw_origins else None
@@ -174,6 +177,7 @@ def runtime_settings() -> tuple[str, str | Path, dict[str, str], SmtpConfig | No
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     backend, db_target, identities, smtp_cfg, allowed_origins, proxy_secret = runtime_settings()
+    reg_mode = resolve_registration_mode()
     env_mode = (os.environ.get("MARKETSTUDIO_ENV") or "").strip()
     if backend == "postgres":
         service = BaselineService(
@@ -181,6 +185,7 @@ async def lifespan(app: FastAPI):
             backend="postgres",
             session_principals=identities,
             smtp_config=smtp_cfg,
+            registration_mode=reg_mode,
         )
         init_db(service.db_config, auto_migrate=service.db_config.auto_migrate)
     else:
@@ -189,6 +194,7 @@ async def lifespan(app: FastAPI):
             backend="sqlite",
             session_principals=identities,
             smtp_config=smtp_cfg,
+            registration_mode=reg_mode,
         )
         init_db(service.db_config)
     if backend == "sqlite":
@@ -235,6 +241,7 @@ async def lifespan(app: FastAPI):
     app.state.identities = frozenset(identities)
     app.state.allowed_origins = allowed_origins
     app.state.proxy_secret = proxy_secret
+    app.state.registration_mode = reg_mode
     try:
         yield
     finally:
@@ -431,7 +438,12 @@ def body_schema(*fields: str):
 
 @app.get("/health")
 def health(request: Request):
-    return {"status": "ok", "service": "marketstudio-v3", "db_backend": getattr(request.app.state, "db_backend", "sqlite")}
+    return {
+        "status": "ok",
+        "service": "marketstudio-v3",
+        "db_backend": getattr(request.app.state, "db_backend", "sqlite"),
+        "registration_mode": getattr(request.app.state, "registration_mode", "open"),
+    }
 
 
 @app.post("/v1/sessions", response_model=Item, status_code=201, openapi_extra=body_schema("actor_id", "passcode"))
@@ -459,8 +471,18 @@ def _get_pending_business_name(service: BaselineService, user_id: str) -> str | 
     return str(row["business_name"]) if row else None
 
 
+def _assert_registration_open(request: Request) -> None:
+    if getattr(request.app.state, "registration_mode", "open") == "closed":
+        raise DomainError(
+            403,
+            "registration_closed",
+            "Pendaftaran mandiri dan reset kata sandi dinonaktifkan pada mode akses admin-only. Hubungi admin sistem.",
+        )
+
+
 @app.post("/v1/auth/register", response_model=Item, status_code=201, openapi_extra=body_schema("full_name", "business_name", "npwp", "email", "password"))
 def auth_register(request: Request, data: dict = Depends(payload)):
+    _assert_registration_open(request)
     raw_bname = data.get("business_name")
     clean_bname: str | None = None
     if raw_bname is not None:
@@ -492,6 +514,7 @@ def auth_register(request: Request, data: dict = Depends(payload)):
 
 @app.post("/v1/auth/verify-email", response_model=Item, status_code=200, openapi_extra=body_schema("token"))
 def auth_verify_email(request: Request, data: dict = Depends(payload)):
+    _assert_registration_open(request)
     result = request.app.state.service.verify_email(data.get("token", ""))
     pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
     if pending_bname:
@@ -559,12 +582,14 @@ def auth_session(request: Request, principal: str = Depends(actor)):
 
 @app.post("/v1/auth/forgot-password", response_model=Item, status_code=200, openapi_extra=body_schema("email"))
 def auth_forgot_password(request: Request, data: dict = Depends(payload)):
+    _assert_registration_open(request)
     result = request.app.state.service.request_password_reset(data)
     return reply(request, 200, item=result)
 
 
 @app.post("/v1/auth/reset-password", response_model=Item, status_code=200, openapi_extra=body_schema("token", "new_password"))
 def auth_reset_password(request: Request, data: dict = Depends(payload)):
+    _assert_registration_open(request)
     result = request.app.state.service.reset_password(data)
     return reply(request, 200, item=result)
 

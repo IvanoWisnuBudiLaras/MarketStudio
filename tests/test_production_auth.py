@@ -303,6 +303,8 @@ class ProductionFastApiAuthTests(unittest.TestCase):
             {"DATABASE_URL": "sqlite:///tmp/x.db"},
             {"DATABASE_URL": "postgresql://svc:pw@db.example.com:6543/postgres?sslmode=disable"},
             {"MARKETSTUDIO_PG_SSLMODE": "disable"},
+            {"MARKETSTUDIO_REGISTRATION_MODE": "open", "MARKETSTUDIO_SMTP_HOST": ""},
+            {"MARKETSTUDIO_REGISTRATION_MODE": "invalid-mode"},
             {"MARKETSTUDIO_ALLOWED_ORIGINS": "http://app.marketstudio.test"},
             {"MARKETSTUDIO_ALLOWED_ORIGINS": ""},
             {"MARKETSTUDIO_SMTP_HOST": ""},
@@ -312,6 +314,23 @@ class ProductionFastApiAuthTests(unittest.TestCase):
             {"MARKETSTUDIO_EXPOSE_TEST_RESET_TOKEN": "1"},
             {"MARKETSTUDIO_ENABLE_AI_STUBS": "1"},
         ]
+        # Closed registration mode permits production startup without SMTP
+        closed_env = {
+            "MARKETSTUDIO_ENV": "production",
+            "MARKETSTUDIO_PUBLIC_MODE": "1",
+            "MARKETSTUDIO_REGISTRATION_MODE": "closed",
+            "MARKETSTUDIO_DB_BACKEND": "postgres",
+            "DATABASE_URL": "postgresql://ms_runtime:pw@127.0.0.1:5432/marketstudio?sslmode=disable",
+            "MARKETSTUDIO_ALLOWED_ORIGINS": "https://app.marketstudio.test",
+            "MARKETSTUDIO_PROXY_SECRET": self.proxy_secret,
+        }
+        with patch.dict(os.environ, closed_env, clear=True):
+            backend, _, identities, smtp_cfg, origins, _ = v3_mod.runtime_settings()
+            self.assertEqual(backend, "postgres")
+            self.assertEqual(identities, {})
+            self.assertIsNone(smtp_cfg)
+            self.assertEqual(origins, frozenset({"https://app.marketstudio.test"}))
+
         for override in bad_cases:
             env = {**base, **override}
             with patch.dict(os.environ, env, clear=True):
@@ -487,3 +506,180 @@ class ProductionFastApiAuthTests(unittest.TestCase):
                 expired_res = client_b.get("/v1/auth/session", headers=proxy_hdrs)
                 self.assertEqual(expired_res.status_code, 401)
                 self.assertEqual(expired_res.json()["code"], "session_expired")
+
+    def test_closed_registration_mode_admin_cli_no_smtp_no_public_ai_and_tenant_acl(self):
+        import io
+        import subprocess
+        import sys
+        assert TestClient is not None and v3_mod is not None
+
+        secret_pw_a = "SandiAdminA123!"
+        secret_pw_b = "SandiAdminB123!"
+
+        # 1. --password CLI flag is rejected (never accepted in argv)
+        bad_cli = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.admin_cli",
+                "--db-path",
+                self.db_path,
+                "provision-admin",
+                "--email",
+                "bad@admin.id",
+                "--full-name",
+                "Bad Arg",
+                "--npwp",
+                "01.234.567.4-901.000",
+                "--password",
+                "ShouldFail123",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(bad_cli.returncode, 0)
+
+        # 2. Provision admin A & B via --password-stdin without leaking password/hash to stdout/stderr
+        prov_a = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.admin_cli",
+                "--db-path",
+                self.db_path,
+                "provision-admin",
+                "--email",
+                "admin-a@marketstudio.id",
+                "--full-name",
+                "Admin Pertama",
+                "--npwp",
+                "01.234.567.4-901.000",
+                "--password-stdin",
+            ],
+            input=f"{secret_pw_a}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(prov_a.returncode, 0, prov_a.stderr)
+        self.assertNotIn(secret_pw_a, prov_a.stdout)
+        self.assertNotIn(secret_pw_a, prov_a.stderr)
+        self.assertNotIn("pbkdf2_sha256", prov_a.stdout)
+        admin_a_info = io.StringIO(prov_a.stdout).getvalue()
+        self.assertIn('"is_email_verified": true', admin_a_info)
+
+        prov_b = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.admin_cli",
+                "--db-path",
+                self.db_path,
+                "provision-admin",
+                "--email",
+                "admin-b@marketstudio.id",
+                "--full-name",
+                "Admin Kedua",
+                "--npwp",
+                "3171010101010002",
+                "--workspace-name",
+                "Toko Admin B",
+                "--password-stdin",
+            ],
+            input=f"{secret_pw_b}\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(prov_b.returncode, 0, prov_b.stderr)
+        self.assertNotIn(secret_pw_b, prov_b.stdout)
+
+        prod_closed_env = {
+            "MARKETSTUDIO_ENV": "production",
+            "MARKETSTUDIO_PUBLIC_MODE": "1",
+            "MARKETSTUDIO_REGISTRATION_MODE": "closed",
+        }
+        fake_settings = ("sqlite", self.db_path, {}, None, self.allowed_origins, self.proxy_secret)
+        proxy_hdrs = {
+            "X-MarketStudio-Client": "browser",
+            "X-MarketStudio-Proxy-Secret": self.proxy_secret,
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "app.marketstudio.test",
+            "Origin": "https://app.marketstudio.test",
+        }
+
+        with patch.dict(os.environ, prod_closed_env, clear=False), patch.object(
+            v3_mod, "production_settings", return_value=fake_settings
+        ):
+            with (
+                TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client_a,
+                TestClient(v3_mod.app, base_url="https://app.marketstudio.test", raise_server_exceptions=False) as client_b,
+            ):
+                health = client_a.get("/health")
+                self.assertEqual(health.status_code, 200)
+                self.assertEqual(health.json()["registration_mode"], "closed")
+
+                # Self-registration, email verify, forgot-password, reset-password, and dev auth are blocked
+                for path, payload in (
+                    (
+                        "/v1/auth/register",
+                        {
+                            "full_name": "Pendaftar Liar",
+                            "npwp": "01.234.567.4-901.999",
+                            "email": "liar@example.id",
+                            "password": "Password123",
+                        },
+                    ),
+                    ("/v1/auth/verify-email", {"token": "any-token"}),
+                    ("/v1/auth/forgot-password", {"email": "admin-a@marketstudio.id"}),
+                    ("/v1/auth/reset-password", {"token": "any-token", "new_password": "PasswordBaru123"}),
+                ):
+                    res = client_a.post(path, headers=proxy_hdrs, json=payload)
+                    self.assertEqual(res.status_code, 403, f"{path}: {res.text}")
+                    self.assertEqual(res.json()["code"], "registration_closed")
+
+                dev_res = client_a.post(
+                    "/v1/sessions",
+                    headers=proxy_hdrs,
+                    json={"actor_id": "superadmin", "passcode": "password"},
+                )
+                self.assertEqual(dev_res.status_code, 403)
+                self.assertEqual(dev_res.json()["code"], "dev_auth_disabled")
+
+                # Provisioned admin A logs in without SMTP, onboards workspace, and creates offering
+                login_a = client_a.post(
+                    "/v1/auth/login",
+                    headers=proxy_hdrs,
+                    json={"email": "admin-a@marketstudio.id", "password": secret_pw_a},
+                )
+                self.assertEqual(login_a.status_code, 200, login_a.text)
+                self.assertNotIn("token", login_a.json()["item"])
+                onb_a = client_a.post(
+                    "/v1/auth/onboarding",
+                    headers=proxy_hdrs,
+                    json={"business_name": "Toko Admin A", "business_type": "goods", "sector": "Ritel"},
+                )
+                self.assertEqual(onb_a.status_code, 201, onb_a.text)
+                ws_a = onb_a.json()["item"]["workspace_id"]
+
+                # Public AI stays off
+                ai_res = client_a.get("/v1/models/chat", headers=proxy_hdrs)
+                self.assertEqual(ai_res.status_code, 403)
+                self.assertEqual(ai_res.json()["code"], "ai_public_disabled")
+
+                # Admin B logs in and cannot access Admin A's workspace (404)
+                login_b = client_b.post(
+                    "/v1/auth/login",
+                    headers=proxy_hdrs,
+                    json={"email": "admin-b@marketstudio.id", "password": secret_pw_b},
+                )
+                self.assertEqual(login_b.status_code, 200, login_b.text)
+                self.assertIsNotNone(login_b.json()["item"]["workspace"])
+                self.assertEqual(client_b.get(f"/v1/workspaces/{ws_a}/offerings", headers=proxy_hdrs).status_code, 404)
+
+                # Logout revokes session
+                logout_a = client_a.post("/v1/auth/logout", headers=proxy_hdrs)
+                self.assertEqual(logout_a.status_code, 200)
+                self.assertEqual(client_a.get("/v1/auth/session", headers=proxy_hdrs).status_code, 401)
+
