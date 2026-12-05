@@ -596,6 +596,11 @@ def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0,
     return reply(request, 200, item=request.app.state.service.list_admin_users(principal, q, limit, offset))
 
 
+@app.get("/v1/admin/audit", response_model=Item)
+def admin_audit(request: Request, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, principal: str = Depends(actor)):
+    return reply(request, 200, item=request.app.state.service.list_admin_audit(principal, user, workspace, action, limit, offset))
+
+
 @app.put("/v1/admin/users/{user_id}/entitlements", response_model=Item)
 def admin_update_entitlement(request: Request, user_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     item = request.app.state.service.set_user_entitlement(principal, user_id, data.get("feature"), data.get("enabled"), data.get("reason"))

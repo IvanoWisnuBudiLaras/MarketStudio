@@ -62,6 +62,12 @@ test("provisioned administrator reaches protected overview without a workspace",
     await page.getByRole("button", { name: "Cari", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "0 pengguna" })).toBeVisible();
     await page.getByRole("link", { name: "Overview" }).click();
+    await page.getByRole("link", { name: "Log Center" }).click();
+    await page.getByLabel("Aksi", { exact: true }).fill("security.entitlement_updated");
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "peristiwa audit" })).toBeVisible();
+    await expect(page.getByText("security.entitlement_updated").first()).toBeVisible();
+    await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("button", { name: "Keluar" }).click();
     await expect(page).toHaveURL(`${origin}/login`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();

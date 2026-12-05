@@ -1182,6 +1182,24 @@ class BaselineService:
             values = {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
             return {"user_id": user_id, "items": [{"feature": key, "enabled": values.get(key)} for key in CAPABILITIES]}
 
+    def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        if any(len(value) > 120 for value in (user, workspace, action)) or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+            raise DomainError(422, "validation_error", "Parameter filter tidak valid.")
+        with self._tx() as conn:
+            role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (actor_id,)).fetchone()
+            if not role or role["global_role"] != "SUPER_ADMIN":
+                raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
+            conditions = []
+            values: list[Any] = []
+            for column, value in (("actor", user), ("workspace_id", workspace), ("action", action)):
+                if value.strip():
+                    conditions.append(f"{column} = ?")
+                    values.append(value.strip())
+            where = " WHERE " + " AND ".join(conditions) if conditions else ""
+            total = conn.execute(f"SELECT COUNT(*) AS total FROM audit_events{where}", values).fetchone()["total"]
+            rows = conn.execute(f"SELECT event_id, workspace_id, actor, action, entity_type, entity_id, created_at FROM audit_events{where} ORDER BY created_at DESC, event_id DESC LIMIT ? OFFSET ?", (*values, limit, offset)).fetchall()
+            return {"items": [{"event_id": row["event_id"], "workspace_id": row["workspace_id"], "actor": row["actor"], "action": row["action"], "entity_type": row["entity_type"], "entity_id": row["entity_id"], "created_at": str(row["created_at"])} for row in rows], "total": int(total), "limit": limit, "offset": offset}
+
     def provision_super_admin(self, user_id: str) -> dict[str, str]:
         """Promote one verified active user using an operator-controlled database connection."""
         if not isinstance(user_id, str) or not user_id.startswith("usr_"):

@@ -1,0 +1,30 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState, type FormEvent } from "react";
+import { api, ApiError } from "../../client";
+
+type AuditEvent = { event_id: string; workspace_id: string; actor: string; action: string; entity_type: string; entity_id: string; created_at: string };
+type Result = { items: AuditEvent[]; total: number; limit: number; offset: number };
+
+export default function AuditLog() {
+  const [user, setUser] = useState("");
+  const [workspace, setWorkspace] = useState("");
+  const [action, setAction] = useState("");
+  const [filters, setFilters] = useState({ user: "", workspace: "", action: "" });
+  const [offset, setOffset] = useState(0);
+  const [result, setResult] = useState<Result | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setResult(null); setError("");
+    const params = new URLSearchParams({ ...filters, limit: "20", offset: String(offset) });
+    api<{ item: Result }>(`admin/audit?${params}`).then((response) => { if (active) setResult(response.item); }).catch((failure) => {
+      if (active) setError(failure instanceof ApiError && failure.status === 403 ? "Akses administrasi ditolak." : failure instanceof ApiError && failure.status === 401 ? "Masuk untuk mengakses administrasi." : "Audit tidak dapat dimuat.");
+    });
+    return () => { active = false; };
+  }, [filters, offset]);
+  function search(event: FormEvent) { event.preventDefault(); setOffset(0); setFilters({ user: user.trim(), workspace: workspace.trim(), action: action.trim() }); }
+  if (error) return <main className="p-4"><p role="alert">{error}</p><Link href="/login">Masuk</Link></main>;
+  return <main className="mx-auto grid max-w-5xl gap-3 p-4"><header className="flex items-center justify-between"><h1>Log Center</h1><Link href="/admin">Overview</Link></header><p>Audit log tersedia. AI, system, security, user activity, dan job logs: Not configured.</p><form onSubmit={search} className="flex flex-wrap gap-2"><label>ID pelaku<input value={user} maxLength={120} onChange={(event) => setUser(event.target.value)} /></label><label>ID workspace<input value={workspace} maxLength={120} onChange={(event) => setWorkspace(event.target.value)} /></label><label>Aksi<input value={action} maxLength={120} onChange={(event) => setAction(event.target.value)} /></label><button type="submit">Filter</button></form><p className="text-xs">Filter waktu, severity, dan request ID belum tersedia untuk audit log ini.</p>{result ? <><p role="status">{result.total} peristiwa audit</p><div className="overflow-x-auto"><table><thead><tr><th>Waktu</th><th>Pelaku</th><th>Workspace</th><th>Aksi</th><th>Objek</th></tr></thead><tbody>{result.items.map((event) => <tr key={event.event_id}><td>{event.created_at}</td><td>{event.actor}</td><td>{event.workspace_id}</td><td>{event.action}</td><td>{event.entity_type}: {event.entity_id}</td></tr>)}</tbody></table></div><div className="flex gap-2"><button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 20))}>Sebelumnya</button><button type="button" disabled={offset + 20 >= result.total} onClick={() => setOffset(offset + 20)}>Berikutnya</button></div></> : <p role="status">Memuat audit…</p>}</main>;
+}

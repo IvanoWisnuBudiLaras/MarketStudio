@@ -300,6 +300,10 @@ class PostgresIntegrationTest(unittest.TestCase):
         listed = svc.list_admin_users(first_id, "Admin Dua", limit=1)
         self.assertEqual(listed["total"], 1)
         self.assertEqual(listed["items"][0]["email_masked"], "a***@example.test")
+        svc.set_user_entitlement(first_id, second_id, "ai.chat", False, "Uji audit")
+        audit = svc.list_admin_audit(first_id, user=first_id, action="security.entitlement_updated")
+        self.assertEqual(audit["total"], 1)
+        self.assertNotIn("payload_json", audit["items"][0])
         with self.assertRaises(DomainError):
             svc.list_admin_users(second_id)
         with self.assertRaises(DomainError) as caught:
