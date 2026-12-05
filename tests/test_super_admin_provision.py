@@ -25,7 +25,7 @@ class SuperAdminProvisionTest(unittest.TestCase):
                 self.assertEqual(service.get_global_role("usr_first"), "USER")
                 self.assertEqual(service.provision_super_admin("usr_first")["global_role"], "SUPER_ADMIN")
                 self.assertEqual(service.get_global_role("usr_first"), "SUPER_ADMIN")
-                self.assertEqual(service.get_admin_overview("usr_first"), {"users": 3, "active_accounts": 3, "workspaces": 0})
+                self.assertEqual(service.get_admin_overview("usr_first"), {"users": 3, "active_accounts": 3, "workspaces": 0, "security_events": 1})
                 self.assertEqual(service.provision_super_admin("usr_first")["global_role"], "SUPER_ADMIN")
                 with self.assertRaises(DomainError) as caught:
                     service.provision_super_admin("usr_second")

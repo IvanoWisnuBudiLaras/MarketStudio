@@ -59,7 +59,7 @@ class BackupRestoreCoreTest(unittest.TestCase):
         self.service = BaselineService(str(self.source_db))
 
         # Primary Tenant (Warung Bakso & Sembako with financial movements)
-        self.owner_actor = "usr_demo_owner"
+        self.owner_actor = "fixture_demo_owner"
         _, seed_info = self.service.bootstrap_demo_workspace(self.owner_actor)
         self.ws_id = seed_info["workspace"]["workspace_id"]
         self.demo_date = seed_info["demo_date"]
@@ -78,19 +78,19 @@ class BackupRestoreCoreTest(unittest.TestCase):
         # Secondary Tenant (Isolated)
         _, res2 = self.service.create_workspace(
             {"name": "Toko Retail Terpisah", "business_type": "umkm_hybrid"},
-            actor="usr_tenant_2",
+            actor="fixture_tenant_2",
         )
         self.ws2_id = res2["workspace_id"]
         self.service.create_offering(
             workspace_id=self.ws2_id,
-            actor_id="usr_tenant_2",
+            actor_id="fixture_tenant_2",
             payload={
                 "name": "Barang Sekunder",
                 "offering_type": "goods",
                 "unit_price_idr": 25000,
                 "unit": "pcs",
             },
-            actor="usr_tenant_2",
+            actor="fixture_tenant_2",
         )
 
     def tearDown(self) -> None:
@@ -195,7 +195,7 @@ class BackupRestoreFailureScenariosTest(unittest.TestCase):
 
         init_db(str(self.source_db))
         service = BaselineService(str(self.source_db))
-        service.bootstrap_demo_workspace("usr_owner")
+        service.bootstrap_demo_workspace("fixture_owner")
         self.meta = backup_sqlite(self.source_db, self.backup_file)
 
     def tearDown(self) -> None:
@@ -305,7 +305,7 @@ class BackupRestoreCLITest(unittest.TestCase):
         # Populate synthetic source
         init_db(str(self.source_db))
         service = BaselineService(str(self.source_db))
-        service.bootstrap_demo_workspace("usr_cli_owner")
+        service.bootstrap_demo_workspace("fixture_cli_owner")
 
     def tearDown(self) -> None:
         self.tmpdir.cleanup()

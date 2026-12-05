@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../client";
 
@@ -18,5 +17,5 @@ export default function SystemHealth() {
     });
     return () => { active = false; };
   }, [attempt]);
-  return <main className="mx-auto grid max-w-5xl gap-3 p-4"><header className="flex items-center justify-between"><h1>Kesehatan Sistem</h1><Link href="/admin">Overview</Link></header>{error && <p role="alert">{error}</p>}{health ? <><p role="status">Diperiksa: {health.checked_at}</p><dl className="grid gap-2 sm:grid-cols-2"><div className="rounded-md border p-3"><dt>Backend</dt><dd>{health.backend === "reachable" ? "Terjangkau" : "Tidak tersedia"}</dd></div><div className="rounded-md border p-3"><dt>Database</dt><dd>{health.database === "reachable" ? "Terjangkau" : "Tidak tersedia"}</dd></div><div className="rounded-md border p-3"><dt>Pemantauan worker</dt><dd>Not configured</dd></div><div className="rounded-md border p-3"><dt>Pemantauan provider AI</dt><dd>Not configured</dd></div><div className="rounded-md border p-3"><dt>AI publik</dt><dd>{health.public_ai === "disabled" ? "Dinonaktifkan" : "Lingkungan nonpublik"}</dd></div></dl><p className="text-xs text-[var(--text-muted)]">Pemeriksaan ini tidak mengukur kapasitas, latensi, atau kesehatan provider.</p></> : !error && <p role="status">Memeriksa kesehatan…</p>}<button type="button" onClick={() => setAttempt((value) => value + 1)}>Periksa ulang</button></main>;
+  return <main className="mx-auto grid max-w-5xl gap-3 p-4"><header className="flex items-center justify-between"><h1>Kesehatan Sistem</h1></header>{error && <p role="alert">{error}</p>}{health ? <><p role="status">Diperiksa: {health.checked_at}</p><dl className="grid gap-2 sm:grid-cols-2"><div className="rounded-md border p-3"><dt>Backend</dt><dd>{health.backend === "reachable" ? "Terjangkau" : "Tidak tersedia"}</dd></div><div className="rounded-md border p-3"><dt>Database</dt><dd>{health.database === "reachable" ? "Terjangkau" : "Tidak tersedia"}</dd></div><div className="rounded-md border p-3"><dt>Pemantauan worker</dt><dd>Not configured</dd></div><div className="rounded-md border p-3"><dt>Pemantauan provider AI</dt><dd>Not configured</dd></div><div className="rounded-md border p-3"><dt>AI publik</dt><dd>{health.public_ai === "disabled" ? "Dinonaktifkan" : "Lingkungan nonpublik"}</dd></div></dl><p className="text-xs text-[var(--text-muted)]">Pemeriksaan ini tidak mengukur kapasitas, latensi, atau kesehatan provider.</p></> : !error && <p role="status">Memeriksa kesehatan…</p>}<button type="button" onClick={() => setAttempt((value) => value + 1)}>Periksa ulang</button></main>;
 }

@@ -44,6 +44,7 @@ export type WorkbookSheetData = {
   rowCount?: number;
   columnCount?: number;
   tabColor?: string;
+  hidden?: IWorksheetData["hidden"];
   cellData?: Record<string, Record<string, WorkbookCellData>>;
 };
 
@@ -93,6 +94,7 @@ const STRUCTURAL_WRITE_COMMANDS: ReadonlySet<string> = new Set([
   "sheet.command.set-worksheet-name",
   "sheet.command.set-worksheet-order",
   "sheet.command.set-worksheet-hidden",
+  "sheet.command.set-worksheet-show",
   "sheet.command.set-tab-color",
   "sheet.command.set-workbook-name",
 ]);
@@ -102,6 +104,7 @@ const SHEET_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
   "sheet.command.set-worksheet-name",
   "sheet.command.set-worksheet-order",
   "sheet.command.set-worksheet-hidden",
+  "sheet.command.set-worksheet-show",
   "sheet.command.set-tab-color",
   "sheet.command.set-range-values",
   "sheet.command.clear-selection-all",
@@ -332,6 +335,7 @@ export function buildUniverWorkbookFromResponse(
       name: raw.name,
       rowCount: raw.rowCount ?? 100,
       columnCount: raw.columnCount ?? 26,
+      hidden: raw.hidden,
       ...(raw.tabColor
         ? { tabColor: raw.tabColor }
         : options?.tabColors?.customTab
@@ -475,6 +479,7 @@ export function extractCustomWorkbookForSave(
       columnCount,
       cellData,
     };
+    if (rawSheet.hidden === 1 || rawSheet.hidden === 2) sheetEntry.hidden = rawSheet.hidden;
     if (typeof rawSheet.tabColor === "string" && HEX_COLOR_RE.test(rawSheet.tabColor)) {
       sheetEntry.tabColor = rawSheet.tabColor;
     }

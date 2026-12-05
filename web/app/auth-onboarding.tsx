@@ -970,9 +970,9 @@ export function AuthOnboardingModal({
                     onChange={(e) => setBusinessCategory(e.target.value)}
                   />
                   <datalist id="sector-options">
-                    <option value="F&B / Kuliner" />
+                    <option value="F&amp;B / Kuliner" />
                     <option value="Retail / Toko Sembako" />
-                    <option value="Jasa & Layanan" />
+                    <option value="Jasa &amp; Layanan" />
                     <option value="Produksi / Kerajinan" />
                     <option value="Agribisnis / Bahan Pangan" />
                   </datalist>

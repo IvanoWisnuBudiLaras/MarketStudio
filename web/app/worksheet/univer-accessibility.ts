@@ -6,9 +6,10 @@ export function labelUniverControls(host: HTMLElement): () => void {
     host.querySelectorAll<HTMLButtonElement>('button[data-u-comp="sheet-bar-append-button"]').forEach((button) => {
       if (button.hasAttribute("aria-label")) return;
       const scroll = button.closest('[data-u-comp="sheet-bar-scroll-buttons"]');
+      if (button.closest('[data-slot="dropdown-menu-trigger"]')) return;
       const label = scroll
         ? (Array.from(scroll.querySelectorAll("button")).indexOf(button) === 0 ? "Gulir lembar ke kiri" : "Gulir lembar ke kanan")
-        : button.closest('[data-slot="dropdown-menu-trigger"]') ? "Daftar lembar" : "Tambah lembar";
+        : "Tambah lembar";
       button.setAttribute("aria-label", label);
     });
     host.querySelectorAll<HTMLInputElement>('input[type="text"]').forEach((input) => {

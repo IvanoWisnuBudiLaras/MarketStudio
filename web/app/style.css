@@ -1732,3 +1732,8 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
   .preview-sidebar .sidebar-nav { display: flex; flex-wrap: wrap; }
   .preview-sidebar .sidebar-submenu { display: flex; flex-wrap: wrap; }
 }
+
+/* Univer 1.6.2 has no separate switch for the sheet-list trigger. */
+.worksheet-editor[data-replace-sheet-list] [data-slot="dropdown-menu-trigger"]:has(> button[data-u-comp="sheet-bar-append-button"]) {
+  display: none;
+}

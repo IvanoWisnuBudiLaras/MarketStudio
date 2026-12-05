@@ -10,31 +10,39 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 | `GET,POST /v1/workspaces` | Sesi; daftar berdasarkan membership | Belum ada entitlement pembuatan workspace |
 | `GET,PUT /v1/workspaces/{id}/profile` | Membership; perubahan hanya owner | Relevansi fitur dihitung dari profil; bukan grant atau pencabutan akses data historis |
 | `GET /v1/workspaces/{id}/capabilities` | Membership | Mengembalikan hanya capability yang sudah diimplementasikan |
-| `GET /v1/workspaces/{id}/offerings`, legacy `GET /offerings/{id}` and `/{id}/pricing-decisions` | `products.read` | Biaya, margin dan kuantitas disamarkan sesuai `finance.read` dan `inventory.read`; proyeksi lain belum lengkap |
-| `POST /v1/workspaces/{id}/offerings` dan `/{offering_id}/{pricing,archive,unarchive}` | `products.write`, membership, validasi resource | Hak produk belum menutup seluruh data turunan di endpoint lain |
+| `GET /v1/workspaces/{id}/offerings`, legacy `GET /offerings/{id}` and `/{id}/pricing-decisions` | `products.read` | Biaya, margin dan kuantitas disamarkan sesuai hak baca data, termasuk riwayat harga |
+| `POST /v1/workspaces/{id}/offerings` dan `/{offering_id}/{pricing,archive,unarchive}` | `products.write`, membership, validasi resource | Respons dan replay disamarkan berdasarkan hak baca terkini |
 | `POST /v1/workspaces/{id}/purchases` | `transactions.create` dan `inventory.write` dalam transaksi | Respons kuantitas/biaya disamarkan sesuai hak baca |
-| `POST /v1/workspaces/{id}/sales` | `transactions.create`; `inventory.write` untuk baris stok | Respons nilai penjualan dan biaya disamarkan sesuai hak baca; entitlement baca transaksi khusus belum tersedia |
+| `POST /v1/workspaces/{id}/sales` | `transactions.create`; `inventory.write` untuk baris stok | Respons nilai penjualan dan biaya disamarkan sesuai hak baca keuangan dan stok |
 | `GET /v1/workspaces/{id}/inventory/batches` | `inventory.read`, `finance.read`, `products.read`, membership | Respons memuat produk dan biaya |
-| `GET /v1/workspaces/{id}/reports/{daily,range}` | `finance.read`, `inventory.read`, `products.read`, membership | Respons memuat rincian keuangan, persediaan dan produk |
+| `GET /v1/workspaces/{id}/reports/{daily,range}` | `finance.read`, `inventory.read`, `products.read`, membership | Laporan harian hanya menyertakan metadata audit dari domain bisnis |
 | `POST /v1/workspaces/{id}/simulations`; `GET /price-benchmarks/snapshots`; `POST /price-benchmarks/compare` | Simulasi: `finance.read`; produk terpilih juga `products.read` dan `inventory.read`. Benchmark dan perbandingan: `products.read` | Pengecekan dilakukan juga pada service bersama server lama |
-| `GET /v1/workspaces/{id}/creative-assets`, `GET,POST /creative-drafts`, `POST /creative-drafts/{id}/preview` | `creative.read`; aksi perubahan juga `creative.write`; validasi resource | Penyimpanan draft Creative belum tersedia pada PostgreSQL |
-| `POST /v1/workspaces/{id}/creative-drafts/caption` | `creative.read`, `creative.write`; mode AI juga `creative.generate` dan gate AI | Jalur caption manual tetap memerlukan hak tulis |
+| `GET /v1/workspaces/{id}/creative-assets`, `GET,POST /creative-drafts`, `POST /creative-drafts/{id}/preview` | `creative.read`; aksi perubahan juga `creative.write`; validasi resource | Konten terikat produk memerlukan `products.read`. Penyimpanan draft dan aset lokal memakai SQLite |
+| `POST /v1/workspaces/{id}/creative-drafts/caption` | `creative.read`, `creative.write`; mode AI juga `creative.generate` dan gate AI | Kedua mode juga memerlukan `products.read`, termasuk replay |
 | `GET /v1/workspaces/{id}/catalog`; `POST /catalog/{preview,publish,unpublish}` | Owner, `creative.read`, `products.read`; perubahan juga `creative.write` | Token katalog publik tetap berlaku sampai dicabut |
 | `POST /v1/workspaces/{id}/reports/daily/ai-review`; `GET /ai-review/config` | `ai.review`, membership, gate AI | Snapshot menggunakan pemeriksaan laporan termasuk `finance.read`, `inventory.read`, dan `products.read` |
 | `GET /v1/models/{chat,image}` | Sesi dan gate AI | Tidak mengakses data tenant |
 | `POST /v1/workspaces/{id}/images/generations` | `creative.read`, `creative.write`, `creative.generate`, membership, gate AI | Tidak mengakses data tenant lain |
 | `POST /v1/workspaces/{id}/chat/completions` | `ai.chat`, membership, gate AI | Isi chat tidak disimpan server sebagai percakapan historis |
 | `GET,PUT /v1/workspaces/{id}/worksheet`; `GET,PUT /workbook` | `spreadsheet.read`; perubahan juga owner dan `spreadsheet.write` | Proyeksi laporan hanya tersedia jika `finance.read`, `inventory.read`, dan `products.read` diizinkan |
-| `POST /v1/workspaces/{id}/worksheet/export` | `spreadsheet.read`, membership | CSV dibuat di browser; belum ada entitlement ekspor terpisah |
-| `GET /v1/admin/{overview,system,users,audit,workspaces}`; `GET,PUT /v1/admin/users/{user_id}/entitlements` | Sesi dan role `SUPER_ADMIN` dari database; perubahan entitlement dicatat dengan alasan | Audit metadata tidak memberikan akses ke isi transaksi atau chat |
+| `POST /v1/workspaces/{id}/worksheet/export` | `spreadsheet.read`, membership | XLSX mengemas snapshot klien. CSV memakai data yang sudah dikirim melalui jalur baca |
+| `GET /v1/admin/{overview,system,users,audit,workspaces} dan /workspaces/{id}/members`; `GET,PUT /v1/admin/users/{user_id}/entitlements` | Sesi dan akun aktif terverifikasi dengan role `SUPER_ADMIN` dari database; perubahan entitlement dicatat dengan alasan | Audit metadata tidak memberikan akses ke isi transaksi atau chat |
 
 ## Tool AI yang terdaftar
 
 | Tool | Perlindungan | Celah |
 |---|---|---|
-| `get_daily_business_snapshot` | `ai.tools.execute`, membership; menggunakan laporan workspace | Laporan menerapkan `finance.read`, `inventory.read`, dan `products.read` |
-| `simulate_offering_price` | `ai.tools.execute`, dan enforcement simulasi yang sama dengan service | Input produk memerlukan `products.read` dan `inventory.read` |
+| `get_daily_business_snapshot` | `ai.chat`, `ai.tools.execute`, membership; menggunakan laporan workspace | Laporan menerapkan `finance.read`, `inventory.read`, dan `products.read` |
+| `simulate_offering_price` | `ai.chat`, `ai.tools.execute`, dan enforcement simulasi yang sama dengan service | Input produk memerlukan `products.read` dan `inventory.read` |
 
-Tool lain ditolak. Server HTTP lama `app/server.py` juga mengekspos operasi produk, transaksi, laporan, simulasi, benchmark, Creative dan katalog; operasi domain memakai service yang sama, tetapi pemeriksaan capability pada route khusus transport tetap harus diverifikasi saat setiap celah ditutup. Public catalog lama adalah route token publik yang terpisah. Jangan menyatakan seluruh resource terlindungi entitlement sebelum celah di atas ditutup dan diuji lintas transport.
+Tool lain ditolak. Server lama menggunakan service yang sama untuk workspace, katalog, transaksi, laporan, pricing, simulasi, benchmark dan review. Jalur tambahannya adalah:
 
-`finance.read` dan `inventory.read` belum menutup seluruh proyeksi: jalur lain masih harus ditelaah sebelum hak baca dinyatakan lengkap. Migrasi `0016` belum diterapkan pada production.
+| Route server lama | Otorisasi |
+|---|---|
+| `POST /v1/workspaces/demo` | Sesi pengembang dan gate demo; dilarang pada mode production |
+| `GET,PUT /v1/workspaces/{id}/creative-drafts/{draft_id}` | Membership, lookup draft pada workspace yang diminta, izin Creative menurut aksi, dan izin produk untuk konten yang terikat |
+| `POST /v1/workspaces/{id}/creative-drafts/{sample,{draft_id}/export}` | Hak tulis Creative, validasi draft atau pratinjau, dan izin produk jika aksi memakai produk |
+| `POST /v1/workspaces/{id}/creative-images/{asset_id}/{generate,cancel}` | Membership, izin Creative. Generate juga memerlukan gate AI, izin generasi, dan izin baca produk. Cancel dibatasi pada pembuat percobaan |
+| `GET /katalog/{token}` dan aset landing | Publik hanya untuk katalog yang diterbitkan dengan token aktif, serta aset branding |
+
+Migrasi `0016` diuji secara terisolasi. Review independen dan smoke test rilis tetap diperlukan.

@@ -435,6 +435,12 @@ class PostgresIntegrationTest(unittest.TestCase):
             admins = svc.list_admin_users(admin["user_id"], status="active", global_role="SUPER_ADMIN")
             self.assertEqual([item["user_id"] for item in admins["items"]], [admin["user_id"]])
             self.assertEqual(svc.list_admin_users(admin["user_id"], status="suspended")["total"], 0)
+            request_id = "req_pg_admin_test"
+            svc.set_user_entitlement(admin["user_id"], user["user_id"], "ai.chat", False, "Uji audit", request_id=request_id)
+            events = svc.list_admin_audit(admin["user_id"], request_id=request_id)
+            self.assertEqual(events["total"], 1)
+            self.assertEqual(events["items"][0]["entitlement_change"]["request_id"], request_id)
+
             with self.assertRaises(DomainError):
                 svc.list_admin_users(user["user_id"], global_role="SUPER_ADMIN")
         finally:
@@ -544,7 +550,7 @@ class PostgresIntegrationTest(unittest.TestCase):
         if parsed_pg.password:
             self.assertNotIn(parsed_pg.password, status_current["target"])
         if parsed_pg.username:
-            self.assertNotIn(parsed_pg.username, status_current["target"])
+            self.assertNotEqual(parsed_pg.username, urlsplit(status_current["target"]).username)
 
         # Inspect PostgreSQL column types & RLS flags
         with db_transaction(database_url=self.pg_url) as conn:

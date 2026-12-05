@@ -214,7 +214,69 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.keyboard.press("Escape");
     await expect(namedRanges).toHaveAttribute("aria-expanded", "false");
     await expect(editorRegion.getByRole("button", { name: "Tambah lembar" })).toBeVisible();
-    await expect(editorRegion.getByRole("button", { name: "Daftar lembar" })).toBeVisible();
+    const sheetList = page.getByRole("button", { name: "Daftar lembar", exact: true });
+    await expect(sheetList).toHaveCount(1);
+    const nativeSheetList = editorRegion.locator('[data-slot="dropdown-menu-trigger"]').filter({
+      has: page.locator('button[data-u-comp="sheet-bar-append-button"]'),
+    });
+    await expect(nativeSheetList).toHaveCount(1);
+    await expect(nativeSheetList).toBeHidden();
+    await sheetList.focus();
+    await page.keyboard.press("Enter");
+    await expect(sheetList).toHaveAttribute("aria-expanded", "true");
+    const menu = page.getByRole("menu", { name: "Daftar lembar" });
+    const summarySheet = menu.getByRole("menuitemradio", { name: "Ringkasan", exact: true });
+    await expect(summarySheet).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Produk & Jasa" })).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await expect(sheetList).toBeFocused();
+    await expect(editorRegion.getByRole("tab", { name: "Ringkasan", exact: true })).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Space");
+    await expect(summarySheet).toHaveAttribute("aria-checked", "true");
+    expect((await new AxeBuilder({ page }).include("[data-sheet-selector]").include('[role="menu"][aria-labelledby]').analyze()).violations).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(sheetList).toBeFocused();
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.keyboard.press("Enter");
+      await expect(summarySheet).toBeFocused();
+      await page.keyboard.press(key);
+      await expect(sheetList).toHaveAttribute("aria-expanded", "false");
+      await expect(sheetList).not.toBeFocused();
+      await sheetList.focus();
+    }
+    const tabs = editorRegion.locator('[data-u-comp="slide-tab-item"]');
+    const originalIds = await tabs.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-id")));
+    await editorRegion.getByRole("button", { name: "Tambah lembar" }).click();
+    await expect(tabs).toHaveCount(originalIds.length + 1);
+    const added = await tabs.evaluateAll((nodes, previous) => nodes
+      .map((node) => ({ id: node.getAttribute("data-id"), name: node.textContent?.trim() }))
+      .find((node) => !previous.includes(node.id)), originalIds);
+    expect(added?.id).toBeTruthy();
+    const addedTab = editorRegion.locator(`[data-u-comp="slide-tab-item"][data-id="${added!.id}"]`);
+    await addedTab.dblclick();
+    const rename = addedTab.locator('[contenteditable="true"]');
+    await rename.fill("Lembar Uji Akses");
+    await rename.press("Enter");
+    await expect(addedTab).toHaveText("Lembar Uji Akses");
+    await addedTab.click({ button: "right" });
+    await page.getByText("Hide", { exact: true }).click();
+    await expect(addedTab).toHaveCount(0);
+    await editorRegion.getByRole("tab", { name: "Lembar Kustom" }).click({ button: "right" });
+    await page.getByText("Unhide", { exact: true }).click();
+    const hiddenSheet = menu.getByRole("menuitemradio", { name: /Lembar Uji Akses/ });
+    await expect(hiddenSheet).toBeVisible();
+    await expect(hiddenSheet).toBeEnabled();
+    await hiddenSheet.click();
+    await expect(addedTab).toHaveAttribute("aria-selected", "true");
+    await addedTab.click({ button: "right" });
+    await page.getByText("Delete", { exact: true }).click();
+    await page.getByRole("dialog", { name: "Delete worksheet" }).getByRole("button", { name: "OK", exact: true }).click();
+    await expect(addedTab).toHaveCount(0);
+    await sheetList.click();
+    await expect(hiddenSheet).toHaveCount(0);
+    await page.keyboard.press("Escape");
     const zoomSlider = editorRegion.getByRole("slider");
     await expect(zoomSlider).toBeVisible();
     const initialZoom = await zoomSlider.getAttribute("aria-valuenow");

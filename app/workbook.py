@@ -33,7 +33,7 @@ DEFAULT_CUSTOM_SHEET_NAME = "Lembar Kustom"
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
 _WORKBOOK_KEYS = frozenset({"id", "name", "sheetOrder", "sheets", "styles"})
-_SHEET_KEYS = frozenset({"id", "name", "rowCount", "columnCount", "tabColor", "cellData"})
+_SHEET_KEYS = frozenset({"id", "name", "rowCount", "columnCount", "tabColor", "cellData", "hidden"})
 _CELL_KEYS = frozenset({"v", "t", "f", "s"})
 
 LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
@@ -721,6 +721,10 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
         if tab_color is not None and (not isinstance(tab_color, str) or not _HEX_COLOR_RE.match(tab_color)):
             raise _invalid_workbook(f"tabColor sheet '{sid}' harus berupa hex color.")
 
+        hidden = raw_sheet.get("hidden", 0)
+        if type(hidden) is not int or hidden not in (0, 1, 2):
+            raise _invalid_workbook(f"Visibility sheet '{sid}' tidak valid.")
+
         raw_cells = raw_sheet.get("cellData", {})
         if not isinstance(raw_cells, dict):
             raise _invalid_workbook(f"cellData sheet '{sid}' harus berupa object.")
@@ -751,6 +755,8 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
         }
         if tab_color is not None:
             sheet_entry["tabColor"] = tab_color
+        if hidden:
+            sheet_entry["hidden"] = hidden
         normalized_sheets[sid] = sheet_entry
 
     normalized_wb: dict[str, Any] = {

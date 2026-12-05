@@ -60,6 +60,11 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(listed_workspaces.status_code, 200)
                         self.assertEqual(listed_workspaces.json()["item"]["items"][0]["owner_id"], user["user_id"])
                         self.assertNotIn("sales", listed_workspaces.json()["item"]["items"][0])
+                        members_url = f"/v1/admin/workspaces/{workspace_id}/members"
+                        self.assertEqual(client.get(members_url, headers={"Authorization": f"Bearer {user_token}"}).status_code, 403)
+                        members = client.get(members_url, headers={"Authorization": f"Bearer {admin_token}"}).json()["item"]
+                        self.assertEqual(members["items"], [{"actor_id": user["user_id"], "role": "owner", "full_name": "User", "status": "active"}])
+
                         admins = client.get("/v1/admin/users?global_role=SUPER_ADMIN&status=active", headers={"Authorization": f"Bearer {admin_token}"})
                         self.assertEqual(admins.status_code, 200)
                         self.assertEqual([item["user_id"] for item in admins.json()["item"]["items"]], [admin["user_id"]])
@@ -111,6 +116,11 @@ class AdminAPITest(unittest.TestCase):
                         empty_target = client.get("/v1/admin/audit", params={"target_user": "usr_other", "action": "security.entitlement_updated"}, headers=admin_headers)
                         self.assertEqual(empty_target.json()["item"]["total"], 0)
                         self.assertNotIn("payload_json", audit.json()["item"]["items"][0])
+                        change = audit.json()["item"]["items"][0]["entitlement_change"]
+                        self.assertNotIn("reason", change)
+                        filtered = client.get("/v1/admin/audit", params={"request_id": change["request_id"]}, headers=admin_headers)
+                        self.assertEqual(filtered.json()["item"]["total"], 1)
+                        self.assertEqual(filtered.json()["item"]["items"][0]["entitlement_change"], change)
                         future = client.get("/v1/admin/audit", params={"from_time": "2100-01-01T00:00:00Z"}, headers=admin_headers)
                         self.assertEqual(future.json()["item"]["total"], 0)
                         self.assertEqual(client.get("/v1/admin/audit", params={"from_time": "2026-01-01"}, headers=admin_headers).status_code, 422)
@@ -120,6 +130,10 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/chat/completions", headers=admin_headers, json={"messages": []}).status_code, 404)
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=admin_headers).status_code, 404)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/chat/completions", headers=user_headers, json={"messages": []}).status_code, 403)
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "ai.tools.execute", "enabled": True, "reason": "Uji dependensi chat"}).status_code, 200)
+                        self.assertFalse(client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=user_headers).json()["item"]["ai.tools.execute"])
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "ai.chat", "enabled": True, "reason": "Uji hak data tool"}).status_code, 200)
+
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/images/generations", headers=user_headers, json={"prompt": "test"}).status_code, 403)
                         update = client.put(entitlement_url, headers=admin_headers, json={"feature": "creative.read", "enabled": False, "reason": "Uji creative"})
                         self.assertEqual(update.status_code, 200)
@@ -138,6 +152,16 @@ class AdminAPITest(unittest.TestCase):
                         offering = client.post(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers, json={"name": "Barang Uji", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 1000})
                         self.assertEqual(offering.status_code, 201)
                         offering_id = offering.json()["item"]["offering_id"]
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "creative.write", "enabled": True, "reason": "Uji proyeksi poster"}).status_code, 200)
+                        creative_url = f"/v1/workspaces/{workspace_id}/creative-drafts"
+                        creative_headers = {**user_headers, "Idempotency-Key": "linked-poster"}
+                        poster = {"asset_id": "asset_bakso_bowl_v1", "title": "Poster", "headline": "Promosi"}
+                        linked_poster = {**poster, "offering_id": offering_id}
+                        linked = client.post(creative_url, headers=creative_headers, json=linked_poster)
+                        self.assertEqual(linked.status_code, 201, linked.text)
+                        draft_id = linked.json()["item"]["draft_id"]
+                        self.assertEqual(client.post(creative_url, headers=user_headers, json=poster).status_code, 201)
+
                         update = client.put(entitlement_url, headers=admin_headers, json={"feature": "inventory.write", "enabled": False, "reason": "Uji stok"})
                         self.assertEqual(update.status_code, 200)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/purchases", headers=user_headers, json={}).status_code, 403)
@@ -234,6 +258,18 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(client.post(sale_url, headers=user_headers, json=sale_payload).status_code, 403)
                         self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "transactions.create", "enabled": True, "reason": "Pulihkan transaksi"}).status_code, 200)
                         self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "products.read", "enabled": False, "reason": "Uji pisah baca tulis"}).status_code, 200)
+                        drafts = client.get(creative_url, headers=user_headers).json()["items"]
+                        self.assertEqual(len(drafts), 1)
+                        self.assertIsNone(drafts[0]["offering_id"])
+                        self.assertEqual(client.post(creative_url, headers=creative_headers, json=linked_poster).status_code, 403)
+                        self.assertEqual(client.post(f"{creative_url}/{draft_id}/preview", headers=user_headers, json={}).status_code, 403)
+                        for get_artifact in (
+                            lambda: service.get_poster_draft(workspace_id, draft_id, user["user_id"]),
+                            lambda: service.export_poster_draft(workspace_id, draft_id, user["user_id"], {}),
+                        ):
+                            with self.assertRaises(DomainError) as artifact_denied:
+                                get_artifact()
+                            self.assertEqual(artifact_denied.exception.status_code, 403)
                         archived_without_read = client.post(f"/v1/workspaces/{workspace_id}/offerings/{offering_id}/archive", headers=user_headers, json={"reason": "Uji tulis"})
                         self.assertEqual(archived_without_read.status_code, 200)
                         self.assertNotIn("name", archived_without_read.json()["item"])
@@ -310,6 +346,7 @@ class AdminAPITest(unittest.TestCase):
                         effective = client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=user_headers).json()["item"]
                         self.assertFalse(effective["spreadsheet.write"])
                         self.assertEqual(client.put(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers, json={}).status_code, 403)
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "ai.tools.execute", "enabled": False, "reason": "Uji penolakan tool"}).status_code, 200)
                         from app.chat_9router import _execute_authorized_tool
                         with self.assertRaises(DomainError) as blocked:
                             _execute_authorized_tool(service, workspace_id, user["user_id"], "get_daily_business_snapshot", "{}")

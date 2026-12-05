@@ -606,8 +606,8 @@ def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0,
 
 
 @app.get("/v1/admin/audit", response_model=Item)
-def admin_audit(request: Request, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", target_user: str = "", category: str = "", principal: str = Depends(actor)):
-    return reply(request, 200, item=request.app.state.service.list_admin_audit(principal, user, workspace, action, limit, offset, from_time, to_time, target_user, category))
+def admin_audit(request: Request, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", target_user: str = "", category: str = "", request_id: str = "", principal: str = Depends(actor)):
+    return reply(request, 200, item=request.app.state.service.list_admin_audit(principal, user, workspace, action, limit, offset, from_time, to_time, target_user, category, request_id))
 
 
 @app.get("/v1/admin/workspaces", response_model=Item)
@@ -615,9 +615,14 @@ def admin_workspaces(request: Request, q: str = "", limit: int = 20, offset: int
     return reply(request, 200, item=request.app.state.service.list_admin_workspaces(principal, q, limit, offset))
 
 
+@app.get("/v1/admin/workspaces/{workspace_id}/members", response_model=Item)
+def admin_workspace_members(request: Request, workspace_id: str, limit: int = 20, offset: int = 0, principal: str = Depends(actor)):
+    return reply(request, 200, item=request.app.state.service.get_admin_workspace_members(principal, workspace_id, limit, offset))
+
+
 @app.put("/v1/admin/users/{user_id}/entitlements", response_model=Item)
 def admin_update_entitlement(request: Request, user_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
-    item = request.app.state.service.set_user_entitlement(principal, user_id, data.get("feature"), data.get("enabled"), data.get("reason"))
+    item = request.app.state.service.set_user_entitlement(principal, user_id, data.get("feature"), data.get("enabled"), data.get("reason"), request_id=request.state.request_id)
     return reply(request, 200, item=item)
 
 
@@ -1475,6 +1480,7 @@ def save_worksheet(request: Request, workspace_id: str, principal: str = Depends
                    data: dict = Depends(payload)):
     service = request.app.state.service
     with service._tx(immediate=True) as conn:
+        conn.acquire_write_lock(f"worksheet:{workspace_id}")
         if service._assert_workspace_access(conn, workspace_id, principal) != "owner":
             raise DomainError(403, "forbidden", "Hanya pemilik ruang kerja yang dapat menyimpan lembar kerja.")
         service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")

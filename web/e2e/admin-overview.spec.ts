@@ -74,6 +74,10 @@ test("provisioned administrator reaches protected overview without a workspace",
     await page.getByRole("link", { name: "Tenant", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Tenant", exact: true })).toBeVisible();
     await expect(page.getByRole("row").filter({ hasText: "Toko Uji" })).toBeVisible();
+    await page.getByRole("button", { name: "Anggota Toko Uji", exact: true }).click();
+    const members = page.getByRole("region", { name: "Anggota Toko Uji" });
+    await expect(members.getByText(/Demo User · owner · active/)).toBeVisible();
+
     await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("link", { name: "Kesehatan", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Kesehatan Sistem" })).toBeVisible();

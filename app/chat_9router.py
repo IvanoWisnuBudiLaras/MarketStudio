@@ -814,6 +814,7 @@ class ChatStreamSession:
 
                 resp = self._active_resp
                 if resp is None:
+                    self._service.require_workspace_capability(self._workspace_id, self._principal, "ai.chat")
                     resp = _open_upstream_turn(
                         target_url=self._target_url,
                         api_key=self._api_key,
@@ -992,6 +993,7 @@ def chat_9router_completion(
         for iteration in range(MAX_TOOL_ITERATIONS + 1):
             if ev.is_set():
                 raise DomainError(499, "chat_cancelled", "Permintaan chat dibatalkan.")
+            service.require_workspace_capability(workspace_id, principal, "ai.chat")
             resp = _open_upstream_turn(
                 target_url=target_url,
                 api_key=api_key,

@@ -33,6 +33,21 @@ CAPABILITIES = ("products.read", "products.write", "inventory.read", "finance.re
 BASELINE_USER_CAPABILITIES = ("products.read", "products.write", "inventory.read", "finance.read", "inventory.write", "transactions.create", "spreadsheet.read", "spreadsheet.write", "creative.read", "creative.write", "creative.generate", "ai.chat", "ai.review", "ai.tools.execute")
 
 
+CAPABILITY_PREREQUISITES = {
+    "spreadsheet.write": ("spreadsheet.read",),
+    "creative.write": ("creative.read",),
+    "creative.generate": ("creative.write",),
+    "ai.tools.execute": ("ai.chat",),
+}
+
+
+def effective_workspace_capability(role: str, capability: str, grants: dict[str, bool]) -> bool:
+    return capability in CAPABILITIES and allows_workspace_capability(role, capability, grants.get(capability)) and all(
+        effective_workspace_capability(role, required, grants)
+        for required in CAPABILITY_PREREQUISITES.get(capability, ())
+    )
+
+
 def is_workspace_role(role: object) -> bool:
     """Unknown membership roles cannot confer workspace access."""
     return isinstance(role, str) and role.strip().lower() in _MEMBER_ROLES

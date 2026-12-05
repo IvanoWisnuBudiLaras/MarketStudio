@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
+import { DropdownMenu, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@astryxdesign/core/DropdownMenu";
 import {
   ChevronDown,
   Cloud,
@@ -74,6 +75,12 @@ export default function Worksheet({
   const confirmSwitchRef = useRef<ConfirmTarget>(null);
 
   const [attempt, setAttempt] = useState(0);
+  const [sheetListOpen, setSheetListOpen] = useState(false);
+  const [sheetSelector, setSheetSelector] = useState<{
+    active: string;
+    sheets: { id: string; name: string; hidden: boolean; disabled: boolean }[];
+    select: (id: string) => void;
+  } | null>(null);
   const [ready, setReady] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -189,6 +196,8 @@ export default function Worksheet({
     hostRef.current?.append(container);
 
     setReady(false);
+    setSheetSelector(null);
+    setSheetListOpen(false);
     setUnavailableSheets([]);
     setConflict(false);
     setConfirmSwitch(null);
@@ -319,12 +328,56 @@ export default function Worksheet({
       const firstCustomId = getFirstCustomSheetId(item);
       if (firstCustomId) {
         const customSheet = workbook.getSheetBySheetId(firstCustomId);
-        if (customSheet) workbook.setActiveSheet(customSheet);
+        if (customSheet && !customSheet.isSheetHidden()) workbook.setActiveSheet(customSheet);
       }
 
       workbook.setEditable(item.can_edit);
 
+      const canUnhide = (id: string) => item.can_edit && !linkedIds.has(id)
+        && workbook.getWorkbookPermission().getPoint(univerAPI.Enum.WorkbookPermissionPoint.HideSheet);
+      const selectSheet = (id: string) => {
+        if (!isCurrent()) return;
+        const sheet = workbook.getSheetBySheetId(id);
+        if (!sheet || sheet.getHiddenState() === univerAPI.Enum.WorksheetHiddenState.VERY_HIDDEN) return;
+        if (sheet.isSheetHidden()) {
+          if (canUnhide(id)) sheet.showSheet();
+        } else {
+          workbook.setActiveSheet(sheet);
+        }
+      };
+      const syncSheetSelector = () => {
+        if (!isCurrent()) return;
+        setSheetSelector({
+          active: workbook.getActiveSheet()?.getSheetId() ?? "",
+          sheets: workbook.getSheets()
+            .filter((sheet) => sheet.getHiddenState() !== univerAPI.Enum.WorksheetHiddenState.VERY_HIDDEN)
+            .map((sheet) => ({
+              id: sheet.getSheetId(),
+              name: sheet.getSheetName(),
+              hidden: sheet.isSheetHidden(),
+              disabled: sheet.isSheetHidden() && !canUnhide(sheet.getSheetId()),
+            })),
+          select: selectSheet,
+        });
+      };
+      const sheetSubscriptions = [
+        univerAPI.Event.ActiveSheetChanged,
+        univerAPI.Event.SheetCreated,
+        univerAPI.Event.SheetDeleted,
+        univerAPI.Event.SheetMoved,
+        univerAPI.Event.SheetNameChanged,
+        univerAPI.Event.SheetHideChanged,
+      ].map((event) => univerAPI.addEvent(event, syncSheetSelector));
+      syncSheetSelector();
+
+
       const commandGuard = univerAPI.addEvent(univerAPI.Event.BeforeCommandExecute, (event) => {
+        // Keep Univer's "Unhide" context action wired to the replacement menu.
+        if (event.id === "ui-sheet.command.show-menu-list") {
+          event.cancel = true;
+          if (isCurrent()) queueMicrotask(() => { if (isCurrent()) setSheetListOpen(true); });
+          return;
+        }
         const params = event.params as { subUnitId?: string } | undefined;
         const targetSheetId = params?.subUnitId ?? workbook.getActiveSheet()?.getSheetId();
         if (isProtectedLinkedCommand(event.id, targetSheetId, linkedIds, item.can_edit)) {
@@ -348,6 +401,7 @@ export default function Worksheet({
       dispose = () => {
         clearAutosaveTimer();
         valueSub?.dispose?.();
+        sheetSubscriptions.forEach((subscription) => subscription.dispose());
         commandGuard.dispose();
         univerApiRef.current = null;
         univer.dispose();
@@ -628,7 +682,28 @@ export default function Worksheet({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {ready && !isLegacyMode && sheetSelector && (
+            <div data-sheet-selector>
+              <DropdownMenu
+                button={{ label: "Daftar lembar", size: "sm", variant: "secondary" }}
+                isMenuOpen={sheetListOpen}
+                onOpenChange={setSheetListOpen}
+              >
+                <DropdownMenuRadioGroup value={sheetSelector.active} onChange={sheetSelector.select} label="Lembar workbook">
+                  {sheetSelector.sheets.map((sheet) => (
+                    <DropdownMenuRadioItem
+                      key={sheet.id}
+                      value={sheet.id}
+                      label={sheet.name}
+                      description={sheet.hidden ? "Tersembunyi" : undefined}
+                      isDisabled={sheet.disabled}
+                    />
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenu>
+            </div>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -716,6 +791,7 @@ export default function Worksheet({
         )}
         <div
           className="worksheet-editor w-full h-full min-w-0"
+          data-replace-sheet-list={!isLegacyMode ? "" : undefined}
           aria-label="Editor lembar kerja"
           ref={hostRef}
         />
