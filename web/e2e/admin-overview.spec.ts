@@ -47,6 +47,13 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByRole("heading", { name: "MarketStudio Administration" })).toBeVisible();
     await expect(page.getByText("Not configured", { exact: false })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toHaveCount(0);
+    await page.getByRole("link", { name: "Pengguna", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Pengguna dan Hak Akses" })).toBeVisible();
+    await expect(page.getByText("a***@example.test")).toBeVisible();
+    await page.getByLabel("Cari nama atau ID").fill("Tidak Ada");
+    await page.getByRole("button", { name: "Cari", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "0 pengguna" })).toBeVisible();
+    await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("button", { name: "Keluar" }).click();
     await expect(page).toHaveURL(`${origin}/login`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();

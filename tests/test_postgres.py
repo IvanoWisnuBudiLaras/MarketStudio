@@ -295,6 +295,11 @@ class PostgresIntegrationTest(unittest.TestCase):
         first_id = first["user_id"]
         second_id = second["user_id"]
         self.assertEqual(svc.provision_super_admin(first_id)["global_role"], "SUPER_ADMIN")
+        listed = svc.list_admin_users(first_id, "Admin Dua", limit=1)
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["items"][0]["email_masked"], "a***@example.test")
+        with self.assertRaises(DomainError):
+            svc.list_admin_users(second_id)
         with self.assertRaises(DomainError) as caught:
             svc.provision_super_admin(second_id)
         self.assertEqual(caught.exception.code, "super_admin_exists")

@@ -1120,6 +1120,28 @@ class BaselineService:
             workspace_count = conn.execute("SELECT COUNT(*) AS total FROM workspaces").fetchone()["total"]
         return {"users": int(user_count), "active_accounts": int(active_count), "workspaces": int(workspace_count)}
 
+    def list_admin_users(self, actor_id: str, search: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        if len(search) > 120 or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+            raise DomainError(422, "validation_error", "Parameter pencarian tidak valid.")
+        query = "%" + search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self._tx() as conn:
+            role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (actor_id,)).fetchone()
+            if not role or role["global_role"] != "SUPER_ADMIN":
+                raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
+            where = "(LOWER(u.full_name) LIKE ? ESCAPE '\\' OR LOWER(u.user_id) LIKE ? ESCAPE '\\')"
+            total = conn.execute(f"SELECT COUNT(*) AS total FROM users u WHERE {where}", (query, query)).fetchone()["total"]
+            rows = conn.execute(f"""SELECT u.user_id, u.full_name, u.email, u.status,
+                COALESCE(r.global_role, 'USER') AS global_role,
+                (SELECT COUNT(*) FROM workspace_memberships m WHERE m.actor_id = u.user_id AND m.revoked_at IS NULL) AS workspace_count
+                FROM users u LEFT JOIN user_security_roles r ON r.user_id = u.user_id
+                WHERE {where} ORDER BY u.created_at DESC, u.user_id LIMIT ? OFFSET ?""", (query, query, limit, offset)).fetchall()
+            items = []
+            for row in rows:
+                local, _, domain = str(row["email"]).partition("@")
+                masked = (local[:1] + "***@" + domain) if domain else "***"
+                items.append({"user_id": row["user_id"], "full_name": row["full_name"], "email_masked": masked, "status": row["status"], "global_role": row["global_role"], "workspace_count": int(row["workspace_count"])})
+            return {"items": items, "total": int(total), "limit": limit, "offset": offset}
+
     def provision_super_admin(self, user_id: str) -> dict[str, str]:
         """Promote one verified active user using an operator-controlled database connection."""
         if not isinstance(user_id, str) or not user_id.startswith("usr_"):

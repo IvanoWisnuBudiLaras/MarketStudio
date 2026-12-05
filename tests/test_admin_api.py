@@ -35,9 +35,18 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(client.get("/v1/admin/overview").status_code, 401)
                         denied = client.get("/v1/admin/overview", headers={"Authorization": f"Bearer {user_token}", "X-Role": "SUPER_ADMIN"})
                         self.assertEqual(denied.status_code, 403)
+                        self.assertEqual(client.get("/v1/admin/users", headers={"Authorization": f"Bearer {user_token}"}).status_code, 403)
                         allowed = client.get("/v1/admin/overview", headers={"Authorization": f"Bearer {admin_token}"})
                         self.assertEqual(allowed.status_code, 200)
                         self.assertEqual(allowed.json()["item"]["users"], 2)
+                        listed = client.get("/v1/admin/users?q=User&limit=1", headers={"Authorization": f"Bearer {admin_token}"})
+                        self.assertEqual(listed.status_code, 200)
+                        self.assertEqual(listed.json()["item"]["total"], 1)
+                        item = listed.json()["item"]["items"][0]
+                        self.assertEqual(item["email_masked"], "u***@example.test")
+                        self.assertNotIn("password_hash", item)
+                        self.assertNotIn("email", item)
+                        self.assertEqual(client.get("/v1/admin/users?limit=51", headers={"Authorization": f"Bearer {admin_token}"}).status_code, 422)
                         user_headers = {"Authorization": f"Bearer {user_token}"}
                         admin_headers = {"Authorization": f"Bearer {admin_token}"}
                         capabilities = client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=user_headers)

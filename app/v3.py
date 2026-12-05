@@ -591,6 +591,11 @@ def admin_overview(request: Request, principal: str = Depends(actor)):
     return reply(request, 200, item=request.app.state.service.get_admin_overview(principal))
 
 
+@app.get("/v1/admin/users", response_model=Item)
+def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0, principal: str = Depends(actor)):
+    return reply(request, 200, item=request.app.state.service.list_admin_users(principal, q, limit, offset))
+
+
 @app.get("/v1/auth/session", response_model=Item)
 def auth_session(request: Request, principal: str = Depends(actor)):
     service = request.app.state.service
