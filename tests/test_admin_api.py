@@ -59,6 +59,8 @@ class AdminAPITest(unittest.TestCase):
                         capabilities = client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=user_headers)
                         self.assertFalse(capabilities.json()["item"]["ai.chat"])
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=admin_headers).status_code, 404)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/chat/completions", headers=admin_headers, json={"messages": []}).status_code, 404)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=admin_headers).status_code, 404)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/chat/completions", headers=user_headers, json={"messages": []}).status_code, 403)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/images/generations", headers=user_headers, json={"prompt": "test"}).status_code, 403)
                         from app.chat_9router import _execute_authorized_tool
