@@ -111,6 +111,23 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(service_offering.status_code, 201)
                         service_id = service_offering.json()["item"]["offering_id"]
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/sales", headers=user_headers, json={"lines": [{"offering_id": service_id, "qty": "1", "total_price_idr": 1000}]}).status_code, 201)
+                        for feature in ("finance.read", "inventory.read"):
+                            self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji pembatasan baca"}).status_code, 200)
+                            for path in ("reports/daily", "reports/range", "inventory/batches"):
+                                self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/{path}", headers=user_headers).status_code, 403)
+                            workbook = client.get(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers)
+                            self.assertEqual(workbook.status_code, 200)
+                            self.assertFalse(next(sheet for sheet in workbook.json()["item"]["linked_sheets"] if sheet["id"] == "ringkasan")["materialized"])
+                            from app.chat_9router import _execute_authorized_tool
+                            with self.assertRaises(DomainError) as blocked_report:
+                                _execute_authorized_tool(service, workspace_id, user["user_id"], "get_daily_business_snapshot", "{}")
+                            self.assertEqual(blocked_report.exception.status_code, 403)
+                            if feature == "finance.read":
+                                with self.assertRaises(DomainError) as blocked_simulation:
+                                    _execute_authorized_tool(service, workspace_id, user["user_id"], "simulate_offering_price", '{"selling_price_idr":1000}')
+                                self.assertEqual(blocked_simulation.exception.status_code, 403)
+                                self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/simulations", headers=user_headers, json={}).status_code, 403)
+                            self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": True, "reason": "Pulihkan akses"}).status_code, 200)
                         for feature in ("products.read", "products.write"):
                             update = client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji produk"})
                             self.assertEqual(update.status_code, 200)

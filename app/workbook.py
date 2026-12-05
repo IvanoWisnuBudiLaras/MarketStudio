@@ -795,8 +795,10 @@ def register_workbook_routes(
                 "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
                 (workspace_id,),
             ).fetchone()
-        report = service.get_daily_report(workspace_id, principal, date_str=date_param)
         capabilities = service.get_workspace_capabilities(workspace_id, principal)
+        report = service.get_daily_report(workspace_id, principal, date_str=date_param) if all(
+            capabilities.get(key) for key in ("finance.read", "inventory.read", "products.read")
+        ) else None
         offerings = service.list_offerings(workspace_id, principal) if capabilities.get("products.read") else None
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0

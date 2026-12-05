@@ -14,17 +14,17 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 | `POST /v1/workspaces/{id}/offerings` dan `/{offering_id}/{pricing,archive,unarchive}` | `products.write`, membership, validasi resource | Hak produk belum menutup seluruh data turunan di endpoint lain |
 | `POST /v1/workspaces/{id}/purchases` | `transactions.create` dan `inventory.write` dalam transaksi | Entitlement baca persediaan belum tersedia |
 | `POST /v1/workspaces/{id}/sales` | `transactions.create`; `inventory.write` untuk baris stok | Belum ada entitlement baca transaksi |
-| `GET /v1/workspaces/{id}/inventory/batches` | Membership | Belum ada `inventory.read` |
-| `GET /v1/workspaces/{id}/reports/{daily,range}` | Membership | Belum ada `finance.read`; hasil mencakup transaksi, persediaan, dan produk |
-| `POST /v1/workspaces/{id}/simulations`; `GET /price-benchmarks/snapshots`; `POST /price-benchmarks/compare` | Membership dan validasi domain | Belum ada entitlement simulasi atau proyeksi biaya |
+| `GET /v1/workspaces/{id}/inventory/batches` | `inventory.read`, `finance.read`, `products.read`, membership | Respons memuat produk dan biaya |
+| `GET /v1/workspaces/{id}/reports/{daily,range}` | `finance.read`, `inventory.read`, `products.read`, membership | Respons memuat rincian keuangan, persediaan dan produk |
+| `POST /v1/workspaces/{id}/simulations`; `GET /price-benchmarks/snapshots`; `POST /price-benchmarks/compare` | Simulasi: `finance.read`; produk terpilih juga `products.read` dan `inventory.read`. Perbandingan: `products.read` | Snapshot benchmark umum masih memerlukan membership |
 | `GET /v1/workspaces/{id}/creative-assets`, `GET,POST /creative-drafts`, `POST /creative-drafts/{id}/preview` | `creative.read`; aksi perubahan juga `creative.write`; validasi resource | Penyimpanan draft Creative belum tersedia pada PostgreSQL |
 | `POST /v1/workspaces/{id}/creative-drafts/caption` | `creative.read`, `creative.write`; mode AI juga `creative.generate` dan gate AI | Jalur caption manual tetap memerlukan hak tulis |
 | `GET /v1/workspaces/{id}/catalog`; `POST /catalog/{preview,publish,unpublish}` | Membership, pemeriksaan owner sesuai service | Belum ada capability katalog terpisah; API lama masih tersedia |
-| `POST /v1/workspaces/{id}/reports/daily/ai-review`; `GET /ai-review/config` | `ai.review`, membership, gate AI | Belum ada entitlement finansial untuk snapshot |
+| `POST /v1/workspaces/{id}/reports/daily/ai-review`; `GET /ai-review/config` | `ai.review`, membership, gate AI | Snapshot menggunakan pemeriksaan laporan termasuk `finance.read`, `inventory.read`, dan `products.read` |
 | `GET /v1/models/{chat,image}` | Sesi dan gate AI | Tidak mengakses data tenant |
 | `POST /v1/workspaces/{id}/images/generations` | `creative.read`, `creative.write`, `creative.generate`, membership, gate AI | Tidak mengakses data tenant lain |
 | `POST /v1/workspaces/{id}/chat/completions` | `ai.chat`, membership, gate AI | Isi chat tidak disimpan server sebagai percakapan historis |
-| `GET,PUT /v1/workspaces/{id}/worksheet`; `GET,PUT /workbook` | `spreadsheet.read`; perubahan juga owner dan `spreadsheet.write` | Workbook masih memuat proyeksi laporan tanpa `finance.read` |
+| `GET,PUT /v1/workspaces/{id}/worksheet`; `GET,PUT /workbook` | `spreadsheet.read`; perubahan juga owner dan `spreadsheet.write` | Proyeksi laporan hanya tersedia jika `finance.read`, `inventory.read`, dan `products.read` diizinkan |
 | `POST /v1/workspaces/{id}/worksheet/export` | `spreadsheet.read`, membership | CSV dibuat di browser; belum ada entitlement ekspor terpisah |
 | `GET /v1/admin/{overview,system,users,audit,workspaces}`; `GET,PUT /v1/admin/users/{user_id}/entitlements` | Sesi dan role `SUPER_ADMIN` dari database; perubahan entitlement dicatat dengan alasan | Audit metadata tidak memberikan akses ke isi transaksi atau chat |
 
@@ -32,7 +32,9 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 
 | Tool | Perlindungan | Celah |
 |---|---|---|
-| `get_daily_business_snapshot` | `ai.tools.execute`, membership; menggunakan laporan workspace | Belum ada `finance.read` |
-| `simulate_offering_price` | `ai.tools.execute`, membership dan validasi produk | Belum ada entitlement simulasi atau proyeksi biaya |
+| `get_daily_business_snapshot` | `ai.tools.execute`, membership; menggunakan laporan workspace | Laporan menerapkan `finance.read`, `inventory.read`, dan `products.read` |
+| `simulate_offering_price` | `ai.tools.execute`, dan enforcement simulasi yang sama dengan service | Input produk memerlukan `products.read` dan `inventory.read` |
 
 Tool lain ditolak. Server HTTP lama `app/server.py` juga mengekspos operasi produk, transaksi, laporan, simulasi, benchmark, Creative dan katalog; operasi domain memakai service yang sama, tetapi pemeriksaan capability pada route khusus transport tetap harus diverifikasi saat setiap celah ditutup. Public catalog lama adalah route token publik yang terpisah. Jangan menyatakan seluruh resource terlindungi entitlement sebelum celah di atas ditutup dan diuji lintas transport.
+
+`finance.read` dan `inventory.read` belum menutup seluruh proyeksi: respons perubahan transaksi, katalog produk, dan jalur lain masih harus ditelaah sebelum hak baca dinyatakan lengkap. Migrasi `0016` belum diterapkan pada production.

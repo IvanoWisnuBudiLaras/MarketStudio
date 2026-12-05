@@ -2125,7 +2125,8 @@ class BaselineService:
         actor_status: str | None = None,
     ) -> dict[str, Any]:
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            for capability in ("finance.read", "inventory.read", "products.read"):
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, capability)
 
             ws_row = conn.execute(
                 "SELECT timezone FROM workspaces WHERE workspace_id = ?",
@@ -2784,7 +2785,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Read-only price & discount simulation; never mutates offerings, stock, or ledger."""
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "finance.read")
             validated = validate_simulation_input(payload)
             offering_name: str | None = None
             offering_type: str | None = None
@@ -2792,6 +2793,8 @@ class BaselineService:
             unit_cost_idr = validated.unit_cost_idr
 
             if validated.offering_id is not None:
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "inventory.read")
                 off = conn.execute(
                     "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
                     (workspace_id, validated.offering_id),
@@ -2850,7 +2853,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Read-only price benchmark comparison; never mutates offerings, stock, or ledger."""
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             offering_id, observation = validate_benchmark_input(payload)
             off = conn.execute(
                 "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",

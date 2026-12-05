@@ -913,7 +913,8 @@ def unarchive_offering(request: Request, workspace_id: str, offering_id: str, pr
 def inventory_batches(request: Request, workspace_id: str, principal: str = Depends(actor)):
     service = request.app.state.service
     with service._tx() as conn:
-        service._assert_workspace_access(conn, workspace_id, principal)
+        for capability in ("inventory.read", "finance.read", "products.read"):
+            service._assert_workspace_capability_tx(conn, workspace_id, principal, capability)
         ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
         ws_tz = ZoneInfo(ws_row["timezone"] if ws_row and ws_row["timezone"] else "Asia/Jakarta")
         rows = conn.execute(
@@ -997,7 +998,8 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
         end_d = None
 
     with service._tx() as conn:
-        service._assert_workspace_access(conn, workspace_id, principal)
+        for capability in ("finance.read", "inventory.read", "products.read"):
+            service._assert_workspace_capability_tx(conn, workspace_id, principal, capability)
         ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
         ws_tz = ZoneInfo(ws_row["timezone"] if ws_row and ws_row["timezone"] else "Asia/Jakarta")
         if end_d is None:

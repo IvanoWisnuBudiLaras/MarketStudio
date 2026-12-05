@@ -48,3 +48,19 @@ class SQLiteEntitlementUpgradeTest(unittest.TestCase):
             init_db(db_path=path)
             with sqlite3.connect(path) as conn:
                 self.assertIsNone(conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = 'usr_old' AND feature_key = 'creative.write'").fetchone())
+
+    def test_finance_inventory_upgrade_preserves_denial_and_runs_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "existing.sqlite")
+            init_db(db_path=path)
+            with sqlite3.connect(path) as conn:
+                conn.execute("INSERT INTO users VALUES ('usr_old', 'Old', 'old@example.test', 'hash', 1, 'active', '2026', '2026')")
+                conn.execute("DELETE FROM local_migration_markers WHERE name = 'finance_inventory_read_baseline_v1'")
+                conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES ('usr_old', 'finance.read', 0)")
+            init_db(db_path=path)
+            with sqlite3.connect(path) as conn:
+                self.assertEqual(dict(conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = 'usr_old'")), {"finance.read": 0, "inventory.read": 1})
+                conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = 'usr_old' AND feature_key = 'inventory.read'")
+            init_db(db_path=path)
+            with sqlite3.connect(path) as conn:
+                self.assertIsNone(conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = 'usr_old' AND feature_key = 'inventory.read'").fetchone())
