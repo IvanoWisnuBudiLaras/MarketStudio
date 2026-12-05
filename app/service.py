@@ -4019,6 +4019,7 @@ class BaselineService:
 
     def _assert_catalog_owner(self, conn: Any, workspace_id: str, actor_id: str) -> None:
         self._assert_poster_access(conn, workspace_id, actor_id)
+        self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
         membership = conn.execute(
             """SELECT 1 FROM workspace_memberships WHERE workspace_id = ?
                AND actor_id = ? AND role = 'owner' AND revoked_at IS NULL""",
@@ -4053,6 +4054,7 @@ class BaselineService:
     def preview_catalog(self, workspace_id: str, actor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             self._assert_catalog_owner(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             ids = payload.get("offering_ids")
             asset_id = payload.get("asset_id")
             copy_ref = payload.get("copy_draft")
@@ -4123,6 +4125,7 @@ class BaselineService:
     def publish_catalog(self, workspace_id: str, actor_id: str, version_id: Any) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             self._assert_catalog_owner(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             if not isinstance(version_id, str):
                 raise DomainError(422, "preview_required", "Tampilkan pratinjau katalog terlebih dahulu.")
             version = conn.execute(
@@ -4142,6 +4145,7 @@ class BaselineService:
     def unpublish_catalog(self, workspace_id: str, actor_id: str, token: Any) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             self._assert_catalog_owner(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             if not isinstance(token, str):
                 raise DomainError(422, "invalid_catalog", "Versi publik tidak valid.")
             version = conn.execute(

@@ -100,6 +100,10 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/creative-assets", headers=user_headers).status_code, 200)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/creative-drafts", headers=user_headers, json={}).status_code, 403)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/creative-drafts/draft_foo/preview", headers=user_headers, json={}).status_code, 403)
+                        with self.assertRaises(DomainError) as catalog_write:
+                            service.preview_catalog(workspace_id, user["user_id"], {})
+                        self.assertEqual(catalog_write.exception.status_code, 403)
+
                         offering = client.post(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers, json={"name": "Barang Uji", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 1000})
                         self.assertEqual(offering.status_code, 201)
                         offering_id = offering.json()["item"]["offering_id"]
@@ -179,6 +183,10 @@ class AdminAPITest(unittest.TestCase):
                             update = client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji produk"})
                             self.assertEqual(update.status_code, 200)
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers).status_code, 403)
+                        with self.assertRaises(DomainError) as catalog_read:
+                            service.get_catalog(workspace_id, user["user_id"])
+                        self.assertEqual(catalog_read.exception.status_code, 403)
+
                         workbook = client.get(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers)
                         self.assertEqual(workbook.status_code, 200)
                         products = next(sheet for sheet in workbook.json()["item"]["linked_sheets"] if sheet["id"] == "produk-jasa")

@@ -19,7 +19,7 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 | `POST /v1/workspaces/{id}/simulations`; `GET /price-benchmarks/snapshots`; `POST /price-benchmarks/compare` | Simulasi: `finance.read`; produk terpilih juga `products.read` dan `inventory.read`. Perbandingan: `products.read` | Snapshot benchmark umum masih memerlukan membership |
 | `GET /v1/workspaces/{id}/creative-assets`, `GET,POST /creative-drafts`, `POST /creative-drafts/{id}/preview` | `creative.read`; aksi perubahan juga `creative.write`; validasi resource | Penyimpanan draft Creative belum tersedia pada PostgreSQL |
 | `POST /v1/workspaces/{id}/creative-drafts/caption` | `creative.read`, `creative.write`; mode AI juga `creative.generate` dan gate AI | Jalur caption manual tetap memerlukan hak tulis |
-| `GET /v1/workspaces/{id}/catalog`; `POST /catalog/{preview,publish,unpublish}` | Membership, pemeriksaan owner sesuai service | Belum ada capability katalog terpisah; API lama masih tersedia |
+| `GET /v1/workspaces/{id}/catalog`; `POST /catalog/{preview,publish,unpublish}` | Owner, `creative.read`, `products.read`; perubahan juga `creative.write` | Token katalog publik tetap berlaku sampai dicabut |
 | `POST /v1/workspaces/{id}/reports/daily/ai-review`; `GET /ai-review/config` | `ai.review`, membership, gate AI | Snapshot menggunakan pemeriksaan laporan termasuk `finance.read`, `inventory.read`, dan `products.read` |
 | `GET /v1/models/{chat,image}` | Sesi dan gate AI | Tidak mengakses data tenant |
 | `POST /v1/workspaces/{id}/images/generations` | `creative.read`, `creative.write`, `creative.generate`, membership, gate AI | Tidak mengakses data tenant lain |
@@ -37,4 +37,4 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 
 Tool lain ditolak. Server HTTP lama `app/server.py` juga mengekspos operasi produk, transaksi, laporan, simulasi, benchmark, Creative dan katalog; operasi domain memakai service yang sama, tetapi pemeriksaan capability pada route khusus transport tetap harus diverifikasi saat setiap celah ditutup. Public catalog lama adalah route token publik yang terpisah. Jangan menyatakan seluruh resource terlindungi entitlement sebelum celah di atas ditutup dan diuji lintas transport.
 
-`finance.read` dan `inventory.read` belum menutup seluruh proyeksi: katalog publik dan jalur lain masih harus ditelaah sebelum hak baca dinyatakan lengkap. Migrasi `0016` belum diterapkan pada production.
+`finance.read` dan `inventory.read` belum menutup seluruh proyeksi: jalur lain masih harus ditelaah sebelum hak baca dinyatakan lengkap. Migrasi `0016` belum diterapkan pada production.
