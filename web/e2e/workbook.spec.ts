@@ -159,7 +159,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect(page.locator('p[role="alert"]')).toContainText("Gagal memuat sementara.");
     await page.getByRole("button", { name: "Muat ulang lembar kerja" }).click();
     await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
-    await expect(page.getByText("Data sheet Persediaan, Keuangan belum terhubung; header tidak menunjukkan stok atau keuangan aktual.")).toBeVisible();
+    await expect(page.getByText("Data terhubung", { exact: true })).toBeVisible();
     const editorRegion = page.getByLabel("Editor lembar kerja");
     const worksheetCanvas = editorRegion.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     await expect(worksheetCanvas).toBeVisible();
@@ -418,23 +418,24 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("43500");
 
-    // Record another sale in Business Studio -> linked sheet and cross-sheet formula recalculate!
-    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
-    await expect(page).toHaveURL(`${origin}/app`);
-    await bizSub.getByRole("button", { name: "Penjualan" }).click();
-    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
-    const sale2Dialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
-    await sale2Dialog.getByLabel("Jumlah").fill("2");
-    await sale2Dialog.getByLabel("Total penjualan (Rp)").fill("29000");
-    await sale2Dialog.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(sale2Dialog).toHaveCount(0);
-
+    // Another client writes a sale. Sync updates linked data and formulas in the same workbook.
+    await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-sync-probe", "same-workbook"));
+    const newSale = await page.evaluate(async (wsId) => {
+      const products = await fetch(`/api/workspaces/${wsId}/offerings`).then((res) => res.json());
+      const item = products.items[0];
+      return (await fetch(`/api/workspaces/${wsId}/sales`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lines: [{ offering_id: item.offering_id, qty: "2", total_price_idr: 29000 }] }),
+      })).status;
+    }, workspaceId);
+    expect(newSale).toBe(201);
     const ledgerAfterSale2 = ledgerSnapshot();
-    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
-    await expect(worksheetCanvas).toBeVisible();
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByText("Data terhubung diperbarui.")).toBeVisible();
+    await expect(worksheetCanvas).toHaveAttribute("data-sync-probe", "same-workbook");
     await worksheetCanvas.click({ position: { x: 64, y: 30 } });
     await page.keyboard.press("Control+c");
-    // Omzet is now 58000 + Harga Jual 14500 = 72500
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("72500");
     expect(ledgerSnapshot()).toEqual(ledgerAfterSale2);
 

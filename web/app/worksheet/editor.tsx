@@ -62,6 +62,8 @@ export default function Worksheet({
   const hostRef = useRef<HTMLDivElement>(null);
   const univerApiRef = useRef<ReturnType<typeof createUniver>["univerAPI"] | null>(null);
   const snapshotRef = useRef<(() => Promise<IWorkbookData>) | null>(null);
+  const syncLinkedSheetsRef = useRef<(() => Promise<void>) | null>(null);
+  const syncingRef = useRef(false);
   const linkedIdsRef = useRef<Set<string>>(new Set());
   const revisionRef = useRef<number>(0);
   const savingRef = useRef(false);
@@ -196,6 +198,7 @@ export default function Worksheet({
     hostRef.current?.append(container);
 
     setReady(false);
+    setSyncState("not_integrated");
     setSheetSelector(null);
     setSheetListOpen(false);
     setUnavailableSheets([]);
@@ -388,8 +391,9 @@ export default function Worksheet({
         }
       });
 
+      let applyingLinkedProjection = false;
       const valueSub = univerAPI.addEvent(univerAPI.Event.SheetValueChanged, () => {
-        if (!isCurrent() || !item.can_edit) return;
+        if (!isCurrent() || applyingLinkedProjection || !item.can_edit) return;
         setSaveState("unsaved");
         clearAutosaveTimer();
         saveTimerRef.current = setTimeout(() => {
@@ -430,6 +434,36 @@ export default function Worksheet({
         }
         return workbook.save();
       };
+      syncLinkedSheetsRef.current = async () => {
+        const { item: latest } = await api<{ item: WorkbookDocumentResponse }>(apiPath, token);
+        if (!isCurrent()) return;
+        const next = buildUniverWorkbookFromResponse(latest);
+        const previous = workbook.save();
+        applyingLinkedProjection = true;
+        try {
+          for (const sheetId of linkedIds) {
+            const sheet = workbook.getSheetBySheetId(sheetId);
+            const nextSheet = next.sheets?.[sheetId];
+            if (!sheet || !nextSheet) continue;
+            const cellValue: Record<string, Record<string, unknown>> = {};
+            for (const [row, cells] of Object.entries(previous.sheets?.[sheetId]?.cellData ?? {})) {
+              cellValue[row] = Object.fromEntries(Object.keys(cells).map((col) => [col, null]));
+            }
+            for (const [row, cells] of Object.entries(nextSheet.cellData ?? {})) {
+              cellValue[row] = { ...cellValue[row], ...cells };
+            }
+            if (nextSheet.rowCount && sheet.getMaxRows() < nextSheet.rowCount) sheet.setRowCount(nextSheet.rowCount);
+            // Apply server-owned cells directly to the linked sheet. User-facing edit commands remain guarded.
+            if (!univerAPI.syncExecuteCommand("sheet.mutation.set-range-values", {
+              unitId: workbook.getId(), subUnitId: sheetId, cellValue, isOverrideStyle: true,
+            })) throw new Error("Proyeksi lembar terhubung gagal diperbarui.");
+          }
+        } finally {
+          applyingLinkedProjection = false;
+        }
+        setUnavailableSheets(latest.linked_sheets.filter((sheet) => !sheet.materialized).map((sheet) => sheet.name));
+      };
+      setSyncState("connected");
       baselineRef.current = JSON.stringify(
         extractCustomWorkbookForSave(workbook.save(), 0, linkedIds).workbook,
       );
@@ -451,6 +485,8 @@ export default function Worksheet({
       clearAutosaveTimer();
       univerApiRef.current = null;
       snapshotRef.current = null;
+      syncLinkedSheetsRef.current = null;
+      syncingRef.current = false;
       queueMicrotask(() => {
         dispose?.();
         container.remove();
@@ -529,9 +565,27 @@ export default function Worksheet({
     applyModeSwitch(target);
   }
 
-  function handleSyncClick() {
-    setSyncState("not_integrated");
-    setNotice("Sinkronisasi otomatis dengan Business Studio belum terintegrasi pada tahap frontend ini.");
+  async function handleSyncClick() {
+    const sync = syncLinkedSheetsRef.current;
+    if (!sync || syncingRef.current) return;
+    const sessionId = activeSessionRef.current;
+    syncingRef.current = true;
+    setSyncState("syncing");
+    setNotice("");
+    try {
+      await sync();
+      if (activeSessionRef.current === sessionId) {
+        setSyncState("connected");
+        setNotice("Data terhubung diperbarui.");
+      }
+    } catch (failure) {
+      if (activeSessionRef.current === sessionId) {
+        setSyncState("error");
+        setNotice(failure instanceof ApiError ? failure.message : "Sinkronisasi gagal. Coba lagi.");
+      }
+    } finally {
+      if (activeSessionRef.current === sessionId) syncingRef.current = false;
+    }
   }
 
   async function handleExportClick(format: SpreadsheetExportFormat) {
@@ -676,7 +730,7 @@ export default function Worksheet({
               <p className="m-0 text-[11px] text-[var(--text-muted)] truncate">
                 {isLegacyMode
                   ? "Menampilkan lembar kerja versi sebelumnya (data terpisah tanpa mengubah workbook baru)."
-                  : "Simpan nilai dan rumus sel pada tab kustom. Tab Ringkasan, Produk & Jasa, Pembelian, dan Penjualan bersifat baca-saja dari Business Studio."}
+                  : "Simpan nilai dan rumus sel pada tab kustom. Tab terhubung ke Business Studio bersifat baca-saja."}
               </p>
             )}
           </div>
@@ -709,7 +763,8 @@ export default function Worksheet({
             size="sm"
             icon={<RefreshCw size={14} aria-hidden />}
             label="Sinkronkan"
-            onClick={handleSyncClick}
+            isDisabled={!ready || isLegacyMode || syncState === "syncing"}
+            onClick={() => void handleSyncClick()}
           />
 
           <div className="relative">

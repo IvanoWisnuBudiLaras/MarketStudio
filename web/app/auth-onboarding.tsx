@@ -17,7 +17,7 @@ import {
   Sun,
   User,
 } from "lucide-react";
-import { api, formatUserError } from "./client";
+import { api, ApiError, formatUserError } from "./client";
 import { useTheme } from "./theme";
 
 export type AuthMode =
@@ -66,6 +66,8 @@ export function AuthOnboardingModal({
   const [npwp, setNpwp] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [requiresTotp, setRequiresTotp] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   const [verificationToken, setVerificationToken] = useState("");
@@ -108,7 +110,7 @@ export function AuthOnboardingModal({
           pending_business_name?: string | null;
           workspace: { workspace_id: string; name: string } | null;
         };
-      }>("auth/login", "", { email, password, remember_me: rememberMe });
+      }>("auth/login", "", { email, password, remember_me: rememberMe, ...(requiresTotp ? { totp_code: totpCode } : {}) });
 
       const item = res.item;
       if (!item.workspace && item.global_role !== "SUPER_ADMIN") {
@@ -122,6 +124,10 @@ export function AuthOnboardingModal({
         onAuthenticated(sessionData);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === "admin_mfa_required") {
+        setRequiresTotp(true);
+        setTotpCode("");
+      }
       setError(formatUserError(err, "Gagal masuk. Periksa email dan password Anda."));
     } finally {
       running.current = false;
@@ -569,6 +575,14 @@ export function AuthOnboardingModal({
                   </button>
                 </div>
               </div>
+
+              {requiresTotp && (
+                <div className="auth-field">
+                  <label htmlFor="login-totp">Kode authenticator administrator</label>
+                  <input id="login-totp" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}"
+                    maxLength={6} value={totpCode} onChange={(event) => setTotpCode(event.target.value)} required />
+                </div>
+              )}
 
               <div className="auth-options-row">
                 <label className="auth-checkbox-label">

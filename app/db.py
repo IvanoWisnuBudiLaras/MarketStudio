@@ -958,6 +958,8 @@ def _init_sqlite_db(db_path: str) -> str:
                 "INSERT OR IGNORE INTO user_feature_entitlements (user_id, feature_key, enabled) SELECT user_id, ?, 1 FROM users",
                 [(feature,) for feature in ("finance.read", "inventory.read")],
             )
+        if "admin_mfa_verified_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}:
+            conn.execute("ALTER TABLE sessions ADD COLUMN admin_mfa_verified_at TEXT")
         offering_cols = {r["name"] for r in conn.execute("PRAGMA table_info(offerings)")}
         if "description" not in offering_cols:
             conn.execute("ALTER TABLE offerings ADD COLUMN description TEXT NOT NULL DEFAULT ''")

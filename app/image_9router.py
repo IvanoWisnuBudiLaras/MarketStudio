@@ -46,17 +46,18 @@ _JPEG_SOF_MARKERS = frozenset({
 _IMAGE_SLOTS = threading.BoundedSemaphore(4)
 
 
-def list_image_models() -> dict[str, Any]:
+def list_image_models(*, private_access: bool = False) -> dict[str, Any]:
     """Return only the single approved local image model metadata."""
-    if is_public_mode():
+    if is_public_mode() and not private_access:
         return {"object": "list", "configured": False, "data": []}
+    model = _require_configured_9router(private_access=True)[1] if private_access else IMAGE_MODEL_ID
     return {
         "object": "list",
         "data": [
             {
-                "id": IMAGE_MODEL_ID,
+                "id": model,
                 "object": "model",
-                "owned_by": IMAGE_MODEL_OWNER,
+                "owned_by": model.split("/", 1)[0] if private_access else IMAGE_MODEL_OWNER,
             }
         ],
     }
@@ -82,8 +83,8 @@ def _resolve_configured_image_model() -> str:
     return raw
 
 
-def _require_configured_9router() -> tuple[str, str, str, float]:
-    if is_public_mode():
+def _require_configured_9router(*, private_access: bool = False) -> tuple[str, str, str, float]:
+    if is_public_mode() and not private_access:
         raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
     model = _resolve_configured_image_model()
     if not model:
@@ -105,7 +106,10 @@ def _require_configured_9router() -> tuple[str, str, str, float]:
             "image_provider_unavailable",
             "Endpoint 9Router harus berupa alamat loopback lokal yang aman.",
         )
-    return target_url, model, get_9router_api_key(), _resolve_timeout_seconds()
+    key = get_9router_api_key()
+    if private_access and not key:
+        raise DomainError(503, "image_provider_unconfigured", "Kredensial 9Router belum dikonfigurasi.")
+    return target_url, model, key, _resolve_timeout_seconds()
 
 
 def validate_generation_payload(payload: Any, *, allowed_models: set[str] | None = None) -> dict[str, Any]:
@@ -393,7 +397,7 @@ def _read_bounded_response(response: Any, deadline: float) -> bytes:
     raise DomainError(502, "image_output_invalid", "Respons penyedia gambar melebihi batas ukuran.")
 
 
-def generate_9router_image(payload: Any) -> dict[str, Any]:
+def generate_9router_image(payload: Any, *, private_access: bool = False) -> dict[str, Any]:
     """Generate a single ephemeral image via configured loopback 9Router /v1/images/generations."""
     configured_model = _resolve_configured_image_model()
     allowed_models = {IMAGE_MODEL_ID}
@@ -401,7 +405,7 @@ def generate_9router_image(payload: Any) -> dict[str, Any]:
         allowed_models.add(configured_model)
     validated = validate_generation_payload(payload, allowed_models=allowed_models)
 
-    target_url, exact_model, api_key, timeout_seconds = _require_configured_9router()
+    target_url, exact_model, api_key, timeout_seconds = _require_configured_9router(private_access=private_access)
 
     outbound_body: dict[str, Any] = {
         "model": exact_model,

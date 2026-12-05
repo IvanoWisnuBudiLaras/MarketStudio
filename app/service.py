@@ -384,6 +384,21 @@ class BaselineService:
                     raise DomainError(401, "unauthenticated", "Session tidak valid atau akun belum terverifikasi.")
             return actor_id
 
+    def require_admin_mfa(self, token: str | None, principal: str) -> None:
+        from app.admin_auth import admin_totp_secret
+
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, principal)
+            row = conn.execute(
+                "SELECT admin_mfa_verified_at FROM sessions WHERE token = ? AND actor_id = ? AND revoked_at IS NULL",
+                (token, principal),
+            ).fetchone()
+        if admin_totp_secret() and row and row["admin_mfa_verified_at"]:
+            verified = datetime.fromisoformat(str(row["admin_mfa_verified_at"]))
+            if timedelta() <= datetime.now(timezone.utc) - verified <= timedelta(hours=8):
+                return
+        raise DomainError(401, "admin_mfa_required", "Masuk kembali dengan kode authenticator administrator.")
+
     def revoke_session(self, token: str) -> None:
         """Revoke active session token."""
         if not token:
@@ -706,14 +721,31 @@ class BaselineService:
                     "Email belum diverifikasi. Periksa kotak masuk Anda untuk kode verifikasi.",
                 )
 
-            self._clear_rate_limit(conn, rate_key)
-
             user_id = str(user["user_id"])
+            mfa_verified_at = None
+            if _is_production_env() and conn.execute(
+                "SELECT 1 FROM user_security_roles WHERE user_id = ? AND global_role = 'SUPER_ADMIN'", (user_id,),
+            ).fetchone():
+                from app.admin_auth import verified_counter
+
+                counter = verified_counter(payload.get("totp_code"))
+                key = f"admin_mfa:{user_id}"
+                conn.acquire_write_lock(key)
+                previous = conn.execute("SELECT attempt_count FROM auth_rate_limits WHERE key = ?", (key,)).fetchone()
+                if previous and counter <= previous["attempt_count"]:
+                    raise DomainError(403, "admin_mfa_required", "Gunakan kode authenticator baru.")
+                mfa_verified_at = _utc_now()
+                conn.execute(
+                    """INSERT INTO auth_rate_limits (key, attempt_count, last_attempt_at) VALUES (?, ?, ?)
+                       ON CONFLICT (key) DO UPDATE SET attempt_count = excluded.attempt_count, last_attempt_at = excluded.last_attempt_at""",
+                    (key, counter, mfa_verified_at),
+                )
+            self._clear_rate_limit(conn, rate_key)
             token = f"sess_{uuid.uuid4().hex}"
             now = _utc_now()
             conn.execute(
-                "INSERT INTO sessions (token, actor_id, created_at, revoked_at) VALUES (?, ?, ?, NULL)",
-                (token, user_id, now),
+                "INSERT INTO sessions (token, actor_id, created_at, revoked_at, admin_mfa_verified_at) VALUES (?, ?, ?, NULL, ?)",
+                (token, user_id, now, mfa_verified_at),
             )
 
             # Get user tax identity masked
@@ -1123,6 +1155,21 @@ class BaselineService:
             raise DomainError(403, "feature_forbidden", "Fitur tidak diizinkan untuk akun ini.")
         return role
 
+    def admit_private_ai(self, workspace_id: str, principal: str, capability: str, operation: str) -> None:
+        with self._tx(immediate=True) as conn:
+            self._assert_workspace_capability_tx(conn, workspace_id, principal, capability)
+            self._check_rate_limit(conn, f"private_ai:{operation}:{principal}", max_attempts=7 if operation == "chat" else 3,
+                                   window_seconds=60, block_seconds=60)
+            self._check_rate_limit(conn, f"private_ai:{operation}:global", max_attempts=25 if operation == "chat" else 9,
+                                   window_seconds=60, block_seconds=60)
+
+    def record_private_ai_event(self, workspace_id: str, principal: str, request_id: str, operation: str, outcome: str) -> None:
+        with self._tx(immediate=True) as conn:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+            conn.execute("DELETE FROM audit_events WHERE action = 'ai.private_request' AND created_at < ?", (cutoff,))
+            _record_audit(conn, workspace_id, principal, "ai.private_request", "ai_request", request_id,
+                          {"request_id": request_id, "operation": operation, "outcome": outcome})
+
     def get_global_role(self, user_id: str) -> str:
         """Return the stored security role; accounts without an override remain USER."""
         if not isinstance(user_id, str) or not user_id.startswith("usr_"):
@@ -1258,7 +1305,7 @@ class BaselineService:
                 values.extend(("security.%", "auth.%", "ai.%", "creative_image.%"))
             if request_id.strip():
                 request_field = "CAST(payload_json AS jsonb) ->> 'request_id'" if self.backend == "postgres" else "json_extract(payload_json, '$.request_id')"
-                conditions.append(f"CASE WHEN action = 'security.entitlement_updated' THEN {request_field} END = ?")
+                conditions.append(f"CASE WHEN action IN ('security.entitlement_updated', 'ai.private_request') THEN {request_field} END = ?")
                 values.append(request_id.strip())
             if target_user.strip():
                 conditions.append("entity_type = ? AND entity_id = ?")
@@ -1271,7 +1318,8 @@ class BaselineService:
             total = conn.execute(f"SELECT COUNT(*) AS total FROM audit_events{where}", values).fetchone()["total"]
             rows = conn.execute(
                 f"""SELECT event_id, workspace_id, actor, action, entity_type, entity_id, created_at,
-                    CASE WHEN action = 'security.entitlement_updated' THEN payload_json END AS entitlement_change
+                    CASE WHEN action = 'security.entitlement_updated' THEN payload_json END AS entitlement_change,
+                    CASE WHEN action = 'ai.private_request' THEN payload_json END AS ai_event
                     FROM audit_events{where} ORDER BY created_at DESC, event_id DESC LIMIT ? OFFSET ?""",
                 (*values, limit, offset),
             ).fetchall()
@@ -1283,6 +1331,10 @@ class BaselineService:
                 if change:
                     data = json.loads(change)
                     item["entitlement_change"] = {key: data.get(key) for key in ("feature", "previous", "enabled", "request_id")}
+                ai_event = item.pop("ai_event")
+                if ai_event:
+                    data = json.loads(ai_event)
+                    item["ai_event"] = {key: data.get(key) for key in ("request_id", "outcome", "operation")}
                 items.append(item)
             return {"items": items, "total": int(total), "limit": limit, "offset": offset}
 
@@ -3083,12 +3135,6 @@ class BaselineService:
 
     def _assert_poster_access(self, conn: Any, workspace_id: str, actor_id: str | None) -> None:
         self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.read")
-        if self.backend != "sqlite":
-            raise DomainError(
-                503,
-                "poster_backend_unavailable",
-                "Creative Studio tersedia pada penyimpanan SQLite lokal.",
-            )
 
     def _assert_poster_write_access(self, conn: Any, workspace_id: str, actor_id: str | None) -> None:
         self._assert_poster_access(conn, workspace_id, actor_id)
@@ -3128,6 +3174,7 @@ class BaselineService:
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
         self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
@@ -3164,6 +3211,7 @@ class BaselineService:
             error = provider_error()
 
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
@@ -3207,6 +3255,7 @@ class BaselineService:
 
     def cancel_creative_image(self, workspace_id: str, actor_id: str, asset_id: str) -> None:
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             result = conn.execute(
                 """INSERT INTO creative_image_attempts (workspace_id, asset_id, actor_id, status, created_at)
@@ -3517,6 +3566,7 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         """Create a persisted draft poster bound to a verified licensed asset (status='draft')."""
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             body = payload if isinstance(payload, dict) else {}
@@ -3617,6 +3667,7 @@ class BaselineService:
             "copy_provenance": provenance,
         })
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             if mode == "ai":
@@ -3657,6 +3708,7 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         """One-click creation of a sample poster draft using workspace offering + licensed CC0 asset."""
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
@@ -3742,6 +3794,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Update a poster draft, bumping version and invalidating prior preview lock."""
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
@@ -3893,6 +3946,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Verify licensed asset, render preview for current version, and lock preview revision."""
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
@@ -4151,6 +4205,7 @@ class BaselineService:
 
     def preview_catalog(self, workspace_id: str, actor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_catalog_owner(conn, workspace_id, actor_id)
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             ids = payload.get("offering_ids")
@@ -4222,6 +4277,7 @@ class BaselineService:
 
     def publish_catalog(self, workspace_id: str, actor_id: str, version_id: Any) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_catalog_owner(conn, workspace_id, actor_id)
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             if not isinstance(version_id, str):
@@ -4242,6 +4298,7 @@ class BaselineService:
 
     def unpublish_catalog(self, workspace_id: str, actor_id: str, token: Any) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_catalog_owner(conn, workspace_id, actor_id)
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             if not isinstance(token, str):
@@ -4259,8 +4316,6 @@ class BaselineService:
             return self._catalog_state(conn, workspace_id)
 
     def get_public_catalog(self, token: str) -> str | None:
-        if self.backend != "sqlite":
-            return None
         with self._tx() as conn:
             row = conn.execute(
                 "SELECT snapshot_json FROM catalog_versions WHERE public_token = ? AND state = 'active'", (token,)

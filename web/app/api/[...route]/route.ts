@@ -51,7 +51,11 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     );
   }
 
-  if (!isLocalAiEnabled() && (method === "GET" || method === "POST") && AI_ROUTES[method].test(path)) {
+  const privateAi = process.env.MARKETSTUDIO_PRIVATE_AI === "1" && isRegistrationClosed()
+    && !["1", "true", "yes"].includes((process.env.MARKETSTUDIO_PUBLIC_MODE ?? "").trim().toLowerCase())
+    && (process.env.MARKETSTUDIO_PROXY_SECRET ?? "").trim().length >= 24
+    && /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:chat\/completions|images\/generations))$/.test(path);
+  if (!isLocalAiEnabled() && !privateAi && (method === "GET" || method === "POST") && AI_ROUTES[method].test(path)) {
     return failure(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.");
   }
 
@@ -79,6 +83,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     "origin",
     "referer",
     "sec-fetch-site",
+    "x-marketstudio-ai-consent",
   ]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);

@@ -499,6 +499,12 @@ class Chat9RouterSliceTest(unittest.TestCase):
             self.assertEqual(seen[0][0], "meta")
             self.assertEqual(seen[1], ("delta", {"content": "Halo "}))
             self.assertTrue(cancel_ev.is_set())
+            outbound = _Mock9RouterChatHandler.received_requests[0]["body"]["messages"]
+            self.assertEqual([message["role"] for message in outbound], ["system", "user", "user"])
+            self.assertNotIn(self.offering_id, outbound[0]["content"])
+            self.assertIn(self.offering_id, outbound[1]["content"])
+            self.assertEqual(outbound[2]["content"], "Halo")
+
 
     def test_readonly_tool_loop_minimizes_data_reauthorizes_and_bounds_iterations(self) -> None:
         _Mock9RouterChatHandler.mode = "sse_tool_snapshot"

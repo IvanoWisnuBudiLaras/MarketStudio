@@ -91,7 +91,7 @@ LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "server_owned": True,
         "materialized": False,
-        "columns": ["Kode", "Produk", "Batch", "Kedaluwarsa", "Sisa", "Satuan", "Nilai Stok"],
+        "columns": ["Kode", "Produk", "Stok Akhir", "Satuan", "Nilai Stok Akhir (Rp)"],
     },
     {
         "id": "keuangan",
@@ -100,7 +100,7 @@ LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "server_owned": True,
         "materialized": False,
-        "columns": ["Tanggal", "Arah", "Kategori", "Referensi", "Nominal", "Saldo"],
+        "columns": ["Tanggal", "Arah", "Kategori", "Referensi", "Nominal (Rp)", "Arus Kas Bersih Harian (Rp)"],
     },
 )
 
@@ -494,6 +494,53 @@ def build_penjualan_projection(
     return result
 
 
+def _period_projection(columns: list[str], rows: list[list[dict[str, Any]]], period: dict[str, Any]) -> dict[str, Any]:
+    visible = rows[:MAX_LINKED_DATA_ROWS]
+    truncated = len(visible) < len(rows)
+    return {
+        "materialized": True,
+        "period": period,
+        "rowCount": max(20, len(visible) + 1),
+        "columnCount": len(columns),
+        "cellData": {
+            str(index): {str(column): cell for column, cell in enumerate(row)}
+            for index, row in enumerate([[_text_cell(name) for name in columns], *visible])
+        },
+        "total_rows": len(rows),
+        "returned_rows": len(visible),
+        "max_rows": MAX_LINKED_DATA_ROWS,
+        "truncated": truncated,
+        **({"limit_notice": f"Menampilkan {len(visible)} dari {len(rows)} baris."} if truncated else {}),
+    }
+
+
+def _inventory_projection(report: dict[str, Any], columns: list[str]) -> dict[str, Any]:
+    items = sorted(report["ending_inventory"]["items"], key=lambda item: (item["name"], item["offering_id"]))
+    rows = [
+        [_text_cell(item["offering_id"]), _text_cell(item["name"]), _decimal_number_cell(item["qty_remaining"]),
+         _text_cell(item["unit"]), _int_or_unavailable_cell(item["value_idr"])]
+        for item in items
+    ]
+    return _period_projection(columns, rows, report["period"])
+
+
+def _finance_projection(report: dict[str, Any], columns: list[str]) -> dict[str, Any]:
+    period = report["period"]
+    movements = sorted(report["drill_down"]["cash_movements"], key=lambda item: (str(item["occurred_at"]), item["cash_id"]))
+    net = 0
+    rows = []
+    for item in movements:
+        incoming = item["direction"] == "in"
+        amount = int(item["amount_idr"])
+        net += amount if incoming else -amount
+        rows.append([
+            _text_cell(_format_local_timestamp(item["occurred_at"], period["timezone"])),
+            _text_cell("Masuk" if incoming else "Keluar"), _text_cell(item["reference_type"]),
+            _text_cell(item["reference_id"]), _number_cell(amount), _number_cell(net),
+        ])
+    return _period_projection(columns, rows, period)
+
+
 def build_linked_sheets_metadata(
     ringkasan_report: dict[str, Any] | None = None,
     offerings: list[dict[str, Any]] | None = None,
@@ -510,6 +557,10 @@ def build_linked_sheets_metadata(
             entry.update(build_pembelian_projection(ringkasan_report))
         elif item["id"] == "penjualan" and ringkasan_report is not None:
             entry.update(build_penjualan_projection(ringkasan_report))
+        elif item["id"] == "persediaan" and ringkasan_report is not None:
+            entry.update(_inventory_projection(ringkasan_report, entry["columns"]))
+        elif item["id"] == "keuangan" and ringkasan_report is not None:
+            entry.update(_finance_projection(ringkasan_report, entry["columns"]))
         sheets.append(entry)
     return sheets
 
@@ -810,13 +861,14 @@ def register_workbook_routes(
         offerings = service.list_offerings(workspace_id, principal) if capabilities.get("products.read") else None
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0
+        linked_sheets = build_linked_sheets_metadata(report, offerings)
         return reply_fn(
             request,
             200,
             item={
                 "workbook": workbook_data,
-                "linked_sheets": build_linked_sheets_metadata(report, offerings),
-                "linked_projections_status": "partial",
+                "linked_sheets": linked_sheets,
+                "linked_projections_status": "complete" if all(sheet["materialized"] for sheet in linked_sheets) else "partial",
                 "revision": revision,
                 "can_edit": role == "owner" and capabilities.get("spreadsheet.write", False),
             },

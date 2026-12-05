@@ -243,7 +243,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
         init_item = initial.json()["item"]
         self.assertEqual(init_item["revision"], 0)
         self.assertTrue(init_item["can_edit"])
-        self.assertEqual(init_item["linked_projections_status"], "partial")
+        self.assertEqual(init_item["linked_projections_status"], "complete")
         self.assertEqual(
             [s["id"] for s in init_item["linked_sheets"]],
             ["ringkasan", "produk-jasa", "pembelian", "penjualan", "persediaan", "keuangan"],
@@ -253,7 +253,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
         self.assertTrue(init_item["linked_sheets"][1]["materialized"])
         self.assertTrue(init_item["linked_sheets"][2]["materialized"])
         self.assertTrue(init_item["linked_sheets"][3]["materialized"])
-        self.assertTrue(all(not s["materialized"] for s in init_item["linked_sheets"][4:]))
+        self.assertTrue(all(s["materialized"] for s in init_item["linked_sheets"][4:]))
 
         before_ledger = self._ledger_counts(ws_id)
 
@@ -481,7 +481,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
         empty_wb = self.client.get(wb_path, headers=headers)
         self.assertEqual(empty_wb.status_code, 200, empty_wb.text)
         empty_item = empty_wb.json()["item"]
-        self.assertEqual(empty_item["linked_projections_status"], "partial")
+        self.assertEqual(empty_item["linked_projections_status"], "complete")
         ringkasan_empty = next(s for s in empty_item["linked_sheets"] if s["id"] == "ringkasan")
         self.assertTrue(ringkasan_empty["materialized"])
         self.assertTrue(ringkasan_empty["read_only"])
@@ -562,6 +562,12 @@ class WorkbookPersistenceTest(unittest.TestCase):
             ringkasan["cellData"]["7"]["2"],
             {"v": report["ending_inventory"]["total_value_idr"], "t": 2},
         )
+        inventory = next(sheet for sheet in refreshed_item["linked_sheets"] if sheet["id"] == "persediaan")
+        self.assertEqual(inventory["cellData"]["1"]["2"]["v"], 8)
+        self.assertEqual(inventory["cellData"]["1"]["4"]["v"], report["ending_inventory"]["total_value_idr"])
+        finance = next(sheet for sheet in refreshed_item["linked_sheets"] if sheet["id"] == "keuangan")
+        self.assertEqual(finance["cellData"]["1"]["5"]["v"], -120000)
+        self.assertEqual(finance["cellData"]["2"]["5"]["v"], report["net_cash_flow_idr"])
         self.assertEqual(self._ledger_counts(ws_id), ledger_before_refresh)
 
         # Invalid date matches reports/daily 422 contract
@@ -804,7 +810,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
         wb_a = self.client.get(f"{wb_path_a}?date=2026-12-01", headers=headers_a)
         self.assertEqual(wb_a.status_code, 200, wb_a.text)
         item_a = wb_a.json()["item"]
-        self.assertEqual(item_a["linked_projections_status"], "partial")
+        self.assertEqual(item_a["linked_projections_status"], "complete")
         self.assertEqual(self._ledger_counts(ws_a), ledger_before)
 
         # Ringkasan & Produk & Jasa both materialized
@@ -1194,11 +1200,11 @@ class PostgresWorkbookRuntimeTest(unittest.TestCase):
             self._created_workspaces.append(ws_a)
             path_a = f"/v1/workspaces/{ws_a}/workbook"
 
-            # Initial load reflects PostgreSQL runtime & partial linked projections (Ringkasan materialized)
+            # Initial load materializes linked projections against PostgreSQL
             init_res = client.get(path_a, headers=headers_a)
             self.assertEqual(init_res.status_code, 200, init_res.text)
             self.assertEqual(init_res.json()["item"]["revision"], 0)
-            self.assertEqual(init_res.json()["item"]["linked_projections_status"], "partial")
+            self.assertEqual(init_res.json()["item"]["linked_projections_status"], "complete")
 
             # Cross-tenant denial (404 on GET & PUT)
             self.assertEqual(client.get(path_a, headers=headers_b).status_code, 404)

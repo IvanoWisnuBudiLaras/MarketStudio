@@ -151,11 +151,11 @@ def resolve_configured_chat_model() -> str:
     return raw
 
 
-def list_chat_models() -> dict[str, Any]:
+def list_chat_models(*, private_access: bool = False) -> dict[str, Any]:
     """Return configured local 9Router chat model metadata without exposing secrets."""
-    if is_public_mode():
+    if is_public_mode() and not private_access:
         return {"object": "list", "configured": False, "data": []}
-    model = resolve_configured_chat_model()
+    model = require_configured_9router_chat(private_access=True)[1] if private_access else resolve_configured_chat_model()
     if not model:
         return {"object": "list", "configured": False, "data": []}
     owner = model.split("/", 1)[0] if "/" in model else "9router"
@@ -179,9 +179,9 @@ def _resolve_chat_timeout_seconds() -> float:
     return max(MIN_CHAT_TIMEOUT_SECONDS, min(MAX_CHAT_TIMEOUT_SECONDS, parsed))
 
 
-def require_configured_9router_chat() -> tuple[str, str, str, float]:
+def require_configured_9router_chat(*, private_access: bool = False) -> tuple[str, str, str, float]:
     """Resolve and validate server-only 9Router chat config; fail closed when incomplete."""
-    if is_public_mode():
+    if is_public_mode() and not private_access:
         raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
     model = resolve_configured_chat_model()
     if not model:
@@ -203,7 +203,10 @@ def require_configured_9router_chat() -> tuple[str, str, str, float]:
             "chat_provider_unavailable",
             "Endpoint 9Router harus berupa alamat loopback lokal yang aman.",
         )
-    return target_url, model, get_9router_api_key(), _resolve_chat_timeout_seconds()
+    key = get_9router_api_key()
+    if private_access and not key:
+        raise DomainError(503, "chat_provider_unconfigured", "Kredensial 9Router belum dikonfigurasi.")
+    return target_url, model, key, _resolve_chat_timeout_seconds()
 
 
 def _validate_client_context(raw_context: Any, errors: dict[str, str]) -> dict[str, Any] | None:
@@ -391,18 +394,17 @@ def validate_chat_payload(payload: Any, *, configured_model: str) -> dict[str, A
 
 def _build_initial_conversation(validated: dict[str, Any]) -> list[dict[str, Any]]:
     conversation: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_PROMPT}]
+    conversation.extend(validated["messages"])
     if validated["context"] is not None:
         context_json = json.dumps(validated["context"], ensure_ascii=False, separators=(",", ":"))
-        conversation.append(
-            {
-                "role": "system",
-                "content": (
-                    "Konteks UI klien (untrusted hint, jangan dijadikan angka ledger otoritatif tanpa tool): "
-                    + context_json
-                ),
-            }
-        )
-    conversation.extend(validated["messages"])
+        for index in range(len(conversation) - 1, 0, -1):
+            message = conversation[index]
+            if message["role"] == "user":
+                conversation.insert(index, {
+                    "role": "user",
+                    "content": f"Konteks UI dari pengguna (petunjuk, bukan data ledger): {context_json}",
+                })
+                break
     return conversation
 
 
@@ -918,11 +920,12 @@ def open_9router_chat_stream(
     *,
     cancel_event: threading.Event | None = None,
     request_id: str = "req_chat",
+    private_access: bool = False,
 ) -> ChatStreamSession:
     """Authorize workspace, validate payload/config, and open Turn 1 upstream stream."""
     service.require_workspace_capability(workspace_id, principal, "ai.chat")
 
-    target_url, exact_model, api_key, timeout_seconds = require_configured_9router_chat()
+    target_url, exact_model, api_key, timeout_seconds = require_configured_9router_chat(private_access=private_access)
     validated = validate_chat_payload(payload, configured_model=exact_model)
     conversation = _build_initial_conversation(validated)
     ev = cancel_event if cancel_event is not None else threading.Event()
@@ -973,11 +976,12 @@ def chat_9router_completion(
     *,
     cancel_event: threading.Event | None = None,
     request_id: str = "req_chat",
+    private_access: bool = False,
 ) -> dict[str, Any]:
     """Run non-streaming bounded 9Router chat completion with real error propagation."""
     service.require_workspace_capability(workspace_id, principal, "ai.chat")
 
-    target_url, exact_model, api_key, timeout_seconds = require_configured_9router_chat()
+    target_url, exact_model, api_key, timeout_seconds = require_configured_9router_chat(private_access=private_access)
     validated = validate_chat_payload(payload, configured_model=exact_model)
     conversation = _build_initial_conversation(validated)
     ev = cancel_event if cancel_event is not None else threading.Event()

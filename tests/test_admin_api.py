@@ -26,7 +26,7 @@ class AdminAPITest(unittest.TestCase):
                 workspace_id = workspace["workspace_id"]
                 admin_token = service.login_user({"email": admin["email"], "password": "SandiKuat123!"})["token"]
                 user_token = service.login_user({"email": user["email"], "password": "SandiKuat123!"})["token"]
-                with patch.dict(os.environ, {"MARKETSTUDIO_ENV": "test", "MARKETSTUDIO_PUBLIC_MODE": "0"}), patch.object(app.state, "service", service, create=True), patch.object(app.state, "identities", {}, create=True), patch.object(app.state, "env_mode", "test", create=True):
+                with patch.dict(os.environ, {"MARKETSTUDIO_ENV": "test", "MARKETSTUDIO_PUBLIC_MODE": "0"}), patch.object(app.state, "service", service, create=True), patch.object(app.state, "identities", {}, create=True), patch.object(app.state, "env_mode", "test", create=True), patch.object(app.state, "proxy_secret", None, create=True):
                     client = TestClient(app)
                     try:
                         self.assertEqual(client.get("/v1/admin/overview").status_code, 401)

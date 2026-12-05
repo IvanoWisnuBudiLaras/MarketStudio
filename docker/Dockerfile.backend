@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir \
     "psycopg[binary,pool]>=3.2,<4"
 COPY pyproject.toml /app/pyproject.toml
 COPY app /app/app
+COPY assets/creative /app/assets/creative
 COPY migrations /app/migrations
 COPY docker/backend-entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

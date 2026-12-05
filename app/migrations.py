@@ -48,6 +48,10 @@ _RUNTIME_DOMAIN_TABLES = (
     "v3_batch_expiry",
     "v3_pending_business_names",
     "v3_workbooks",
+    "creative_assets",
+    "creative_image_attempts",
+    "poster_drafts",
+    "catalog_versions",
 )
 
 

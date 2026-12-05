@@ -141,7 +141,7 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
@@ -177,6 +177,10 @@ class PostgresIntegrationTest(unittest.TestCase):
     """Full end-to-end verification against an isolated local PostgreSQL 17 database."""
 
     _DOMAIN_TABLES = (
+        "creative_assets",
+        "creative_image_attempts",
+        "poster_drafts",
+        "catalog_versions",
         "user_feature_entitlements",
         "user_security_roles",
         "v3_pending_business_names",
@@ -333,7 +337,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "ai.chat"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "ai.review"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -351,7 +355,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "products.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "products.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016", "0017"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -368,7 +372,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Transaksi", email="transaction-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "transactions.create"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016", "0017"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "transactions.create")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -383,7 +387,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Persediaan", email="inventory-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "inventory.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016", "0017"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.write")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -398,12 +402,161 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Spreadsheet", email="spreadsheet-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "spreadsheet.read"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016", "0017"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "spreadsheet.read")).fetchone()
             self.assertFalse(bool(row["enabled"]))
         finally:
             svc.close()
+
+    def test_creative_postgres_persists_assets_drafts_and_preview(self):
+        from app.ai_image import StubImageProvider
+
+        svc = self.server.service
+        _, workspace = svc.create_workspace({"name": "Creative PG"}, actor="actor_a")
+        wid = workspace["workspace_id"]
+        _, product = svc.create_offering(wid, "actor_a", {"name": "Produk", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 12000})
+        asset_id = "img_" + "1" * 32
+        svc.generate_creative_image(wid, "actor_a", asset_id, {"offering_id": product["offering_id"], "style": "studio"}, provider=StubImageProvider("valid"))
+        payload = {"asset_id": asset_id, "offering_id": product["offering_id"], "title": "Poster Uji", "headline": "Promo"}
+        status, draft = svc.create_poster_draft(wid, "actor_a", payload, idempotency_key="creative-pg")
+        self.assertEqual(status, 201)
+        with BaselineService(database_url=self.pg_url)._tx() as conn:
+            self.assertTrue(conn.execute("SELECT png FROM creative_image_attempts WHERE asset_id = ?", (asset_id,)).fetchone()["png"])
+        self.assertEqual(svc.create_poster_draft(wid, "actor_a", payload, idempotency_key="creative-pg")[1], draft)
+        preview = svc.preview_poster_draft(wid, draft["draft_id"], "actor_a", {"format": "png"})
+        self.assertEqual(preview["draft"]["draft_id"], draft["draft_id"])
+        with self.assertRaises(DomainError) as denied:
+            svc.get_poster_draft(wid, draft["draft_id"], "actor_b")
+        self.assertEqual(denied.exception.status_code, 404)
+        catalog = svc.preview_catalog(wid, "actor_a", {"offering_ids": [product["offering_id"]]})
+        published = svc.publish_catalog(wid, "actor_a", catalog["draft"]["version_id"])
+        self.assertIn("Produk", svc.get_public_catalog(published["public_path"].split("/")[-1]))
+
+    def test_production_private_ai_and_admin_mfa(self):
+        from base64 import b32encode, b64encode
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import secrets
+        import time
+
+        from fastapi.testclient import TestClient
+
+        from app.admin_auth import _totp
+        from app.creative import encode_png_rgb
+        from app.v3 import app
+
+        seen = []
+
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, request))
+                if self.path.endswith("/images/generations"):
+                    result = {"data": [{"b64_json": b64encode(encode_png_rgb(1, 1, b"\x00\x00\x00")).decode("ascii")}]}
+                else:
+                    result = {"choices": [{"message": {"role": "assistant", "content": "Terima kasih"}, "finish_reason": "stop"}]}
+                reply = json.dumps(result).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+        provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+        provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
+        provider_thread.start()
+        self.addCleanup(provider.server_close)
+        self.addCleanup(provider_thread.join)
+        self.addCleanup(provider.shutdown)
+
+        svc = self.server.service
+        admin = svc.provision_admin_user(full_name="Admin", email="private-admin@example.test", password="SandiAman123!")
+        member = svc.provision_admin_user(full_name="Pemilik", email="private-user@example.test", password="SandiAman123!")
+        outsider = svc.provision_admin_user(full_name="Lain", email="private-other@example.test", password="SandiAman123!")
+        svc.provision_super_admin(admin["user_id"])
+        password = "SandiAman123!"
+        stale_token = svc.login_user({"email": admin["email"], "password": password})["token"]
+        _, workspace = svc.create_workspace({"name": "AI Privat"}, actor=member["user_id"])
+        wid = workspace["workspace_id"]
+        _, foreign = svc.create_workspace({"name": "Tenant Lain"}, actor=outsider["user_id"])
+        secret = secrets.token_bytes(20)
+        proxy_secret = secrets.token_hex(24)
+        instant = int(time.time())
+
+        with mock.patch.dict(os.environ, {
+            "MARKETSTUDIO_ENV": "production",
+            "MARKETSTUDIO_REGISTRATION_MODE": "closed",
+            "MARKETSTUDIO_PUBLIC_MODE": "0",
+            "MARKETSTUDIO_PRIVATE_AI": "1",
+            "MARKETSTUDIO_PRIVATE_AI_USERS": member["user_id"],
+            "MARKETSTUDIO_ADMIN_TOTP_SECRET": b32encode(secret).decode("ascii"),
+            "NINE_ROUTER_BASE_URL": f"http://127.0.0.1:{provider.server_port}",
+            "NINE_ROUTER_API_KEY": secrets.token_hex(20),
+            "NINE_ROUTER_CHAT_MODEL": "test/chat-model",
+            "NINE_ROUTER_IMAGE_MODEL": "test/image-model",
+        }, clear=True), mock.patch("app.admin_auth.time.time", return_value=instant):
+            with self.subTest("transport"):
+                for key, value in {
+                    "service": svc, "env_mode": "production", "proxy_secret": proxy_secret,
+                    "registration_mode": "closed", "identities": set(),
+                }.items():
+                    self.enterContext(mock.patch.object(app.state, key, value, create=True))
+                client = TestClient(app, base_url="https://testserver")
+                self.addCleanup(client.close)
+                via_proxy = {"x-marketstudio-proxy-secret": proxy_secret}
+                admin_login = {"email": admin["email"], "password": password}
+                self.assertEqual(client.get("/v1/admin/overview", headers={**via_proxy, "Authorization": f"Bearer {stale_token}"}).status_code, 401)
+                required = client.post("/v1/auth/login", headers=via_proxy, json=admin_login)
+                self.assertEqual((required.status_code, required.json()["code"]), (403, "admin_mfa_required"))
+                admin_login["totp_code"] = _totp(secret, instant // 30)
+                logged_in = client.post("/v1/auth/login", headers=via_proxy, json=admin_login)
+                self.assertEqual(logged_in.status_code, 200, logged_in.text)
+                admin_headers = {**via_proxy, "Authorization": f"Bearer {logged_in.json()['item']['token']}"}
+                self.assertEqual(client.get("/v1/admin/overview", headers=admin_headers).status_code, 200)
+                self.assertEqual(client.post("/v1/auth/login", headers=via_proxy, json=admin_login).status_code, 403)
+
+                def login(user):
+                    return svc.login_user({"email": user["email"], "password": password})["token"]
+
+                user_headers = {**via_proxy, "Authorization": f"Bearer {login(member)}"}
+                outside_headers = {**via_proxy, "Authorization": f"Bearer {login(outsider)}", "x-marketstudio-ai-consent": "1"}
+                chat = f"/v1/workspaces/{wid}/chat/completions"
+                chat_body = {"messages": [{"role": "user", "content": "Pesan sintetis"}], "stream": False}
+                self.assertEqual(client.post(chat, headers=outside_headers, json=chat_body).status_code, 403)
+                self.assertEqual(client.post(chat, headers=user_headers, json=chat_body).json()["code"], "ai_consent_required")
+                user_headers["x-marketstudio-ai-consent"] = "1"
+                self.assertEqual(client.post(f"/v1/workspaces/{foreign['workspace_id']}/chat/completions", headers=user_headers, json=chat_body).status_code, 404)
+                with mock.patch.dict(os.environ, {"MARKETSTUDIO_PUBLIC_MODE": "1"}):
+                    self.assertEqual(client.post(chat, headers=user_headers, json=chat_body).json()["code"], "ai_public_disabled")
+                self.assertFalse(seen)
+
+                for _ in range(6):
+                    response = client.post(chat, headers=user_headers, json=chat_body)
+                    self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(client.post(chat, headers=user_headers, json=chat_body).status_code, 429)
+                self.assertEqual(len(seen), 6)
+                self.assertEqual(seen[0][0], "/v1/chat/completions")
+                request_id = response.json()["request_id"]
+                logs = client.get("/v1/admin/audit", params={"category": "ai", "request_id": request_id}, headers=admin_headers)
+                self.assertEqual(logs.json()["item"]["total"], 1)
+                self.assertNotIn("Pesan sintetis", logs.text)
+                image = f"/v1/workspaces/{wid}/images/generations"
+                image_body = {"prompt": "Gambar sintetis"}
+                self.assertEqual(client.get("/v1/models/image", headers=user_headers).json()["data"][0]["id"], "test/image-model")
+                svc.set_user_entitlement(admin["user_id"], member["user_id"], "creative.generate", False, "Uji hak anggota")
+                self.assertEqual(client.post(image, headers=user_headers, json=image_body).status_code, 403)
+                self.assertEqual(len(seen), 6)
+                svc.set_user_entitlement(admin["user_id"], member["user_id"], "creative.generate", True, "Uji akses gambar")
+                for _ in range(2):
+                    generated = client.post(image, headers=user_headers, json=image_body)
+                    self.assertEqual(generated.status_code, 200, generated.text)
+                    self.assertEqual(generated.json()["item"]["mime_type"], "image/png")
+                self.assertEqual(client.post(image, headers=user_headers, json=image_body).status_code, 429)
+                self.assertEqual(seen[-1][0], "/v1/images/generations")
+
 
     def test_unknown_membership_role_fails_closed(self) -> None:
         svc = BaselineService(database_url=self.pg_url, backend="postgres")
@@ -484,7 +637,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "finance.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.read"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0016"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0016", "0017"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -502,7 +655,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "creative.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "creative.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016", "0017"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -516,10 +669,10 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -533,7 +686,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -544,7 +697,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
@@ -595,14 +748,14 @@ class PostgresIntegrationTest(unittest.TestCase):
                 apply_migrations(self.pg_url, migrations_dir=tmp_migs)
 
         # 4. Step rollback (0002..0007) disables RLS cleanly, then re-apply 0002..0007
-        rolled_one = rollback_migrations(self.pg_url, steps=15)
-        self.assertEqual(rolled_one, ["0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
+        rolled_one = rollback_migrations(self.pg_url, steps=16)
+        self.assertEqual(rolled_one, ["0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg

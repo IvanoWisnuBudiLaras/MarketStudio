@@ -173,10 +173,10 @@ class PosterExportTest(unittest.TestCase):
         self.assert_error("POST", cross_draft + "/preview", self.other, b"{", 404, "poster_draft_not_found")
         self.assert_error("POST", self.path + "/preview", self.owner, b"{", 422, "invalid_json")
 
-    def test_unavailable_backend_preserves_access_checks(self):
-        # Keep the local connection and exercise the guard used by PostgreSQL mode.
-        self.service.backend = "postgres"
+    def test_asset_listing_enforces_membership(self):
         path = self.root + "/creative-assets"
         self.assert_error("GET", path, None, None, 401, "unauthenticated")
         self.assert_error("GET", path, self.other, None, 404, "workspace_not_found")
-        self.assert_error("GET", path, self.owner, None, 503, "poster_backend_unavailable")
+        status, _, body = self.request("GET", path, self.owner, None)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["items"])
