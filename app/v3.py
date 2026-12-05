@@ -600,8 +600,8 @@ def admin_system_health(request: Request, principal: str = Depends(actor)):
 
 
 @app.get("/v1/admin/users", response_model=Item)
-def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0, principal: str = Depends(actor)):
-    return reply(request, 200, item=request.app.state.service.list_admin_users(principal, q, limit, offset))
+def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0, status: str = "", global_role: str = "", principal: str = Depends(actor)):
+    return reply(request, 200, item=request.app.state.service.list_admin_users(principal, q, limit, offset, status, global_role))
 
 
 @app.get("/v1/admin/audit", response_model=Item)

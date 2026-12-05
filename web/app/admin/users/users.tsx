@@ -39,6 +39,10 @@ function EntitlementEditor({ user, onClose }: { user: User; onClose: () => void 
 export default function UserList() {
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
+  const [statusDraft, setStatusDraft] = useState("");
+  const [roleDraft, setRoleDraft] = useState("");
+  const [status, setStatus] = useState("");
+  const [role, setRole] = useState("");
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState("");
@@ -46,14 +50,14 @@ export default function UserList() {
   useEffect(() => {
     let active = true;
     setResult(null); setError("");
-    api<{ item: Result }>(`admin/users?q=${encodeURIComponent(query)}&limit=20&offset=${offset}`).then((response) => {
+    api<{ item: Result }>(`admin/users?q=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}&global_role=${encodeURIComponent(role)}&limit=20&offset=${offset}`).then((response) => {
       if (active) setResult(response.item);
     }).catch((failure) => {
       if (active) setError(failure instanceof ApiError && failure.status === 403 ? "Akses administrasi ditolak." : failure instanceof ApiError && failure.status === 401 ? "Masuk untuk mengakses administrasi." : "Daftar pengguna tidak tersedia.");
     });
     return () => { active = false; };
-  }, [query, offset]);
-  function search(event: FormEvent) { event.preventDefault(); setOffset(0); setQuery(draft.trim()); }
+  }, [query, offset, status, role]);
+  function search(event: FormEvent) { event.preventDefault(); setOffset(0); setQuery(draft.trim()); setStatus(statusDraft); setRole(roleDraft); }
   if (error) return <main className="p-4"><p role="alert">{error}</p><Link href="/login">Masuk</Link></main>;
-  return <main className="mx-auto grid max-w-5xl gap-3 p-4"><header className="flex items-center justify-between"><h1>Pengguna dan Hak Akses</h1><Link href="/admin">Overview</Link></header><form onSubmit={search} className="flex gap-2"><label>Cari nama atau ID <input value={draft} maxLength={120} onChange={(event) => setDraft(event.target.value)} /></label><button type="submit">Cari</button></form>{result ? <><p role="status">{result.total} pengguna</p><div className="overflow-x-auto"><table><thead><tr><th>Nama</th><th>Email tersamar</th><th>Role</th><th>Status</th><th>Workspace</th><th>Aksi</th></tr></thead><tbody>{result.items.map((user) => <tr key={user.user_id}><td>{user.full_name}<br /><small>{user.user_id}</small></td><td>{user.email_masked}</td><td>{user.global_role}</td><td>{user.status}</td><td>{user.workspace_count}</td><td><button type="button" onClick={() => setSelected(user)}>Hak akses {user.full_name}</button></td></tr>)}</tbody></table></div><div className="flex gap-2"><button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 20))}>Sebelumnya</button><button type="button" disabled={offset + 20 >= result.total} onClick={() => setOffset(offset + 20)}>Berikutnya</button></div></> : <p role="status">Memuat pengguna…</p>}{selected && <EntitlementEditor key={selected.user_id} user={selected} onClose={() => setSelected(null)} />}</main>;
+  return <main className="mx-auto grid max-w-5xl gap-3 p-4"><header className="flex items-center justify-between"><h1>Pengguna dan Hak Akses</h1><Link href="/admin">Overview</Link></header><form onSubmit={search} className="flex gap-2"><label>Cari nama atau ID <input value={draft} maxLength={120} onChange={(event) => setDraft(event.target.value)} /></label><label>Status<select value={statusDraft} onChange={(event) => setStatusDraft(event.target.value)}><option value="">Semua</option><option value="active">Aktif</option><option value="suspended">Ditangguhkan</option></select></label><label>Role<select value={roleDraft} onChange={(event) => setRoleDraft(event.target.value)}><option value="">Semua</option><option value="USER">User</option><option value="SUPER_ADMIN">Super Admin</option></select></label><button type="submit">Cari</button></form>{result ? <><p role="status">{result.total} pengguna</p><div className="overflow-x-auto"><table><thead><tr><th>Nama</th><th>Email tersamar</th><th>Role</th><th>Status</th><th>Workspace</th><th>Aksi</th></tr></thead><tbody>{result.items.map((user) => <tr key={user.user_id}><td>{user.full_name}<br /><small>{user.user_id}</small></td><td>{user.email_masked}</td><td>{user.global_role}</td><td>{user.status}</td><td>{user.workspace_count}</td><td><button type="button" onClick={() => setSelected(user)}>Hak akses {user.full_name}</button></td></tr>)}</tbody></table></div><div className="flex gap-2"><button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 20))}>Sebelumnya</button><button type="button" disabled={offset + 20 >= result.total} onClick={() => setOffset(offset + 20)}>Berikutnya</button></div></> : <p role="status">Memuat pengguna…</p>}{selected && <EntitlementEditor key={selected.user_id} user={selected} onClose={() => setSelected(null)} />}</main>;
 }

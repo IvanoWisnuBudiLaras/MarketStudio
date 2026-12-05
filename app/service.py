@@ -1159,21 +1159,30 @@ class BaselineService:
             conn.execute("SELECT 1 AS healthy").fetchone()
         return {"backend": "reachable", "database": "reachable", "checked_at": _utc_now(), "worker_monitoring": "not_configured", "provider_monitoring": "not_configured"}
 
-    def list_admin_users(self, actor_id: str, search: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
+    def list_admin_users(self, actor_id: str, search: str = "", limit: int = 20, offset: int = 0, status: str = "", global_role: str = "") -> dict[str, Any]:
         if len(search) > 120 or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
             raise DomainError(422, "validation_error", "Parameter pencarian tidak valid.")
+        if status not in ("", "active", "suspended") or global_role not in ("", "USER", "SUPER_ADMIN"):
+            raise DomainError(422, "validation_error", "Filter pengguna tidak valid.")
         query = "%" + search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self._tx() as conn:
             role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (actor_id,)).fetchone()
             if not role or role["global_role"] != "SUPER_ADMIN":
                 raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
             where = "(LOWER(u.full_name) LIKE ? ESCAPE '\\' OR LOWER(u.user_id) LIKE ? ESCAPE '\\')"
-            total = conn.execute(f"SELECT COUNT(*) AS total FROM users u WHERE {where}", (query, query)).fetchone()["total"]
+            params: list[Any] = [query, query]
+            if status:
+                where += " AND u.status = ?"
+                params.append(status)
+            if global_role:
+                where += " AND COALESCE(r.global_role, 'USER') = ?"
+                params.append(global_role)
+            total = conn.execute(f"SELECT COUNT(*) AS total FROM users u LEFT JOIN user_security_roles r ON r.user_id = u.user_id WHERE {where}", params).fetchone()["total"]
             rows = conn.execute(f"""SELECT u.user_id, u.full_name, u.email, u.status,
                 COALESCE(r.global_role, 'USER') AS global_role,
                 (SELECT COUNT(*) FROM workspace_memberships m WHERE m.actor_id = u.user_id AND m.revoked_at IS NULL) AS workspace_count
                 FROM users u LEFT JOIN user_security_roles r ON r.user_id = u.user_id
-                WHERE {where} ORDER BY u.created_at DESC, u.user_id LIMIT ? OFFSET ?""", (query, query, limit, offset)).fetchall()
+                WHERE {where} ORDER BY u.created_at DESC, u.user_id LIMIT ? OFFSET ?""", (*params, limit, offset)).fetchall()
             items = []
             for row in rows:
                 local, _, domain = str(row["email"]).partition("@")

@@ -405,6 +405,20 @@ class PostgresIntegrationTest(unittest.TestCase):
         finally:
             svc.close()
 
+    def test_admin_user_filters(self) -> None:
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            admin = svc.provision_admin_user(full_name="Admin Filter", email="filter-admin@example.test", password="SandiAman123!")
+            svc.provision_super_admin(admin["user_id"])
+            user = svc.provision_admin_user(full_name="User Filter", email="filter-user@example.test", password="SandiAman123!")
+            admins = svc.list_admin_users(admin["user_id"], status="active", global_role="SUPER_ADMIN")
+            self.assertEqual([item["user_id"] for item in admins["items"]], [admin["user_id"]])
+            self.assertEqual(svc.list_admin_users(admin["user_id"], status="suspended")["total"], 0)
+            with self.assertRaises(DomainError):
+                svc.list_admin_users(user["user_id"], global_role="SUPER_ADMIN")
+        finally:
+            svc.close()
+
     def test_offering_redaction_after_finance_access_revoked(self) -> None:
         svc = BaselineService(database_url=self.pg_url, backend="postgres")
         try:

@@ -62,6 +62,11 @@ test("provisioned administrator reaches protected overview without a workspace",
     const userEditor = page.getByRole("region", { name: "Hak akses Demo User" });
     await expect(userEditor.getByText(/Toko Uji/)).toBeVisible();
     await userEditor.getByRole("button", { name: "Tutup" }).click();
+    await page.getByRole("combobox", { name: "Role", exact: true }).selectOption("SUPER_ADMIN");
+    await page.getByRole("button", { name: "Cari", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "1 pengguna" })).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: "Demo User" })).toHaveCount(0);
+    await page.getByRole("combobox", { name: "Role", exact: true }).selectOption("");
     await page.getByLabel("Cari nama atau ID").fill("Tidak Ada");
     await page.getByRole("button", { name: "Cari", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "0 pengguna" })).toBeVisible();
