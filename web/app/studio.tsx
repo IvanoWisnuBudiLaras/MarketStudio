@@ -1042,6 +1042,20 @@ function WorkspaceView({
   onWorkspaceCreated: () => void;
 }) {
   const path = `workspaces/${workspace.workspace_id}`;
+  const [aiCapabilities, setAiCapabilities] = useState<Record<string, boolean> | null>(null);
+  useEffect(() => {
+    let active = true;
+    setAiCapabilities(null);
+    if (aiEnabled) {
+      api<{ item: Record<string, boolean> }>(`${path}/capabilities`, token)
+        .then((response) => { if (active) setAiCapabilities(response.item); })
+        .catch(() => { if (active) setAiCapabilities({}); });
+    }
+    return () => { active = false; };
+  }, [aiEnabled, path, token]);
+  const chatAllowed = aiEnabled && aiCapabilities?.["ai.chat"] === true;
+  const reviewAllowed = aiEnabled && aiCapabilities?.["ai.review"] === true;
+  const creativeAllowed = aiEnabled && aiCapabilities?.["creative.generate"] === true;
   const [date, setDate] = useState(() =>
     new Intl.DateTimeFormat("sv-SE", { timeZone: workspace.timezone }).format(new Date()),
   );
@@ -1196,12 +1210,12 @@ function WorkspaceView({
         actorId={actorId}
         token={token}
         offerings={offerings}
-        aiEnabled={aiEnabled}
+        aiEnabled={chatAllowed}
         aiReview={aiReview}
         loadingReview={loadingReview}
         reviewError={reviewError}
         onRunAiReview={runAiReview}
-        hasReport={!!report}
+        hasReport={!!report && reviewAllowed}
       />
     );
   }
@@ -1214,7 +1228,7 @@ function WorkspaceView({
         actorId={actorId}
         token={token}
         offerings={offerings}
-        aiEnabled={aiEnabled}
+        aiEnabled={creativeAllowed}
       />
     );
   }
@@ -1339,7 +1353,7 @@ function WorkspaceView({
       onRetryReport={() => setRevision((n) => n + 1)}
       onRetryRange={() => setRevision((n) => n + 1)}
       save={save}
-      aiEnabled={aiEnabled}
+      aiEnabled={reviewAllowed}
       aiReview={aiReview}
       loadingReview={loadingReview}
       reviewError={reviewError}

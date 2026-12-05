@@ -14,6 +14,9 @@ class WorkspacePolicyTest(unittest.TestCase):
             self.assertFalse(allows_workspace_capability(role, "transactions.write"))
         self.assertFalse(allows_workspace_capability("owner", "admin.entitlements.write"))
         self.assertFalse(allows_workspace_capability("owner", "transactions.wirte"))
+        self.assertFalse(allows_workspace_capability("owner", "ai.chat"))
+        self.assertTrue(allows_workspace_capability("owner", "ai.chat", True))
+        self.assertFalse(allows_workspace_capability("owner", "ai.chat", False))
 
 
 if __name__ == "__main__":

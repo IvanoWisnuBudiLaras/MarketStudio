@@ -496,6 +496,9 @@ class BaselineService:
                 """,
                 (user_id, full_name, email, password_hash, now, now),
             )
+            from app.policies import BASELINE_USER_AI_CAPABILITIES
+            for capability in BASELINE_USER_AI_CAPABILITIES:
+                conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (user_id, capability, True))
 
             if npwp_digest is not None:
                 conn.execute(
@@ -585,6 +588,9 @@ class BaselineService:
                 """,
                 (user_id, clean_name, clean_email, password_hash, now, now),
             )
+            from app.policies import BASELINE_USER_AI_CAPABILITIES
+            for capability in BASELINE_USER_AI_CAPABILITIES:
+                conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (user_id, capability, True))
             if npwp_digest is not None:
                 conn.execute(
                     """
@@ -1088,12 +1094,15 @@ class BaselineService:
             return 201, result
 
     def get_workspace_capabilities(self, workspace_id: str, user_id: str) -> dict[str, bool]:
-        from app.policies import CAPABILITIES, allows_workspace_capability
+        from app.policies import BASELINE_USER_AI_CAPABILITIES, CAPABILITIES, allows_workspace_capability
 
         with self._tx() as conn:
             role = self._assert_workspace_access(conn, workspace_id, user_id)
             rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user_id,)).fetchall()
             entitlements = {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
+            # Development identities do not have user records and cannot exist in production.
+            if not user_id.startswith("usr_") and not _is_production_env():
+                entitlements = {capability: True for capability in BASELINE_USER_AI_CAPABILITIES}
             return {capability: allows_workspace_capability(role, capability, entitlements.get(capability)) for capability in CAPABILITIES}
 
     def require_workspace_capability(self, workspace_id: str, user_id: str, capability: str) -> None:
@@ -2805,6 +2814,7 @@ class BaselineService:
         if is_public_mode():
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
 
+        self.require_workspace_capability(workspace_id, actor_id, "ai.review")
         with self._tx() as conn:
             self._assert_workspace_access(conn, workspace_id, actor_id)
 
@@ -2888,6 +2898,7 @@ class BaselineService:
 
         if is_public_mode():
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+        self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx(immediate=True) as conn:
             self._assert_poster_access(conn, workspace_id, actor_id)
             if not isinstance(payload, dict) or set(payload) != {"offering_id", "style"}:
@@ -3326,6 +3337,7 @@ class BaselineService:
 
             if is_public_mode():
                 raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+            self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx() as conn:
             self._assert_poster_access(conn, workspace_id, actor_id)
             if (not isinstance(offering_id, str) or not offering_id

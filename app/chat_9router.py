@@ -919,8 +919,7 @@ def open_9router_chat_stream(
     request_id: str = "req_chat",
 ) -> ChatStreamSession:
     """Authorize workspace, validate payload/config, and open Turn 1 upstream stream."""
-    with service._tx() as conn:
-        service._assert_workspace_access(conn, workspace_id, principal)
+    service.require_workspace_capability(workspace_id, principal, "ai.chat")
 
     target_url, exact_model, api_key, timeout_seconds = require_configured_9router_chat()
     validated = validate_chat_payload(payload, configured_model=exact_model)
@@ -975,8 +974,7 @@ def chat_9router_completion(
     request_id: str = "req_chat",
 ) -> dict[str, Any]:
     """Run non-streaming bounded 9Router chat completion with real error propagation."""
-    with service._tx() as conn:
-        service._assert_workspace_access(conn, workspace_id, principal)
+    service.require_workspace_capability(workspace_id, principal, "ai.chat")
 
     target_url, exact_model, api_key, timeout_seconds = require_configured_9router_chat()
     validated = validate_chat_payload(payload, configured_model=exact_model)
