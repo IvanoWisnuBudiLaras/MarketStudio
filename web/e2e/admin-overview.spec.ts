@@ -47,6 +47,10 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByRole("heading", { name: "MarketStudio Administration" })).toBeVisible();
     await expect(page.getByText("Not configured", { exact: false })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Keluar" }).click();
+    await expect(page).toHaveURL(`${origin}/login`);
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+    expect(await page.evaluate(async () => (await fetch("/api/admin/overview")).status)).toBe(401);
   } finally {
     await stop(web);
     await stop(backend);
