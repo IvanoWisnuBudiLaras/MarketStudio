@@ -1106,6 +1106,10 @@ class BaselineService:
             capabilities = {capability: allows_workspace_capability(role, capability, entitlements.get(capability)) for capability in CAPABILITIES}
             if not capabilities.get("spreadsheet.read", False):
                 capabilities["spreadsheet.write"] = False
+            if not capabilities.get("creative.read", False):
+                capabilities["creative.write"] = False
+            if not capabilities.get("creative.write", False):
+                capabilities["creative.generate"] = False
             return capabilities
 
     def require_workspace_capability(self, workspace_id: str, user_id: str, capability: str) -> None:
@@ -2952,13 +2956,17 @@ class BaselineService:
     # --- Creative Studio (#42): Licensed Local Assets, Poster Drafts, Preview & Export ---
 
     def _assert_poster_access(self, conn: Any, workspace_id: str, actor_id: str | None) -> None:
-        self._assert_workspace_access(conn, workspace_id, actor_id)
+        self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.read")
         if self.backend != "sqlite":
             raise DomainError(
                 503,
                 "poster_backend_unavailable",
                 "Creative Studio tersedia pada penyimpanan SQLite lokal.",
             )
+
+    def _assert_poster_write_access(self, conn: Any, workspace_id: str, actor_id: str | None) -> None:
+        self._assert_poster_access(conn, workspace_id, actor_id)
+        self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
 
     @staticmethod
     def _generated_asset_record(row: Any) -> dict[str, Any]:
@@ -2988,7 +2996,7 @@ class BaselineService:
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
         self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             if not isinstance(payload, dict) or set(payload) != {"offering_id", "style"}:
                 raise DomainError(422, "invalid_image_brief", "Pilih produk atau jasa dan gaya gambar sintetis.")
             offering_id, style = payload["offering_id"], payload["style"]
@@ -3022,7 +3030,7 @@ class BaselineService:
             error = provider_error()
 
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             attempt = conn.execute(
                 "SELECT status FROM creative_image_attempts WHERE workspace_id = ? AND asset_id = ?",
                 (workspace_id, asset_id),
@@ -3063,7 +3071,7 @@ class BaselineService:
 
     def cancel_creative_image(self, workspace_id: str, actor_id: str, asset_id: str) -> None:
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             result = conn.execute(
                 """INSERT INTO creative_image_attempts (workspace_id, asset_id, actor_id, status, created_at)
                    VALUES (?, ?, ?, 'cancelled', ?)
@@ -3362,7 +3370,7 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         """Create a persisted draft poster bound to a verified licensed asset (status='draft')."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             body = payload if isinstance(payload, dict) else {}
             cleaned = validate_poster_draft_input(body, partial=False)
@@ -3427,7 +3435,7 @@ class BaselineService:
                 raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
             self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx() as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             if (not isinstance(offering_id, str) or not offering_id
                     or not isinstance(asset_id, str) or not asset_id
                     or mode not in ("ai", "manual") or tone not in TONES):
@@ -3458,7 +3466,7 @@ class BaselineService:
             "copy_provenance": provenance,
         })
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             replay = self._check_idempotency(
                 conn, workspace_id, "create_caption_draft", idempotency_key, request_hash,
             )
@@ -3495,7 +3503,7 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         """One-click creation of a sample poster draft using workspace offering + licensed CC0 asset."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             req_hash = _hash_payload({"sample": True})
             replay = self._check_idempotency(
@@ -3579,7 +3587,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Update a poster draft, bumping version and invalidating prior preview lock."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
                 "SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?",
@@ -3725,7 +3733,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Verify licensed asset, render preview for current version, and lock preview revision."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
                 "SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?",
@@ -3825,7 +3833,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Export poster bytes strictly matching the exact previewed draft_version without publishing."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
                 "SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?",

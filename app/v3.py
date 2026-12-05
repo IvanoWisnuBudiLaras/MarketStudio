@@ -1296,6 +1296,8 @@ def generate_workspace_image(
 ):
     _require_local_ai()
     _require_write_role(request.app.state.service, workspace_id, principal)
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.read")
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.write")
     request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.generate")
     result = generate_9router_image(data)
     return reply(request, 200, item=result)

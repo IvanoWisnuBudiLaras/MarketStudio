@@ -469,6 +469,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                     role = self.service._assert_workspace_access(conn, ws_id, actor_id)
                 if not is_transaction_write_permitted(role):
                     raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
+                self.service.require_workspace_capability(ws_id, actor_id, "creative.read")
+                self.service.require_workspace_capability(ws_id, actor_id, "creative.write")
                 self.service.require_workspace_capability(ws_id, actor_id, "creative.generate")
                 body = self._read_json_body()
                 item = generate_9router_image(body)

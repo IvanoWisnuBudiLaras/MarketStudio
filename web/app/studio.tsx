@@ -156,6 +156,9 @@ export default function Studio({
   useEffect(() => {
     if (workspaceCapabilities && !workspaceCapabilities["products.read"] && businessSub === "produk") setBusinessSub("ringkasan");
   }, [workspaceCapabilities, businessSub]);
+  useEffect(() => {
+    if (workspaceCapabilities && !workspaceCapabilities["creative.read"] && activeStudio === "creative") setActiveStudio("business");
+  }, [workspaceCapabilities, activeStudio]);
 
   const [helpOpen, setHelpOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -563,7 +566,7 @@ export default function Studio({
           </div>}
 
           {/* 4. Creative Studio */}
-          <div className="sidebar-group">
+          {workspaceCapabilities?.["creative.read"] && <div className="sidebar-group">
             <button
               type="button"
               aria-label="Creative Studio"
@@ -610,7 +613,7 @@ export default function Studio({
                 })}
               </div>
             )}
-          </div>
+          </div>}
 
         </nav>
 
@@ -947,7 +950,7 @@ export default function Studio({
                     setBusinessSub(s.id);
                   },
                 })),
-                ...CREATIVE_SUBMENUS.map((s) => ({
+                ...(workspaceCapabilities?.["creative.read"] ? CREATIVE_SUBMENUS : []).map((s) => ({
                   key: `cre-${s.id}`,
                   label: `Creative Studio → ${s.label}`,
                   run: () => {
