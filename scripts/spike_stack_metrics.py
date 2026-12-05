@@ -24,6 +24,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from app.db import DatabaseConfig, resolve_db_config
 from app.server import create_server
+from app.operational_http import open_without_redirect
 
 
 def get_current_rss_kb() -> float:
@@ -71,7 +72,7 @@ def _http_request(
 
     t0 = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=10.0) as resp:
+        with open_without_redirect(req, timeout=10.0) as resp:
             raw = resp.read().decode("utf-8")
             status = resp.status
             payload = json.loads(raw) if raw else {}

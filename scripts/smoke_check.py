@@ -16,7 +16,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any, NamedTuple
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+from app.operational_http import open_without_redirect
 
 
 class CheckResult(NamedTuple):
@@ -33,9 +39,9 @@ def normalize_base_url(raw_url: str) -> str:
     """Validate and normalize a target base URL."""
     clean = raw_url.strip()
     parsed = urllib.parse.urlparse(clean)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.password is not None:
         raise ValueError(
-            f"Base URL tidak valid '{clean}'. Skema harus http:// atau https:// dengan host valid."
+            "Base URL tidak valid. Skema harus http:// atau https:// dengan host valid dan tanpa kredensial."
         )
     path = parsed.path.rstrip("/")
     return f"{parsed.scheme}://{parsed.netloc}{path}"
@@ -52,7 +58,7 @@ def check_root(base_url: str, timeout: float = 10.0) -> CheckResult:
     start = time.perf_counter()
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_without_redirect(req, timeout=timeout) as resp:
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             status = resp.status
             content_type = resp.headers.get("Content-Type", "")
@@ -169,7 +175,7 @@ def check_health(base_url: str, timeout: float = 10.0) -> CheckResult:
     start = time.perf_counter()
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_without_redirect(req, timeout=timeout) as resp:
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             status = resp.status
             content_type = resp.headers.get("Content-Type", "")

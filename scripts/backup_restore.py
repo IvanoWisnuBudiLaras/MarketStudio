@@ -42,6 +42,7 @@ from app.db import (
     resolve_db_config,
 )
 from app.domain import DomainError
+from app.operational_http import open_without_redirect
 from app.server import create_server
 from app.service import BaselineService
 
@@ -714,7 +715,7 @@ def verify_operational_health(
             },
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_without_redirect(req, timeout=timeout) as resp:
             duration_ms = (time.perf_counter() - start_time) * 1000.0
             status_code = resp.status
             raw_body = resp.read()
