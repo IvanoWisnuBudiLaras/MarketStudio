@@ -163,6 +163,16 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     const editorRegion = page.getByLabel("Editor lembar kerja");
     const worksheetCanvas = editorRegion.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     await expect(worksheetCanvas).toBeVisible();
+    await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-theme-probe", "same-workbook"));
+    const nameBox = editorRegion.getByLabel("Nama sel", { exact: true });
+    const selectedCell = await nameBox.inputValue();
+    await page.getByRole("button", { name: "Ganti ke mode gelap" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "dark");
+    await expect(worksheetCanvas).toHaveAttribute("data-theme-probe", "same-workbook");
+    await expect(nameBox).toHaveValue(selectedCell);
+    await page.getByRole("button", { name: "Ganti ke mode terang" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "light");
+    await expect(worksheetCanvas).toHaveAttribute("data-theme-probe", "same-workbook");
     await expect(editorRegion.getByLabel("Nama sel", { exact: true })).toBeVisible();
     const borderMenu = editorRegion.getByRole("button", { name: "Border More" }).first();
     await borderMenu.focus();
