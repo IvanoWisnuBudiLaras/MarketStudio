@@ -129,6 +129,7 @@ export default function Studio({
   const [sessionError, setSessionError] = useState("");
   const [workspaces, setWorkspaces] = useState<Workspace[]>();
   const [selected, setSelected] = useState("");
+  const [workspaceCapabilities, setWorkspaceCapabilities] = useState<Record<string, boolean> | null>(null);
   const [activeProfile, setActiveProfile] = useState<WorkspaceProfile | null>(null);
   const [activeOfferings, setActiveOfferings] = useState<Offering[]>([]);
   const [error, setError] = useState("");
@@ -140,6 +141,21 @@ export default function Studio({
   const [activeStudio, setActiveStudio] = useState<StudioId>(isWorksheet ? "worksheet" : "business");
   const [businessSub, setBusinessSub] = useState<BusinessSubmenu>("ringkasan");
   const [creativeSub, setCreativeSub] = useState<"aset" | "draft">("draft");
+
+  useEffect(() => {
+    let active = true;
+    setWorkspaceCapabilities(null);
+    if (session && selected) {
+      api<{ item: Record<string, boolean> }>(`workspaces/${encodeURIComponent(selected)}/capabilities`, session.token)
+        .then((response) => { if (active) setWorkspaceCapabilities(response.item); })
+        .catch(() => { if (active) setWorkspaceCapabilities({}); });
+    }
+    return () => { active = false; };
+  }, [selected, session]);
+
+  useEffect(() => {
+    if (workspaceCapabilities && !workspaceCapabilities["products.read"] && businessSub === "produk") setBusinessSub("ringkasan");
+  }, [workspaceCapabilities, businessSub]);
 
   const [helpOpen, setHelpOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -393,6 +409,7 @@ export default function Studio({
     ? activeProfile.has_inventory || activeProfile.has_raw_materials
     : true;
   const visibleBusinessSubmenus = BUSINESS_SUBMENUS.filter((sub) => {
+    if (sub.id === "produk" && workspaceCapabilities?.["products.read"] !== true) return false;
     if (sub.id === "pembelian") return showPembelianSub;
     if (sub.id === "persediaan") return showPersediaanSub;
     return true;
@@ -864,6 +881,8 @@ export default function Studio({
                 businessSub={businessSub}
                 creativeSub={creativeSub}
                 aiEnabled={aiEnabled}
+                canReadProducts={workspaceCapabilities?.["products.read"] === true}
+                canWriteProducts={workspaceCapabilities?.["products.write"] === true}
                 onNavigateSubmenu={(sub) => {
                   setActiveStudio("business");
                   setBusinessSub(sub);
@@ -1019,6 +1038,8 @@ function WorkspaceView({
   businessSub,
   creativeSub,
   aiEnabled = true,
+  canReadProducts,
+  canWriteProducts,
   onNavigateSubmenu,
   onNavigateStudio,
   onProfileSync,
@@ -1035,6 +1056,8 @@ function WorkspaceView({
   businessSub: BusinessSubmenu;
   creativeSub: "aset" | "draft";
   aiEnabled?: boolean;
+  canReadProducts: boolean;
+  canWriteProducts: boolean;
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
   onNavigateStudio: (studio: StudioId, sub?: string) => void;
   onProfileSync: (p: WorkspaceProfile | null) => void;
@@ -1086,14 +1109,14 @@ function WorkspaceView({
     setLoadingReport(true);
 
     const primaryPromise = Promise.allSettled([
-      isWorksheet ? Promise.resolve(undefined) : api<{ items: Offering[] }>(`${path}/offerings?status=active`, token),
+      isWorksheet ? Promise.resolve(undefined) : canReadProducts ? api<{ items: Offering[] }>(`${path}/offerings?status=active`, token) : Promise.resolve({ items: [] as Offering[] }),
       api<{ report: DailyReport }>(`${path}/reports/daily?date=${encodeURIComponent(date)}`, token),
     ]);
 
     const secondaryPromise = isWorksheet
       ? Promise.resolve(undefined)
       : Promise.allSettled([
-          api<{ items: Offering[] }>(`${path}/offerings?status=archived`, token),
+          canReadProducts ? api<{ items: Offering[] }>(`${path}/offerings?status=archived`, token) : Promise.resolve({ items: [] as Offering[] }),
           api<{ items: InventoryBatch[] }>(`${path}/inventory/batches`, token),
           api<{ item: WorkspaceProfile }>(`${path}/profile`, token),
         ]);
@@ -1141,7 +1164,7 @@ function WorkspaceView({
     return () => {
       active = false;
     };
-  }, [date, path, token, revision, isWorksheet]);
+  }, [date, path, token, revision, isWorksheet, canReadProducts]);
 
   useEffect(() => {
     if (isWorksheet) return;
@@ -1263,6 +1286,7 @@ function WorkspaceView({
   if (businessSub === "produk") {
     return (
       <ProdukSubmenuView
+        canWrite={canWriteProducts}
         offerings={offerings}
         archivedOfferings={archivedOfferings}
         profile={profile}

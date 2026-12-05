@@ -141,7 +141,7 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
@@ -151,6 +151,7 @@ class PostgresAdapterUnitTest(unittest.TestCase):
         self.assertEqual(specs[7].name, "security_foundation")
         self.assertEqual(specs[8].name, "entitlement_admin")
         self.assertEqual(specs[9].name, "ai_entitlement_baseline")
+        self.assertEqual(specs[10].name, "product_entitlement_baseline")
         for spec in specs:
             self.assertTrue(spec.up_path.is_file())
             self.assertTrue(spec.down_path.is_file())
@@ -324,7 +325,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "ai.chat"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "ai.review"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0010"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -333,15 +334,33 @@ class PostgresIntegrationTest(unittest.TestCase):
         finally:
             svc.close()
 
+    def test_product_baseline_migration_preserves_explicit_denial(self) -> None:
+        self._stop_server()
+        rollback_migrations(self.pg_url, to_version="0010")
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Produk", email="product-migration@example.test", password="SandiAman123!")
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "products.read"))
+                conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "products.write"))
+            self.assertEqual(apply_migrations(self.pg_url), ["0011"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
+            grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
+            self.assertFalse(grants["products.read"])
+            self.assertTrue(grants["products.write"])
+        finally:
+            svc.close()
+
     def test_pg_migrations_apply_idempotent_rollback_and_checksum(self) -> None:
         self._stop_server()
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -355,7 +374,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -366,7 +385,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
@@ -417,14 +436,14 @@ class PostgresIntegrationTest(unittest.TestCase):
                 apply_migrations(self.pg_url, migrations_dir=tmp_migs)
 
         # 4. Step rollback (0002..0007) disables RLS cleanly, then re-apply 0002..0007
-        rolled_one = rollback_migrations(self.pg_url, steps=9)
-        self.assertEqual(rolled_one, ["0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
+        rolled_one = rollback_migrations(self.pg_url, steps=10)
+        self.assertEqual(rolled_one, ["0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg

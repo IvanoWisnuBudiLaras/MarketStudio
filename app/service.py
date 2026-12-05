@@ -496,8 +496,8 @@ class BaselineService:
                 """,
                 (user_id, full_name, email, password_hash, now, now),
             )
-            from app.policies import BASELINE_USER_AI_CAPABILITIES
-            for capability in BASELINE_USER_AI_CAPABILITIES:
+            from app.policies import BASELINE_USER_CAPABILITIES
+            for capability in BASELINE_USER_CAPABILITIES:
                 conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (user_id, capability, True))
 
             if npwp_digest is not None:
@@ -588,8 +588,8 @@ class BaselineService:
                 """,
                 (user_id, clean_name, clean_email, password_hash, now, now),
             )
-            from app.policies import BASELINE_USER_AI_CAPABILITIES
-            for capability in BASELINE_USER_AI_CAPABILITIES:
+            from app.policies import BASELINE_USER_CAPABILITIES
+            for capability in BASELINE_USER_CAPABILITIES:
                 conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (user_id, capability, True))
             if npwp_digest is not None:
                 conn.execute(
@@ -1094,7 +1094,7 @@ class BaselineService:
             return 201, result
 
     def get_workspace_capabilities(self, workspace_id: str, user_id: str) -> dict[str, bool]:
-        from app.policies import BASELINE_USER_AI_CAPABILITIES, CAPABILITIES, allows_workspace_capability
+        from app.policies import BASELINE_USER_CAPABILITIES, CAPABILITIES, allows_workspace_capability
 
         with self._tx() as conn:
             role = self._assert_workspace_access(conn, workspace_id, user_id)
@@ -1102,13 +1102,27 @@ class BaselineService:
             entitlements = {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
             # Development identities do not have user records and cannot exist in production.
             if not user_id.startswith("usr_") and not _is_production_env():
-                entitlements = {capability: True for capability in BASELINE_USER_AI_CAPABILITIES}
+                entitlements = {capability: True for capability in BASELINE_USER_CAPABILITIES}
             return {capability: allows_workspace_capability(role, capability, entitlements.get(capability)) for capability in CAPABILITIES}
 
     def require_workspace_capability(self, workspace_id: str, user_id: str, capability: str) -> None:
         capabilities = self.get_workspace_capabilities(workspace_id, user_id)
         if not capabilities.get(capability, False):
             raise DomainError(403, "feature_forbidden", "Fitur tidak diizinkan untuk akun ini.")
+
+    def _assert_workspace_capability_tx(self, conn: Any, workspace_id: str, user_id: str | None, capability: str) -> str:
+        from app.policies import BASELINE_USER_CAPABILITIES, allows_workspace_capability
+
+        role = self._assert_workspace_access(conn, workspace_id, user_id)
+        if capability == "products.write" and not is_transaction_write_permitted(role):
+            raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
+        row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user_id, capability)).fetchone()
+        allowed = bool(row["enabled"]) if row else False
+        if user_id and not user_id.startswith("usr_") and not _is_production_env():
+            allowed = capability in BASELINE_USER_CAPABILITIES
+        if not allows_workspace_capability(role, capability, allowed):
+            raise DomainError(403, "feature_forbidden", "Fitur tidak diizinkan untuk akun ini.")
+        return role
 
     def get_global_role(self, user_id: str) -> str:
         """Return the stored security role; accounts without an override remain USER."""
@@ -1350,7 +1364,7 @@ class BaselineService:
         actor_status: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             query = """
                 SELECT o.*, p.qty_on_hand AS pool_qty_on_hand, p.total_value_idr AS pool_total_value_idr
                 FROM offerings o
@@ -1375,7 +1389,7 @@ class BaselineService:
         actor_status: str | None = None,
     ) -> dict[str, Any]:
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             row = conn.execute(
                 """
                 SELECT o.*, p.qty_on_hand AS pool_qty_on_hand, p.total_value_idr AS pool_total_value_idr
@@ -1401,7 +1415,7 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
             validated = validate_offering_input(payload)
             req_hash = _hash_payload(payload)
 
@@ -1464,7 +1478,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            role = self._assert_workspace_access(conn, workspace_id, actor_id)
+            role = self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
             if not is_transaction_write_permitted(role):
                 raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
             row = conn.execute(
@@ -1505,7 +1519,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            role = self._assert_workspace_access(conn, workspace_id, actor_id)
+            role = self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
             if not is_transaction_write_permitted(role):
                 raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
             row = conn.execute(
@@ -1546,7 +1560,7 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
             req_hash = _hash_payload(payload)
             replay = self._check_idempotency(conn, workspace_id, f"pricing_{offering_id}", idempotency_key, req_hash)
             if replay:
@@ -1663,7 +1677,7 @@ class BaselineService:
         actor_status: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             rows = conn.execute(
                 """
                 SELECT * FROM pricing_decisions

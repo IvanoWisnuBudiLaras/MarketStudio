@@ -898,7 +898,7 @@ def archive_offering(request: Request, workspace_id: str, offering_id: str, prin
 def workspace_capabilities(request: Request, workspace_id: str, principal: str = Depends(actor)):
     capabilities = request.app.state.service.get_workspace_capabilities(workspace_id, principal)
     if is_public_mode() or (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower() not in {"development", "test"}:
-        capabilities = {name: False for name in capabilities}
+        capabilities = {name: False if name.startswith("ai.") or name == "creative.generate" else value for name, value in capabilities.items()}
     return reply(request, 200, item=capabilities)
 
 

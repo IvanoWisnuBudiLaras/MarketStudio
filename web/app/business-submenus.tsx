@@ -942,12 +942,14 @@ export function ProdukSubmenuView({
   profile,
   save,
   onReload,
+  canWrite = true,
 }: {
   offerings: Offering[];
   archivedOfferings: Offering[];
   profile: WorkspaceProfile | null;
   save: (endpoint: string, body: object) => Promise<void>;
   onReload: () => void;
+  canWrite?: boolean;
 }) {
   const [filter, setFilter] = useState<"active" | "goods" | "service" | "archived">("active");
   const [statusFilter, setStatusFilter] = useState<"active" | "archived">("active");
@@ -1065,13 +1067,13 @@ export function ProdukSubmenuView({
             Kelola katalog barang, jasa, harga jual, dan biaya satuan (costing WA). <HelpTip term="Costing" />
           </p>
         </div>
-        <Button
+        {canWrite && <Button
           variant="primary"
           size="md"
           icon={<Plus size={16} aria-hidden />}
           label="Tambah Produk / Jasa"
           onClick={() => setShowAddModal(true)}
-        />
+        />}
       </div>
 
       {actionErr && <p role="alert" className="auth-alert error">{actionErr}</p>}
@@ -1179,7 +1181,7 @@ export function ProdukSubmenuView({
                         >
                           Detail
                         </button>
-                        {!o.is_archived && (
+                        {canWrite && !o.is_archived && (
                           <button
                             type="button"
                             className="btn-secondary !px-3 text-xs"
@@ -1193,7 +1195,7 @@ export function ProdukSubmenuView({
                             <Tag size={13} aria-hidden /> Ubah Harga
                           </button>
                         )}
-                        <button
+                        {canWrite && <button
                           type="button"
                           className="btn-secondary !px-3 text-xs"
                           disabled={busyId === o.offering_id}
@@ -1201,7 +1203,7 @@ export function ProdukSubmenuView({
                         >
                           {o.is_archived ? <ArchiveRestore size={13} aria-hidden /> : <Archive size={13} aria-hidden />}
                           {o.is_archived ? "Pulihkan" : "Arsipkan"}
-                        </button>
+                        </button>}
                       </div>
                     </td>
                   </tr>
