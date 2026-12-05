@@ -129,6 +129,7 @@ class AdminAPITest(unittest.TestCase):
                         update = client.put(entitlement_url, headers=admin_headers, json={"feature": "inventory.write", "enabled": False, "reason": "Uji stok"})
                         self.assertEqual(update.status_code, 200)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/purchases", headers=user_headers, json={}).status_code, 403)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/inventory/batches", headers=user_headers).status_code, 200)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/sales", headers=user_headers, json={"lines": [{"offering_id": offering_id, "qty": "1", "total_price_idr": 1000}]}).status_code, 403)
                         service_offering = client.post(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers, json={"name": "Jasa Uji", "offering_type": "service", "unit": "kali", "unit_price_idr": 1000})
                         self.assertEqual(service_offering.status_code, 201)
@@ -156,6 +157,15 @@ class AdminAPITest(unittest.TestCase):
                             self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji pembatasan baca"}).status_code, 200)
                             for path in ("reports/daily", "reports/range", "inventory/batches"):
                                 self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/{path}", headers=user_headers).status_code, 403)
+                            new_purchase = client.post(purchase_url, headers=user_headers, json=purchase_payload)
+                            self.assertEqual(new_purchase.status_code, 201)
+                            new_sale = client.post(sale_url, headers=user_headers, json=sale_payload)
+                            self.assertEqual(new_sale.status_code, 201)
+                            self.assertIsNone(new_sale.json()["item"]["total_cogs_idr"])
+                            if feature == "finance.read":
+                                self.assertIsNone(new_purchase.json()["item"]["total_cost_idr"])
+                            else:
+                                self.assertIsNone(new_purchase.json()["item"]["qty"])
                             purchase_replay = client.post(purchase_url, headers=purchase_headers, json=purchase_payload)
                             self.assertEqual(purchase_replay.status_code, 201)
                             if feature == "finance.read":
@@ -201,6 +211,14 @@ class AdminAPITest(unittest.TestCase):
                                 self.assertEqual(blocked_simulation.exception.status_code, 403)
                                 self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/simulations", headers=user_headers, json={}).status_code, 403)
                             self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": True, "reason": "Pulihkan akses"}).status_code, 200)
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "products.write", "enabled": False, "reason": "Uji pisah tulis baca"}).status_code, 200)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers).status_code, 200)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers, json={}).status_code, 403)
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "products.write", "enabled": True, "reason": "Pulihkan tulis"}).status_code, 200)
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "transactions.create", "enabled": False, "reason": "Uji pisah transaksi"}).status_code, 200)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=user_headers).status_code, 200)
+                        self.assertEqual(client.post(sale_url, headers=user_headers, json=sale_payload).status_code, 403)
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "transactions.create", "enabled": True, "reason": "Pulihkan transaksi"}).status_code, 200)
                         self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "products.read", "enabled": False, "reason": "Uji pisah baca tulis"}).status_code, 200)
                         archived_without_read = client.post(f"/v1/workspaces/{workspace_id}/offerings/{offering_id}/archive", headers=user_headers, json={"reason": "Uji tulis"})
                         self.assertEqual(archived_without_read.status_code, 200)
