@@ -103,12 +103,14 @@ export default function Studio({
   devAuthEnabled = true,
   registrationClosed = false,
   trialRegistration = false,
+  initialAuthMode = "login",
 }: {
   destination: "business" | "worksheet";
   aiEnabled?: boolean;
   devAuthEnabled?: boolean;
   registrationClosed?: boolean;
   trialRegistration?: boolean;
+  initialAuthMode?: "login" | "register";
 }) {
   const isWorksheet = destination === "worksheet";
   const { resolvedMode, setMode } = useTheme();
@@ -355,7 +357,7 @@ export default function Studio({
   if (!session) {
     return (
       <AuthOnboardingModal
-        initialMode={pendingOnboarding ? "onboarding" : "login"}
+        initialMode={pendingOnboarding ? "onboarding" : registrationClosed ? "login" : initialAuthMode}
         initialActorId={pendingOnboarding?.actor_id ?? ""}
         initialBusinessName={pendingOnboarding?.businessName ?? ""}
         initialError={sessionError}
