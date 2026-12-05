@@ -796,7 +796,8 @@ def register_workbook_routes(
                 (workspace_id,),
             ).fetchone()
         report = service.get_daily_report(workspace_id, principal, date_str=date_param)
-        offerings = service.list_offerings(workspace_id, principal)
+        capabilities = service.get_workspace_capabilities(workspace_id, principal)
+        offerings = service.list_offerings(workspace_id, principal) if capabilities.get("products.read") else None
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0
         return reply_fn(

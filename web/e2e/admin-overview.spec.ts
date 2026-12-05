@@ -101,6 +101,8 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByText("AI belum tersedia pada lingkungan ini.")).toBeVisible();
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
     await expect(page.getByRole("group", { name: "Submenu Business Studio" }).getByRole("button", { name: "Produk & Jasa" })).toHaveCount(0);
+    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
   } finally {
     await stop(web);
     await stop(backend);
