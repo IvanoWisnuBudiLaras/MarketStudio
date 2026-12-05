@@ -405,6 +405,27 @@ class PostgresIntegrationTest(unittest.TestCase):
         finally:
             svc.close()
 
+    def test_unknown_membership_role_fails_closed(self) -> None:
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Role Unknown", email="unknown-role@example.test", password="SandiAman123!")
+            uid = user["user_id"]
+            payload = {"name": "Private", "business_type": "goods"}
+            _, workspace = svc.create_workspace(payload, idempotency_key="unknown", actor=uid)
+            wid = workspace["workspace_id"]
+            svc.set_membership_role(wid, uid, "unknown_role")
+            self.assertEqual(svc.list_workspaces(uid), [])
+            self.assertEqual(svc.get_current_user_profile(uid)["workspaces"], [])
+            self.assertIsNone(svc.login_user({"email": user["email"], "password": "SandiAman123!"})["workspace"])
+            with self.assertRaises(DomainError) as denied:
+                svc.get_daily_report(wid, uid)
+            self.assertEqual(denied.exception.status_code, 404)
+            with self.assertRaises(DomainError) as replay:
+                svc.create_workspace(payload, idempotency_key="unknown", actor=uid)
+            self.assertEqual(replay.exception.status_code, 403)
+        finally:
+            svc.close()
+
     def test_admin_user_filters(self) -> None:
         svc = BaselineService(database_url=self.pg_url, backend="postgres")
         try:

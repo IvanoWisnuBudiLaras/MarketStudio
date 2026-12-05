@@ -40,6 +40,7 @@ from app.db import (
     db_transaction,
     resolve_db_config,
 )
+from app.policies import is_workspace_role
 from app.domain import (
     DEFAULT_TAX_REASON,
     POLICY_VERSION,
@@ -719,16 +720,17 @@ class BaselineService:
             tax = conn.execute("SELECT npwp_masked FROM tax_identities WHERE user_id = ?", (user_id,)).fetchone()
 
             # Check if user has an existing workspace
-            ws_membership = conn.execute(
+            memberships = conn.execute(
                 """
                 SELECT w.workspace_id, w.name, w.business_type, m.role
                 FROM workspace_memberships m
                 JOIN workspaces w ON w.workspace_id = m.workspace_id
                 WHERE m.actor_id = ? AND m.revoked_at IS NULL
-                LIMIT 1
+                ORDER BY w.created_at ASC, w.workspace_id ASC
                 """,
                 (user_id,),
-            ).fetchone()
+            ).fetchall()
+            ws_membership = next((row for row in memberships if is_workspace_role(row["role"])), None)
 
             workspace_info = None
             if ws_membership:
@@ -873,7 +875,7 @@ class BaselineService:
                     "validation_status": tax["validation_status"] if tax else None,
                     "issuing_country": tax["issuing_country"] if tax else "ID",
                 } if tax else None,
-                "workspaces": [_row_to_workspace(w) for w in workspaces],
+                "workspaces": [_row_to_workspace(w) for w in workspaces if is_workspace_role(w["role"])],
             }
 
     def complete_business_onboarding(
@@ -992,7 +994,7 @@ class BaselineService:
                 """,
                 (workspace_id, actor_id),
             ).fetchone()
-            if not row or row["revoked_at"] is not None:
+            if not row or row["revoked_at"] is not None or not is_workspace_role(row["role"]):
                 return None
             return str(row["role"])
 
@@ -1008,14 +1010,14 @@ class BaselineService:
         with self._tx() as conn:
             rows = conn.execute(
                 """
-                SELECT w.* FROM workspaces w
+                SELECT w.*, m.role AS membership_role FROM workspaces w
                 JOIN workspace_memberships m ON m.workspace_id = w.workspace_id
                 WHERE m.actor_id = ? AND m.revoked_at IS NULL
                 ORDER BY w.created_at ASC
                 """,
                 (actor_id,),
             ).fetchall()
-            return [_row_to_workspace(r) for r in rows]
+            return [_row_to_workspace(r) for r in rows if is_workspace_role(r["membership_role"])]
 
     def create_workspace(
         self,
@@ -1041,10 +1043,10 @@ class BaselineService:
                     replayed = json.loads(existing["response_body"])
                     ws_id = replayed["workspace_id"]
                     mem = conn.execute(
-                        "SELECT revoked_at FROM workspace_memberships WHERE workspace_id = ? AND actor_id = ?",
+                        "SELECT role, revoked_at FROM workspace_memberships WHERE workspace_id = ? AND actor_id = ?",
                         (ws_id, actor),
                     ).fetchone()
-                    if not mem or mem["revoked_at"] is not None:
+                    if not mem or mem["revoked_at"] is not None or not is_workspace_role(mem["role"]):
                         raise DomainError(403, "forbidden_workspace", "Keanggotaan workspace telah dicabut.")
                     if existing["request_hash"] != req_hash:
                         raise DomainError(
@@ -1328,7 +1330,7 @@ class BaselineService:
             """,
             (workspace_id, actor_id),
         ).fetchone()
-        if not ws or not membership or membership["revoked_at"] is not None:
+        if not ws or not membership or membership["revoked_at"] is not None or not is_workspace_role(membership["role"]):
             raise DomainError(
                 404,
                 "workspace_not_found",

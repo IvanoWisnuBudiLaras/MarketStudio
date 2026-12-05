@@ -253,6 +253,21 @@ class AdminAPITest(unittest.TestCase):
                             self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/{path}", headers=viewer_headers, json={}).status_code, 403)
                         service.revoke_membership(workspace_id, viewer["user_id"])
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=viewer_headers).status_code, 404)
+                        service.set_membership_role(workspace_id, viewer["user_id"], "unknown_role")
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/profile", headers=viewer_headers).status_code, 404)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=viewer_headers).status_code, 404)
+                        self.assertEqual(client.get("/v1/workspaces", headers=viewer_headers).json()["items"], [])
+                        self.assertEqual(client.get("/v1/auth/me", headers=viewer_headers).json()["item"]["workspaces"], [])
+                        self.assertIsNone(service.get_membership_role(workspace_id, viewer["user_id"]))
+                        self.assertIsNone(service.login_user({"email": viewer["email"], "password": "SandiKuat123!"})["workspace"])
+                        workspace_payload = {"name": "Uji replay", "business_type": "goods"}
+                        _, replay_workspace = service.create_workspace(workspace_payload, idempotency_key="unknown-role-test", actor=viewer["user_id"])
+                        service.set_membership_role(replay_workspace["workspace_id"], viewer["user_id"], "unknown_role")
+                        with self.assertRaises(DomainError) as denied_replay:
+                            service.create_workspace(workspace_payload, idempotency_key="unknown-role-test", actor=viewer["user_id"])
+                        self.assertEqual(denied_replay.exception.status_code, 403)
+
+
                         for feature in ("products.read", "products.write"):
                             update = client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji produk"})
                             self.assertEqual(update.status_code, 200)

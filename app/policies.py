@@ -33,6 +33,11 @@ CAPABILITIES = ("products.read", "products.write", "inventory.read", "finance.re
 BASELINE_USER_CAPABILITIES = ("products.read", "products.write", "inventory.read", "finance.read", "inventory.write", "transactions.create", "spreadsheet.read", "spreadsheet.write", "creative.read", "creative.write", "creative.generate", "ai.chat", "ai.review", "ai.tools.execute")
 
 
+def is_workspace_role(role: object) -> bool:
+    """Unknown membership roles cannot confer workspace access."""
+    return isinstance(role, str) and role.strip().lower() in _MEMBER_ROLES
+
+
 def allows_workspace_capability(role: str | None, capability: str, entitlement: bool | None = None) -> bool:
     """Deny unknown capabilities/roles and explicit denials after membership verification.
 
