@@ -117,9 +117,12 @@ export default function Studio({
 
   const [session, setSession] = useState<SessionState>();
   useEffect(() => {
-    if (session && (window.location.pathname === "/login" || window.location.pathname === "/register")) {
-      window.location.replace("/app");
-    }
+    if (!session || !["/login", "/register"].includes(window.location.pathname)) return;
+    let active = true;
+    api<{ item: { global_role?: string } }>("auth/session", session.token)
+      .then((response) => { if (active) window.location.replace(response.item.global_role === "SUPER_ADMIN" ? "/admin" : "/app"); })
+      .catch(() => { if (active) window.location.replace("/app"); });
+    return () => { active = false; };
   }, [session]);
   const [pendingOnboarding, setPendingOnboarding] = useState<{ actor_id: string; businessName: string } | null>(null);
   const [ready, setReady] = useState(false);
@@ -230,11 +233,16 @@ export default function Studio({
           has_workspace?: boolean;
           pending_business_name?: string | null;
           full_name?: string;
+          global_role?: string;
         };
       }>("auth/session")
         .then((res) => {
           if (!mounted) return;
-          if (res.item.has_workspace === false && res.item.actor_id.startsWith("usr_")) {
+          if (res.item.global_role === "SUPER_ADMIN" && ["/login", "/register"].includes(window.location.pathname)) {
+            window.location.replace("/admin");
+            return;
+          }
+          if (res.item.has_workspace === false && res.item.actor_id.startsWith("usr_") && res.item.global_role !== "SUPER_ADMIN") {
             setPendingOnboarding({
               actor_id: res.item.actor_id,
               businessName: res.item.pending_business_name ?? "",

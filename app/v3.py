@@ -555,6 +555,7 @@ def auth_verify_email(request: Request, data: dict = Depends(payload)):
 @app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password", "remember_me"))
 def auth_login(request: Request, data: dict = Depends(payload)):
     result = request.app.state.service.login_user(data)
+    result["global_role"] = request.app.state.service.get_global_role(result["user_id"])
     if result.get("workspace") is None:
         pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
         if pending_bname:

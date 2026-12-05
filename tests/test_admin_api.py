@@ -31,6 +31,9 @@ class AdminAPITest(unittest.TestCase):
                         allowed = client.get("/v1/admin/overview", headers={"Authorization": f"Bearer {admin_token}"})
                         self.assertEqual(allowed.status_code, 200)
                         self.assertEqual(allowed.json()["item"]["users"], 2)
+                        login = client.post("/v1/auth/login", json={"email": admin["email"], "password": "SandiKuat123!"})
+                        self.assertEqual(login.status_code, 200)
+                        self.assertEqual(login.json()["item"]["global_role"], "SUPER_ADMIN")
                     finally:
                         client.close()
             finally:

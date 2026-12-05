@@ -104,13 +104,14 @@ export function AuthOnboardingModal({
         item: {
           actor_id: string;
           full_name: string;
+          global_role?: string;
           pending_business_name?: string | null;
           workspace: { workspace_id: string; name: string } | null;
         };
       }>("auth/login", "", { email, password, remember_me: rememberMe });
 
       const item = res.item;
-      if (!item.workspace) {
+      if (!item.workspace && item.global_role !== "SUPER_ADMIN") {
         setCurrentActorId(item.actor_id);
         if (item.pending_business_name) setBusinessName(item.pending_business_name);
         setMode("onboarding");
