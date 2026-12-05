@@ -1391,9 +1391,9 @@ class BaselineService:
             (workspace_id, operation, idempotency_key, req_hash, status_code, json.dumps(result), created_at),
         )
 
-    def _offering_read_scope_tx(self, conn: Any, workspace_id: str, actor_id: str | None) -> tuple[bool, bool]:
+    def _offering_read_scope_tx(self, conn: Any, workspace_id: str, actor_id: str | None) -> tuple[bool, bool, bool]:
         allowed = []
-        for capability in ("finance.read", "inventory.read"):
+        for capability in ("finance.read", "inventory.read", "products.read"):
             try:
                 self._assert_workspace_capability_tx(conn, workspace_id, actor_id, capability)
                 allowed.append(True)
@@ -1401,11 +1401,13 @@ class BaselineService:
                 if exc.code != "feature_forbidden":
                     raise
                 allowed.append(False)
-        return allowed[0], allowed[1]
+        return allowed[0], allowed[1], allowed[2]
 
     @staticmethod
-    def _visible_offering(item: dict[str, Any], scope: tuple[bool, bool]) -> dict[str, Any]:
-        finance, inventory = scope
+    def _visible_offering(item: dict[str, Any], scope: tuple[bool, bool, bool]) -> dict[str, Any]:
+        finance, inventory, products = scope
+        if not products:
+            return {key: item[key] for key in ("offering_id", "workspace_id", "is_archived", "status") if key in item}
         result = dict(item)
         if not inventory:
             result["qty_on_hand"] = None
@@ -1418,7 +1420,9 @@ class BaselineService:
         return result
 
     @staticmethod
-    def _visible_pricing_decision(item: dict[str, Any], scope: tuple[bool, bool]) -> dict[str, Any]:
+    def _visible_pricing_decision(item: dict[str, Any], scope: tuple[bool, bool, bool]) -> dict[str, Any]:
+        if not scope[2]:
+            return {key: item[key] for key in ("decision_id", "workspace_id", "offering_id") if key in item}
         result = dict(item)
         if not all(scope):
             for key in ("unit_cost_idr", "margin_idr", "margin_pct"):
@@ -1766,7 +1770,7 @@ class BaselineService:
             return [self._visible_pricing_decision(dict(r), scope) for r in rows]
 
     @staticmethod
-    def _visible_purchase(item: dict[str, Any], scope: tuple[bool, bool]) -> dict[str, Any]:
+    def _visible_purchase(item: dict[str, Any], scope: tuple[bool, bool, bool]) -> dict[str, Any]:
         result = dict(item)
         if not scope[0]:
             result["total_cost_idr"] = None
@@ -1914,7 +1918,7 @@ class BaselineService:
             return 201, self._visible_purchase(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     @staticmethod
-    def _visible_sale(item: dict[str, Any], scope: tuple[bool, bool]) -> dict[str, Any]:
+    def _visible_sale(item: dict[str, Any], scope: tuple[bool, bool, bool]) -> dict[str, Any]:
         if all(scope):
             return item
         result = dict(item)
@@ -1925,6 +1929,8 @@ class BaselineService:
         if not scope[0]:
             result["total_revenue_idr"] = None
             result["lines"] = [{**line, "revenue_idr": None} for line in result["lines"]]
+        if not scope[2]:
+            result["lines"] = [{**line, "offering_type": None} for line in result["lines"]]
         return result
 
     def create_sale(
