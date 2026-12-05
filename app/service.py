@@ -1129,6 +1129,14 @@ class BaselineService:
             workspace_count = conn.execute("SELECT COUNT(*) AS total FROM workspaces").fetchone()["total"]
         return {"users": int(user_count), "active_accounts": int(active_count), "workspaces": int(workspace_count)}
 
+    def get_admin_system_health(self, user_id: str) -> dict[str, Any]:
+        with self._tx() as conn:
+            role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (user_id,)).fetchone()
+            if not role or role["global_role"] != "SUPER_ADMIN":
+                raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
+            conn.execute("SELECT 1 AS healthy").fetchone()
+        return {"backend": "reachable", "database": "reachable", "checked_at": _utc_now(), "worker_monitoring": "not_configured", "provider_monitoring": "not_configured"}
+
     def list_admin_users(self, actor_id: str, search: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
         if len(search) > 120 or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
             raise DomainError(422, "validation_error", "Parameter pencarian tidak valid.")

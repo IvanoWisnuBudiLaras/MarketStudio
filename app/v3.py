@@ -591,6 +591,13 @@ def admin_overview(request: Request, principal: str = Depends(actor)):
     return reply(request, 200, item=request.app.state.service.get_admin_overview(principal))
 
 
+@app.get("/v1/admin/system", response_model=Item)
+def admin_system_health(request: Request, principal: str = Depends(actor)):
+    item = request.app.state.service.get_admin_system_health(principal)
+    item["public_ai"] = "disabled" if is_public_mode() or _is_production(request) else "not_public"
+    return reply(request, 200, item=item)
+
+
 @app.get("/v1/admin/users", response_model=Item)
 def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0, principal: str = Depends(actor)):
     return reply(request, 200, item=request.app.state.service.list_admin_users(principal, q, limit, offset))
