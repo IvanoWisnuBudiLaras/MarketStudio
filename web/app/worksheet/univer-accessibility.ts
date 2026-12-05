@@ -16,9 +16,26 @@ export function labelUniverControls(host: HTMLElement): () => void {
         input.setAttribute("aria-label", "Nama sel");
       }
     });
+    // Univer renders the name-box popover trigger as an anchor without href.
+    // Give it button semantics and keyboard activation while retaining the
+    // original trigger and its live expanded state.
+    host.querySelectorAll<HTMLElement>('[data-u-comp="defined-name"] a[data-slot="popover-trigger"]').forEach((trigger) => {
+      trigger.setAttribute("role", "button");
+      trigger.setAttribute("tabindex", "0");
+      trigger.setAttribute("aria-label", "Daftar nama sel");
+    });
   };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const trigger = event.target;
+    if (!(trigger instanceof HTMLElement) || !trigger.matches('[data-u-comp="defined-name"] a[data-slot="popover-trigger"]')) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      trigger.click();
+    }
+  };
+  host.addEventListener("keydown", onKeyDown);
   const observer = new MutationObserver(update);
   observer.observe(host, { childList: true, subtree: true });
   update();
-  return () => observer.disconnect();
+  return () => { observer.disconnect(); host.removeEventListener("keydown", onKeyDown); };
 }
