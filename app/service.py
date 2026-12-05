@@ -1200,6 +1200,23 @@ class BaselineService:
             rows = conn.execute(f"SELECT event_id, workspace_id, actor, action, entity_type, entity_id, created_at FROM audit_events{where} ORDER BY created_at DESC, event_id DESC LIMIT ? OFFSET ?", (*values, limit, offset)).fetchall()
             return {"items": [{"event_id": row["event_id"], "workspace_id": row["workspace_id"], "actor": row["actor"], "action": row["action"], "entity_type": row["entity_type"], "entity_id": row["entity_id"], "created_at": str(row["created_at"])} for row in rows], "total": int(total), "limit": limit, "offset": offset}
 
+    def list_admin_workspaces(self, actor_id: str, search: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        if len(search) > 120 or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+            raise DomainError(422, "validation_error", "Parameter pencarian tidak valid.")
+        query = "%" + search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self._tx() as conn:
+            role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (actor_id,)).fetchone()
+            if not role or role["global_role"] != "SUPER_ADMIN":
+                raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
+            where = "(LOWER(w.name) LIKE ? ESCAPE '\\' OR LOWER(w.workspace_id) LIKE ? ESCAPE '\\')"
+            total = conn.execute(f"SELECT COUNT(*) AS total FROM workspaces w WHERE {where}", (query, query)).fetchone()["total"]
+            rows = conn.execute(f"""SELECT w.workspace_id, w.name, w.business_type, w.created_at,
+                (SELECT MIN(m.actor_id) FROM workspace_memberships m WHERE m.workspace_id = w.workspace_id AND m.role = 'owner' AND m.revoked_at IS NULL) AS owner_id,
+                (SELECT COUNT(*) FROM workspace_memberships m WHERE m.workspace_id = w.workspace_id AND m.revoked_at IS NULL) AS member_count
+                FROM workspaces w WHERE {where} ORDER BY w.created_at DESC, w.workspace_id LIMIT ? OFFSET ?""", (query, query, limit, offset)).fetchall()
+            items = [{"workspace_id": row["workspace_id"], "name": row["name"], "business_type": row["business_type"], "owner_id": row["owner_id"], "member_count": int(row["member_count"]), "created_at": str(row["created_at"])} for row in rows]
+            return {"items": items, "total": int(total), "limit": limit, "offset": offset}
+
     def provision_super_admin(self, user_id: str) -> dict[str, str]:
         """Promote one verified active user using an operator-controlled database connection."""
         if not isinstance(user_id, str) or not user_id.startswith("usr_"):
