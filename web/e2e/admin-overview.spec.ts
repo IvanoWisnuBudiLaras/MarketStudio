@@ -71,6 +71,9 @@ test("provisioned administrator reaches protected overview without a workspace",
     await page.getByRole("button", { name: "Filter", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "peristiwa audit" })).toBeVisible();
     await expect(page.getByText("security.entitlement_updated").first()).toBeVisible();
+    await page.getByLabel("Mulai", { exact: true }).fill("2100-01-01T00:00");
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "0 peristiwa audit" })).toBeVisible();
     await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("button", { name: "Keluar" }).click();
     await expect(page).toHaveURL(`${origin}/login`);

@@ -1182,9 +1182,23 @@ class BaselineService:
             values = {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
             return {"user_id": user_id, "items": [{"feature": key, "enabled": values.get(key)} for key in CAPABILITIES]}
 
-    def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
+    def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "") -> dict[str, Any]:
         if any(len(value) > 120 for value in (user, workspace, action)) or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
             raise DomainError(422, "validation_error", "Parameter filter tidak valid.")
+        times = []
+        for value in (from_time, to_time):
+            if not value:
+                times.append(None)
+                continue
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if parsed.tzinfo is None or parsed.utcoffset() is None:
+                    raise ValueError
+                times.append(parsed.astimezone(timezone.utc))
+            except (ValueError, OverflowError):
+                raise DomainError(422, "validation_error", "Waktu filter harus ISO-8601 dengan zona waktu.") from None
+        if times[0] and times[1] and times[0] > times[1]:
+            raise DomainError(422, "validation_error", "Awal waktu harus sebelum akhir waktu.")
         with self._tx() as conn:
             role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (actor_id,)).fetchone()
             if not role or role["global_role"] != "SUPER_ADMIN":
@@ -1195,6 +1209,10 @@ class BaselineService:
                 if value.strip():
                     conditions.append(f"{column} = ?")
                     values.append(value.strip())
+            for operator, value in ((">=", times[0]), ("<=", times[1])):
+                if value is not None:
+                    conditions.append(f"created_at {operator} ?")
+                    values.append(value.isoformat())
             where = " WHERE " + " AND ".join(conditions) if conditions else ""
             total = conn.execute(f"SELECT COUNT(*) AS total FROM audit_events{where}", values).fetchone()["total"]
             rows = conn.execute(f"SELECT event_id, workspace_id, actor, action, entity_type, entity_id, created_at FROM audit_events{where} ORDER BY created_at DESC, event_id DESC LIMIT ? OFFSET ?", (*values, limit, offset)).fetchall()
