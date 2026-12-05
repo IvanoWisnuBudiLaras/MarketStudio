@@ -595,6 +595,7 @@ def admin_overview(request: Request, principal: str = Depends(actor)):
 def admin_system_health(request: Request, principal: str = Depends(actor)):
     item = request.app.state.service.get_admin_system_health(principal)
     item["public_ai"] = "disabled" if is_public_mode() or _is_production(request) else "not_public"
+    item["registration_mode"] = getattr(request.app.state, "registration_mode", "open")
     return reply(request, 200, item=item)
 
 

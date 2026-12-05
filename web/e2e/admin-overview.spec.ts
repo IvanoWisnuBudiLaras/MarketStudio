@@ -80,6 +80,11 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByText("Lingkungan nonpublik")).toBeVisible();
     await expect(page.getByText("Not configured", { exact: true })).toBeVisible();
     await page.getByRole("link", { name: "Overview" }).click();
+    await page.getByRole("link", { name: "Pengaturan Sistem" }).click();
+    await expect(page.getByRole("heading", { name: "Pengaturan Sistem" })).toBeVisible();
+    await expect(page.getByText("Registrasi", { exact: true })).toBeVisible();
+    await expect(page.getByText("Pengaturan ini dibaca dari konfigurasi server dan tidak dapat diubah melalui halaman ini.")).toBeVisible();
+    await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("link", { name: "Log Center" }).click();
     await page.getByLabel("Aksi", { exact: true }).fill("security.entitlement_updated");
     await page.getByRole("button", { name: "Filter", exact: true }).click();

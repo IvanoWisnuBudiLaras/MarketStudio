@@ -43,6 +43,7 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(system.status_code, 200)
                         self.assertEqual(system.json()["item"]["database"], "reachable")
                         self.assertEqual(system.json()["item"]["provider_monitoring"], "not_configured")
+                        self.assertIn(system.json()["item"]["registration_mode"], {"open", "closed", "trial"})
                         listed_workspaces = client.get("/v1/admin/workspaces?q=Ruang", headers={"Authorization": f"Bearer {admin_token}"})
                         self.assertEqual(listed_workspaces.status_code, 200)
                         self.assertEqual(listed_workspaces.json()["item"]["items"][0]["owner_id"], user["user_id"])
