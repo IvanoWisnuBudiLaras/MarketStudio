@@ -7,6 +7,6 @@
 - [ ] Security regression dan handoff review independen.
 - [ ] Final integration tests dan seluruh release gate; merge/deploy hanya setelah lulus.
 
-Hak baca keuangan dan persediaan: laporan, batch stok, proyeksi workbook, simulasi dan tool terkait diperiksa; proyeksi lain masih tertunda. Migrasi `0016` lulus pengujian PostgreSQL 17 terisolasi; belum diterapkan ke production.
+Hak baca keuangan dan persediaan: laporan, batch stok, proyeksi workbook, simulasi dan tool terkait diperiksa; proyeksi lain masih tertunda. Daftar dan perubahan produk menyamarkan biaya, margin, dan stok sesuai hak baca, termasuk replay idempotensi; respons transaksi dan resource lain masih harus ditutup. Migrasi `0016` lulus pengujian PostgreSQL 17 terisolasi; belum diterapkan ke production.
 
-Checkpoint: `c8626fb` (batch berikutnya sedang dikerjakan). Worker dan scheduler production ditunda.
+Checkpoint: `3808220` (batch berikutnya sedang dikerjakan). Worker dan scheduler production ditunda.

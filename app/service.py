@@ -1371,6 +1371,41 @@ class BaselineService:
             (workspace_id, operation, idempotency_key, req_hash, status_code, json.dumps(result), created_at),
         )
 
+    def _offering_read_scope_tx(self, conn: Any, workspace_id: str, actor_id: str | None) -> tuple[bool, bool]:
+        allowed = []
+        for capability in ("finance.read", "inventory.read"):
+            try:
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, capability)
+                allowed.append(True)
+            except DomainError as exc:
+                if exc.code != "feature_forbidden":
+                    raise
+                allowed.append(False)
+        return allowed[0], allowed[1]
+
+    @staticmethod
+    def _visible_offering(item: dict[str, Any], scope: tuple[bool, bool]) -> dict[str, Any]:
+        finance, inventory = scope
+        result = dict(item)
+        if not inventory:
+            result["qty_on_hand"] = None
+        if not finance or not inventory:
+            for key in ("inventory_value_idr", "wa_unit_cost_idr", "unit_cost_idr", "margin_idr", "margin_pct"):
+                result[key] = None
+            result.update(cost_status="restricted", cost_source="restricted", cost_source_label="Akses dibatasi")
+        if not finance:
+            result["service_cost_idr"] = None
+        return result
+
+    @staticmethod
+    def _visible_pricing_decision(item: dict[str, Any], scope: tuple[bool, bool]) -> dict[str, Any]:
+        result = dict(item)
+        if not all(scope):
+            for key in ("unit_cost_idr", "margin_idr", "margin_pct"):
+                result[key] = None
+            result["cost_status"] = "restricted"
+        return result
+
     def list_offerings(
         self,
         workspace_id: str,
@@ -1394,7 +1429,8 @@ class BaselineService:
                 query += " AND o.is_archived = TRUE"
             query += " ORDER BY o.created_at ASC"
             rows = conn.execute(query, tuple(params)).fetchall()
-            return [_row_to_offering(r) for r in rows]
+            scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+            return [self._visible_offering(_row_to_offering(r), scope) for r in rows]
 
     def get_offering(
         self,
@@ -1417,7 +1453,7 @@ class BaselineService:
             ).fetchone()
             if not row:
                 raise DomainError(404, "offering_not_found", "Offering tidak ditemukan pada workspace ini.")
-            return _row_to_offering(row)
+            return self._visible_offering(_row_to_offering(row), self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def create_offering(
         self,
@@ -1436,7 +1472,9 @@ class BaselineService:
 
             replay = self._check_idempotency(conn, workspace_id, "create_offering", idempotency_key, req_hash)
             if replay:
-                return replay
+                status, item = replay
+                scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+                return status, self._visible_offering(item, scope)
 
             offering_id = f"off_{uuid.uuid4().hex[:12]}"
             created_at = _utc_now()
@@ -1480,7 +1518,7 @@ class BaselineService:
             self._save_idempotency(
                 conn, workspace_id, "create_offering", idempotency_key, req_hash, 201, result, created_at
             )
-            return 201, result
+            return 201, self._visible_offering(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def archive_offering(
         self,
@@ -1521,7 +1559,7 @@ class BaselineService:
             ).fetchone()
             result = _row_to_offering(updated_row)
             _record_audit(conn, workspace_id, actor, "offering.archived", "offering", offering_id, {**result, "reason": reason.strip()})
-            return result
+            return self._visible_offering(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def unarchive_offering(
         self,
@@ -1561,7 +1599,7 @@ class BaselineService:
             ).fetchone()
             result = _row_to_offering(updated_row)
             _record_audit(conn, workspace_id, actor, "offering.unarchived", "offering", offering_id, {**result, "reason": reason.strip()})
-            return result
+            return self._visible_offering(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def save_pricing_decision(
         self,
@@ -1579,7 +1617,9 @@ class BaselineService:
             req_hash = _hash_payload(payload)
             replay = self._check_idempotency(conn, workspace_id, f"pricing_{offering_id}", idempotency_key, req_hash)
             if replay:
-                return replay
+                status, item = replay
+                scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+                return status, {"decision": self._visible_pricing_decision(item["decision"], scope), "offering": self._visible_offering(item["offering"], scope)}
 
             row = conn.execute(
                 """
@@ -1682,7 +1722,8 @@ class BaselineService:
             self._save_idempotency(
                 conn, workspace_id, f"pricing_{offering_id}", idempotency_key, req_hash, 200, result, created_at
             )
-            return 200, result
+            scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+            return 200, {"decision": self._visible_pricing_decision(decision_dict, scope), "offering": self._visible_offering(offering_dict, scope)}
 
     def list_pricing_decisions(
         self,
@@ -1701,7 +1742,8 @@ class BaselineService:
                 """,
                 (workspace_id, offering_id),
             ).fetchall()
-            return [dict(r) for r in rows]
+            scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+            return [self._visible_pricing_decision(dict(r), scope) for r in rows]
 
     def create_purchase(
         self,

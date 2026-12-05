@@ -111,10 +111,33 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(service_offering.status_code, 201)
                         service_id = service_offering.json()["item"]["offering_id"]
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/sales", headers=user_headers, json={"lines": [{"offering_id": service_id, "qty": "1", "total_price_idr": 1000}]}).status_code, 201)
+                        pricing_url = f"/v1/workspaces/{workspace_id}/offerings/{service_id}/pricing"
+                        pricing_headers = {**user_headers, "Idempotency-Key": "pricing-replay-test"}
+                        pricing_payload = {"new_price_idr": 1500, "service_cost_idr": 500}
+                        priced = client.post(pricing_url, headers=pricing_headers, json=pricing_payload)
+                        self.assertEqual(priced.status_code, 200)
+                        self.assertEqual(priced.json()["item"]["offering"]["unit_cost_idr"], 500)
                         for feature in ("finance.read", "inventory.read"):
                             self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji pembatasan baca"}).status_code, 200)
                             for path in ("reports/daily", "reports/range", "inventory/batches"):
                                 self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/{path}", headers=user_headers).status_code, 403)
+                            replayed = client.post(pricing_url, headers=pricing_headers, json=pricing_payload)
+                            self.assertEqual(replayed.status_code, 200)
+                            self.assertIsNone(replayed.json()["item"]["offering"]["unit_cost_idr"])
+                            self.assertIsNone(replayed.json()["item"]["decision"]["unit_cost_idr"])
+                            visible_products = client.get(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers)
+                            self.assertEqual(visible_products.status_code, 200)
+                            visible_offering = next(item for item in visible_products.json()["items"] if item["offering_id"] == offering_id)
+                            self.assertIsNone(visible_offering["unit_cost_idr"])
+                            self.assertIsNone(visible_offering["inventory_value_idr"])
+                            self.assertIsNone(visible_offering["margin_idr"])
+                            self.assertEqual(visible_offering["cost_status"], "restricted")
+                            if feature == "inventory.read":
+                                self.assertIsNone(visible_offering["qty_on_hand"])
+                            archived = client.post(f"/v1/workspaces/{workspace_id}/offerings/{offering_id}/archive", headers=user_headers, json={"reason": "Uji akses"})
+                            self.assertEqual(archived.status_code, 200)
+                            self.assertIsNone(archived.json()["item"]["unit_cost_idr"])
+                            self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/offerings/{offering_id}/unarchive", headers=user_headers, json={"reason": "Pulihkan"}).status_code, 200)
                             workbook = client.get(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers)
                             self.assertEqual(workbook.status_code, 200)
                             self.assertFalse(next(sheet for sheet in workbook.json()["item"]["linked_sheets"] if sheet["id"] == "ringkasan")["materialized"])

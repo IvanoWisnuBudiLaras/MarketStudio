@@ -10,7 +10,7 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 | `GET,POST /v1/workspaces` | Sesi; daftar berdasarkan membership | Belum ada entitlement pembuatan workspace |
 | `GET,PUT /v1/workspaces/{id}/profile` | Membership; perubahan hanya owner | Belum ada entitlement profil |
 | `GET /v1/workspaces/{id}/capabilities` | Membership | Mengembalikan hanya capability yang sudah diimplementasikan |
-| `GET /v1/workspaces/{id}/offerings` | `products.read` | Data produk juga dapat muncul di laporan; entitlement belum menutup seluruh proyeksi |
+| `GET /v1/workspaces/{id}/offerings` | `products.read` | Biaya, margin dan kuantitas disamarkan sesuai `finance.read` dan `inventory.read`; proyeksi lain belum lengkap |
 | `POST /v1/workspaces/{id}/offerings` dan `/{offering_id}/{pricing,archive,unarchive}` | `products.write`, membership, validasi resource | Hak produk belum menutup seluruh data turunan di endpoint lain |
 | `POST /v1/workspaces/{id}/purchases` | `transactions.create` dan `inventory.write` dalam transaksi | Entitlement baca persediaan belum tersedia |
 | `POST /v1/workspaces/{id}/sales` | `transactions.create`; `inventory.write` untuk baris stok | Belum ada entitlement baca transaksi |
@@ -37,4 +37,4 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 
 Tool lain ditolak. Server HTTP lama `app/server.py` juga mengekspos operasi produk, transaksi, laporan, simulasi, benchmark, Creative dan katalog; operasi domain memakai service yang sama, tetapi pemeriksaan capability pada route khusus transport tetap harus diverifikasi saat setiap celah ditutup. Public catalog lama adalah route token publik yang terpisah. Jangan menyatakan seluruh resource terlindungi entitlement sebelum celah di atas ditutup dan diuji lintas transport.
 
-`finance.read` dan `inventory.read` belum menutup seluruh proyeksi: respons perubahan transaksi, katalog produk, dan jalur lain masih harus ditelaah sebelum hak baca dinyatakan lengkap. Migrasi `0016` belum diterapkan pada production.
+`finance.read` dan `inventory.read` belum menutup seluruh proyeksi: respons perubahan transaksi, katalog publik, dan jalur lain masih harus ditelaah sebelum hak baca dinyatakan lengkap. Migrasi `0016` belum diterapkan pada production.

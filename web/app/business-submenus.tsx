@@ -887,7 +887,10 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                     : undefined;
                   let badgeLabel = "Aman";
                   let badgeTone: "ok" | "warn" | "danger" = "ok";
-                  if (qtyNum <= 0) {
+                  if (item.qty_on_hand == null) {
+                    badgeLabel = "Akses dibatasi";
+                    badgeTone = "warn";
+                  } else if (qtyNum <= 0) {
                     badgeLabel = "Habis";
                     badgeTone = "danger";
                   } else if (expBatch?.expiry_status === "expired") {
@@ -909,7 +912,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                       <div className="flex items-center gap-2 shrink-0">
                         <span className={`status-pill ${badgeTone}`}>{badgeLabel}</span>
                         <span className="text-xs font-bold tabular-nums">
-                          {qtyNum.toLocaleString("id-ID")} {item.unit}
+                          {item.qty_on_hand == null ? "—" : `${qtyNum.toLocaleString("id-ID")} ${item.unit}`}
                         </span>
                       </div>
                     </li>
@@ -1162,14 +1165,14 @@ export function ProdukSubmenuView({
                       {idr(o.unit_price_idr)}/{o.unit}
                     </td>
                     <td className="tabular-nums">
-                      {o.unit_cost_idr !== null ? `${idr(o.unit_cost_idr)}/${o.unit}` : "Belum dinilai"}
+                      {o.cost_status === "restricted" ? "Akses dibatasi" : o.unit_cost_idr != null ? `${idr(o.unit_cost_idr)}/${o.unit}` : "Belum dinilai"}
                     </td>
                     <td className="tabular-nums">
                       {o.margin_pct !== null && o.margin_pct !== undefined ? `${o.margin_pct}%` : "—"}
                     </td>
                     <td className="tabular-nums">
                       {o.requires_stock_movement
-                        ? `${Number(o.qty_on_hand ?? 0).toLocaleString("id-ID")} ${o.unit}`
+                        ? o.qty_on_hand == null ? "Akses dibatasi" : `${Number(o.qty_on_hand).toLocaleString("id-ID")} ${o.unit}`
                         : "Non-stok"}
                     </td>
                     <td>
@@ -1300,14 +1303,14 @@ export function ProdukSubmenuView({
               <div className="flex items-center justify-between py-1 border-b border-[var(--border)]">
                 <span className="text-[var(--text-muted)]">Biaya Satuan (WA)</span>
                 <span className="font-semibold tabular-nums">
-                  {detailOffering.unit_cost_idr !== null ? `${idr(detailOffering.unit_cost_idr)}/${detailOffering.unit}` : "Belum dinilai"}
+                  {detailOffering.cost_status === "restricted" ? "Akses dibatasi" : detailOffering.unit_cost_idr != null ? `${idr(detailOffering.unit_cost_idr)}/${detailOffering.unit}` : "Belum dinilai"}
                 </span>
               </div>
               <div className="flex items-center justify-between py-1">
                 <span className="text-[var(--text-muted)]">Stok</span>
                 <span className="font-semibold tabular-nums">
                   {detailOffering.requires_stock_movement
-                    ? `${Number(detailOffering.qty_on_hand ?? 0).toLocaleString("id-ID")} ${detailOffering.unit}`
+                    ? detailOffering.qty_on_hand == null ? "Akses dibatasi" : `${Number(detailOffering.qty_on_hand).toLocaleString("id-ID")} ${detailOffering.unit}`
                     : "Non-stok"}
                 </span>
               </div>

@@ -32,7 +32,7 @@ export type Offering = {
   inventory_value_idr?: number | null;
   margin_idr?: number | null;
   margin_pct?: number | null;
-  cost_status?: "known" | "unknown";
+  cost_status?: "known" | "unknown" | "restricted";
   cost_source_label?: string;
   requires_stock_movement: boolean;
   is_archived?: boolean;

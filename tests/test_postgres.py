@@ -405,6 +405,28 @@ class PostgresIntegrationTest(unittest.TestCase):
         finally:
             svc.close()
 
+    def test_offering_redaction_after_finance_access_revoked(self) -> None:
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Akses", email="redaction@example.test", password="SandiAman123!")
+            uid = user["user_id"]
+            _, workspace = svc.create_workspace({"name": "Uji", "business_type": "services"}, actor=uid)
+            wid = workspace["workspace_id"]
+            _, offering = svc.create_offering(wid, uid, {"name": "Servis", "offering_type": "service", "unit": "kali", "unit_price_idr": 1000, "service_cost_idr": 400})
+            oid = offering["offering_id"]
+            self.assertEqual(offering["unit_cost_idr"], 400)
+            _, price = svc.save_pricing_decision(wid, oid, uid, {"new_price_idr": 1500}, idempotency_key="price")
+            self.assertEqual(price["decision"]["unit_cost_idr"], 400)
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, uid, "finance.read"))
+            self.assertIsNone(svc.list_offerings(wid, uid)[0]["unit_cost_idr"])
+            self.assertIsNone(svc.get_offering(wid, oid, uid)["service_cost_idr"])
+            _, replay = svc.save_pricing_decision(wid, oid, uid, {"new_price_idr": 1500}, idempotency_key="price")
+            self.assertIsNone(replay["decision"]["unit_cost_idr"])
+            self.assertIsNone(replay["offering"]["margin_idr"])
+        finally:
+            svc.close()
+
     def test_finance_inventory_baseline_preserves_explicit_denial(self) -> None:
         self._stop_server()
         rollback_migrations(self.pg_url, to_version="0015")
