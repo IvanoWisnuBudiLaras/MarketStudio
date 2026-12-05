@@ -110,6 +110,21 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(update.status_code, 200)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/sales", headers=user_headers, json={}).status_code, 403)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/purchases", headers=user_headers, json={}).status_code, 403)
+                        update = client.put(entitlement_url, headers=admin_headers, json={"feature": "spreadsheet.write", "enabled": False, "reason": "Uji spreadsheet"})
+                        self.assertEqual(update.status_code, 200)
+                        read_only = client.get(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers)
+                        self.assertFalse(read_only.json()["item"]["can_edit"])
+                        self.assertEqual(client.put(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers, json={}).status_code, 403)
+                        update = client.put(entitlement_url, headers=admin_headers, json={"feature": "spreadsheet.read", "enabled": False, "reason": "Uji baca"})
+                        self.assertEqual(update.status_code, 200)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers).status_code, 403)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/worksheet", headers=user_headers).status_code, 403)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/worksheet/export", headers=user_headers, json={}).status_code, 403)
+                        update = client.put(entitlement_url, headers=admin_headers, json={"feature": "spreadsheet.write", "enabled": True, "reason": "Uji dependensi"})
+                        self.assertEqual(update.status_code, 200)
+                        effective = client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=user_headers).json()["item"]
+                        self.assertFalse(effective["spreadsheet.write"])
+                        self.assertEqual(client.put(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers, json={}).status_code, 403)
                         from app.chat_9router import _execute_authorized_tool
                         with self.assertRaises(DomainError) as blocked:
                             _execute_authorized_tool(service, workspace_id, user["user_id"], "get_daily_business_snapshot", "{}")

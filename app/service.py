@@ -1103,7 +1103,10 @@ class BaselineService:
             # Development identities do not have user records and cannot exist in production.
             if not user_id.startswith("usr_") and not _is_production_env():
                 entitlements = {capability: True for capability in BASELINE_USER_CAPABILITIES}
-            return {capability: allows_workspace_capability(role, capability, entitlements.get(capability)) for capability in CAPABILITIES}
+            capabilities = {capability: allows_workspace_capability(role, capability, entitlements.get(capability)) for capability in CAPABILITIES}
+            if not capabilities.get("spreadsheet.read", False):
+                capabilities["spreadsheet.write"] = False
+            return capabilities
 
     def require_workspace_capability(self, workspace_id: str, user_id: str, capability: str) -> None:
         capabilities = self.get_workspace_capabilities(workspace_id, user_id)

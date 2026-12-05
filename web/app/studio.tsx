@@ -546,7 +546,7 @@ export default function Studio({
           </div>
 
           {/* 3. Spreadsheet Studio (single NavLink, no submenu) */}
-          <div className="sidebar-group">
+          {workspaceCapabilities?.["spreadsheet.read"] && <div className="sidebar-group">
             <Link
               href="/worksheet"
               aria-label="Spreadsheet Studio"
@@ -560,7 +560,7 @@ export default function Studio({
                 <span className="sidebar-label">Spreadsheet Studio</span>
               </span>
             </Link>
-          </div>
+          </div>}
 
           {/* 4. Creative Studio */}
           <div className="sidebar-group">
@@ -853,6 +853,10 @@ export default function Studio({
                 Kembali ke Business Studio
               </Link>
             </Panel>
+          ) : isWorksheet && workspace && !workspaceCapabilities ? (
+            <p role="status">Memeriksa akses lembar kerja…</p>
+          ) : isWorksheet && workspace && !workspaceCapabilities?.["spreadsheet.read"] ? (
+            <Panel title="Akses lembar kerja tidak tersedia"><p role="status">Akun ini tidak memiliki akses ke lembar kerja.</p></Panel>
           ) : !workspace && activeStudio === "settings" ? (
             <PengaturanView
               profile={null}
@@ -951,13 +955,13 @@ export default function Studio({
                     setCreativeSub(s.id);
                   },
                 })),
-                {
+                ...(workspaceCapabilities?.["spreadsheet.read"] ? [{
                   key: "wks",
                   label: "Spreadsheet Studio → Lembar Kerja",
                   run: () => {
                     window.location.href = "/worksheet";
                   },
-                },
+                }] : []),
                 {
                   key: "set",
                   label: "Pengaturan → Tema & Kapabilitas Usaha",

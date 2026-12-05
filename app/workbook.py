@@ -790,7 +790,7 @@ def register_workbook_routes(
         service = request.app.state.service
         date_param = parse_qs(request.url.query).get("date", [None])[0]
         with service._tx() as conn:
-            role = service._assert_workspace_access(conn, workspace_id, principal)
+            role = service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
             row = conn.execute(
                 "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
                 (workspace_id,),
@@ -808,7 +808,7 @@ def register_workbook_routes(
                 "linked_sheets": build_linked_sheets_metadata(report, offerings),
                 "linked_projections_status": "partial",
                 "revision": revision,
-                "can_edit": role == "owner",
+                "can_edit": role == "owner" and capabilities.get("spreadsheet.write", False),
             },
         )
 
@@ -833,6 +833,8 @@ def register_workbook_routes(
                     "forbidden",
                     "Hanya pemilik ruang kerja yang dapat menyimpan workbook.",
                 )
+            service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
+            service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.write")
             expected_revision, _, encoded = validate_workbook_payload(data)
             row = conn.execute(
                 "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",

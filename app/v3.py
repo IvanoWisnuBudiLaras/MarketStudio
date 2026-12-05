@@ -1449,14 +1449,15 @@ def validate_worksheet(data: dict) -> tuple[int, str]:
 def load_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor)):
     service = request.app.state.service
     with service._tx() as conn:
-        role = service._assert_workspace_access(conn, workspace_id, principal)
+        role = service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
         row = conn.execute(
             "SELECT cells_json, revision FROM v3_worksheets WHERE workspace_id = ?", (workspace_id,)
         ).fetchone()
+    capabilities = service.get_workspace_capabilities(workspace_id, principal)
     return reply(request, 200, item={
         "cells": json.loads(row["cells_json"]) if row else {},
         "revision": row["revision"] if row else 0,
-        "can_edit": role == "owner",
+        "can_edit": role == "owner" and capabilities.get("spreadsheet.write", False),
     })
 
 
@@ -1468,6 +1469,8 @@ def save_worksheet(request: Request, workspace_id: str, principal: str = Depends
     with service._tx(immediate=True) as conn:
         if service._assert_workspace_access(conn, workspace_id, principal) != "owner":
             raise DomainError(403, "forbidden", "Hanya pemilik ruang kerja yang dapat menyimpan lembar kerja.")
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.write")
         expected_revision, cells = validate_worksheet(data)
         row = conn.execute(
             "SELECT cells_json, revision FROM v3_worksheets WHERE workspace_id = ?", (workspace_id,)
@@ -1496,7 +1499,7 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
 
     service = request.app.state.service
     with service._tx() as conn:
-        service._assert_workspace_access(conn, workspace_id, principal)
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
 
     snapshot = data.get("snapshot") if isinstance(data, dict) else None
     sheets_map = snapshot.get("sheets") if isinstance(snapshot, dict) else None
