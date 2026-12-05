@@ -24,6 +24,19 @@ export function labelUniverControls(host: HTMLElement): () => void {
       trigger.setAttribute("tabindex", "0");
       trigger.setAttribute("aria-label", "Daftar nama sel");
     });
+    // The native border popover puts its live state on a non-focusable div;
+    // its child is the actual keyboard-operable button. Transfer the state
+    // whenever React updates the wrapper, without changing its event handlers.
+    host.querySelectorAll<HTMLElement>('[data-u-command="sheet.command.set-border-basic"] > [data-slot="popover-trigger"]').forEach((wrapper) => {
+      const button = wrapper.querySelector<HTMLButtonElement>('button');
+      if (!button) return;
+      for (const name of ["aria-haspopup", "aria-expanded", "aria-controls"]) {
+        const value = wrapper.getAttribute(name);
+        if (value === null) continue;
+        if (button.getAttribute(name) !== value) button.setAttribute(name, value);
+        wrapper.removeAttribute(name);
+      }
+    });
   };
   const onKeyDown = (event: KeyboardEvent) => {
     const trigger = event.target;
@@ -35,7 +48,7 @@ export function labelUniverControls(host: HTMLElement): () => void {
   };
   host.addEventListener("keydown", onKeyDown);
   const observer = new MutationObserver(update);
-  observer.observe(host, { childList: true, subtree: true });
+  observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-haspopup", "aria-expanded", "aria-controls"] });
   update();
   return () => { observer.disconnect(); host.removeEventListener("keydown", onKeyDown); };
 }
