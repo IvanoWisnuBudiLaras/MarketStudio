@@ -119,6 +119,8 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByText("AI belum tersedia pada lingkungan ini.")).toBeVisible();
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
     await expect(page.getByRole("group", { name: "Submenu Business Studio" }).getByRole("button", { name: "Produk & Jasa" })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Submenu Business Studio" }).getByRole("button", { name: "Pembelian", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Submenu Business Studio" }).getByRole("button", { name: "Persediaan", exact: true })).toHaveCount(0);
     await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
     await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
     await page.getByRole("button", { name: "Keluar" }).click();
@@ -129,6 +131,8 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Spreadsheet Studio", exact: true })).toHaveCount(0);
     await page.getByRole("group", { name: "Submenu Business Studio" }).getByRole("button", { name: "Produk & Jasa" }).click();
+    await expect(page.getByRole("group", { name: "Submenu Business Studio" }).getByRole("button", { name: "Persediaan", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Submenu Business Studio" }).getByRole("button", { name: "Pembelian", exact: true })).toBeVisible();
     const productRow = page.getByRole("row").filter({ hasText: "Produk Terbatas" });
     await expect(productRow).toBeVisible();
     await expect(productRow.getByText("Akses dibatasi")).toHaveCount(2);

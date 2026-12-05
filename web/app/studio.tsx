@@ -145,6 +145,8 @@ export default function Studio({
   useEffect(() => {
     let active = true;
     setWorkspaceCapabilities(null);
+    setActiveProfile(null);
+    setActiveOfferings([]);
     if (session && selected) {
       api<{ item: Record<string, boolean> }>(`workspaces/${encodeURIComponent(selected)}/capabilities`, session.token)
         .then((response) => { if (active) setWorkspaceCapabilities(response.item); })
@@ -154,7 +156,11 @@ export default function Studio({
   }, [selected, session]);
 
   useEffect(() => {
-    if (workspaceCapabilities && !workspaceCapabilities["products.read"] && businessSub === "produk") setBusinessSub("ringkasan");
+    if (!workspaceCapabilities) return;
+    const productAccess = workspaceCapabilities["products.read"] === true;
+    const purchaseAccess = productAccess && workspaceCapabilities["transactions.create"] === true && workspaceCapabilities["inventory.write"] === true;
+    const inventoryAccess = productAccess && workspaceCapabilities["inventory.read"] === true && workspaceCapabilities["finance.read"] === true;
+    if ((businessSub === "produk" && !productAccess) || (businessSub === "pembelian" && !purchaseAccess) || (businessSub === "persediaan" && !inventoryAccess)) setBusinessSub("ringkasan");
   }, [workspaceCapabilities, businessSub]);
   useEffect(() => {
     if (workspaceCapabilities && !workspaceCapabilities["creative.read"] && activeStudio === "creative") setActiveStudio("business");
@@ -413,8 +419,8 @@ export default function Studio({
     : true;
   const visibleBusinessSubmenus = BUSINESS_SUBMENUS.filter((sub) => {
     if (sub.id === "produk" && workspaceCapabilities?.["products.read"] !== true) return false;
-    if (sub.id === "pembelian") return showPembelianSub;
-    if (sub.id === "persediaan") return showPersediaanSub;
+    if (sub.id === "pembelian") return showPembelianSub && workspaceCapabilities?.["products.read"] === true && workspaceCapabilities?.["transactions.create"] === true && workspaceCapabilities?.["inventory.write"] === true;
+    if (sub.id === "persediaan") return showPersediaanSub && workspaceCapabilities?.["products.read"] === true && workspaceCapabilities?.["inventory.read"] === true && workspaceCapabilities?.["finance.read"] === true;
     return true;
   });
 
@@ -971,7 +977,7 @@ export default function Studio({
                   label: "Pengaturan → Tema & Kapabilitas Usaha",
                   run: () => setActiveStudio("settings"),
                 },
-                ...(workspaceCapabilities?.["transactions.create"] ? [{
+                ...(workspaceCapabilities?.["transactions.create"] && workspaceCapabilities?.["products.read"] ? [{
                   key: "act-sale",
                   label: "Aksi Cepat → Catat Penjualan",
                   run: () => {
@@ -979,7 +985,7 @@ export default function Studio({
                     setBusinessSub("penjualan");
                   },
                 }] : []),
-                ...(showPembelianSub && workspaceCapabilities?.["transactions.create"] && workspaceCapabilities?.["inventory.write"]
+                ...(showPembelianSub && workspaceCapabilities?.["products.read"] && workspaceCapabilities?.["transactions.create"] && workspaceCapabilities?.["inventory.write"]
                   ? [
                       {
                         key: "act-buy",
@@ -991,7 +997,7 @@ export default function Studio({
                       },
                     ]
                   : []),
-                ...(workspaceCapabilities?.["products.write"] ? [{
+                ...(workspaceCapabilities?.["products.read"] && workspaceCapabilities?.["products.write"] ? [{
                   key: "act-add",
                   label: "Aksi Cepat → Tambah Produk / Jasa",
                   run: () => {
@@ -999,7 +1005,7 @@ export default function Studio({
                     setBusinessSub("produk");
                   },
                 }] : []),
-                ...activeOfferings.map((o) => ({
+                ...(workspaceCapabilities?.["products.read"] ? activeOfferings : []).map((o) => ({
                   key: `off-${o.offering_id}`,
                   label: `Katalog → ${o.name} (${idr(o.unit_price_idr)}/${o.unit})`,
                   run: () => {
