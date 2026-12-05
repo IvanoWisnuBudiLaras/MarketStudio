@@ -934,6 +934,18 @@ def _init_sqlite_db(db_path: str) -> str:
     with closing(sqlite3.connect(db_path, timeout=10.0)) as conn:
         conn.row_factory = sqlite3.Row
         conn.executescript(SCHEMA_SQL)
+        # ponytail: SQLite has one legacy entitlement baseline; add numbered
+        # migrations if future capabilities need separate upgrades.
+        from app.policies import BASELINE_USER_CAPABILITIES
+
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TABLE IF NOT EXISTS local_migration_markers (name TEXT PRIMARY KEY)")
+        marker = conn.execute("INSERT OR IGNORE INTO local_migration_markers (name) VALUES (?)", ("legacy_entitlement_baseline_v1",))
+        if marker.rowcount:
+            conn.executemany(
+                "INSERT OR IGNORE INTO user_feature_entitlements (user_id, feature_key, enabled) SELECT user_id, ?, 1 FROM users",
+                [(feature,) for feature in BASELINE_USER_CAPABILITIES],
+            )
         offering_cols = {r["name"] for r in conn.execute("PRAGMA table_info(offerings)")}
         if "description" not in offering_cols:
             conn.execute("ALTER TABLE offerings ADD COLUMN description TEXT NOT NULL DEFAULT ''")
