@@ -211,6 +211,16 @@ class AdminAPITest(unittest.TestCase):
                         self.assertNotIn("name", price_without_read.json()["item"]["offering"])
                         self.assertNotIn("previous_price_idr", price_without_read.json()["item"]["decision"])
                         self.assertIsNone(client.post(sale_url, headers=sale_headers, json=sale_payload).json()["item"]["lines"][0]["offering_type"])
+                        viewer = service.provision_admin_user(full_name="Viewer", email="viewer@example.test", password="SandiKuat123!")
+                        service.add_membership(workspace_id, viewer["user_id"], role="viewer")
+                        viewer_token = service.login_user({"email": viewer["email"], "password": "SandiKuat123!"})["token"]
+                        viewer_headers = {"Authorization": f"Bearer {viewer_token}", "X-Role": "owner"}
+                        for path in ("offerings", "reports/daily", "reports/range", "inventory/batches", "price-benchmarks/snapshots"):
+                            self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/{path}", headers=viewer_headers).status_code, 200)
+                        for path in ("offerings", "sales", "purchases", f"offerings/{offering_id}/archive", f"offerings/{offering_id}/pricing"):
+                            self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/{path}", headers=viewer_headers, json={}).status_code, 403)
+                        service.revoke_membership(workspace_id, viewer["user_id"])
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=viewer_headers).status_code, 404)
                         for feature in ("products.read", "products.write"):
                             update = client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji produk"})
                             self.assertEqual(update.status_code, 200)
