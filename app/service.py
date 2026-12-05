@@ -1212,8 +1212,8 @@ class BaselineService:
             return {"user_id": user_id, "items": [{"feature": key, "enabled": values.get(key)} for key in CAPABILITIES],
                     "memberships": [{"workspace_id": row["workspace_id"], "name": row["name"], "business_type": row["business_type"], "role": row["role"]} for row in memberships]}
 
-    def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "") -> dict[str, Any]:
-        if any(len(value) > 120 for value in (user, workspace, action)) or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+    def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", target_user: str = "") -> dict[str, Any]:
+        if any(len(value) > 120 for value in (user, workspace, action, target_user)) or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
             raise DomainError(422, "validation_error", "Parameter filter tidak valid.")
         times = []
         for value in (from_time, to_time):
@@ -1239,6 +1239,9 @@ class BaselineService:
                 if value.strip():
                     conditions.append(f"{column} = ?")
                     values.append(value.strip())
+            if target_user.strip():
+                conditions.append("entity_type = ? AND entity_id = ?")
+                values.extend(("user", target_user.strip()))
             for operator, value in ((">=", times[0]), ("<=", times[1])):
                 if value is not None:
                     conditions.append(f"created_at {operator} ?")

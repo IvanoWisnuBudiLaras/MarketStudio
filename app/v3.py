@@ -604,8 +604,8 @@ def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0,
 
 
 @app.get("/v1/admin/audit", response_model=Item)
-def admin_audit(request: Request, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", principal: str = Depends(actor)):
-    return reply(request, 200, item=request.app.state.service.list_admin_audit(principal, user, workspace, action, limit, offset, from_time, to_time))
+def admin_audit(request: Request, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", target_user: str = "", principal: str = Depends(actor)):
+    return reply(request, 200, item=request.app.state.service.list_admin_audit(principal, user, workspace, action, limit, offset, from_time, to_time, target_user))
 
 
 @app.get("/v1/admin/workspaces", response_model=Item)
