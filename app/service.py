@@ -1745,6 +1745,15 @@ class BaselineService:
             scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
             return [self._visible_pricing_decision(dict(r), scope) for r in rows]
 
+    @staticmethod
+    def _visible_purchase(item: dict[str, Any], scope: tuple[bool, bool]) -> dict[str, Any]:
+        result = dict(item)
+        if not scope[0]:
+            result["total_cost_idr"] = None
+        if not scope[1]:
+            result["qty"] = None
+        return result
+
     def create_purchase(
         self,
         workspace_id: str,
@@ -1764,7 +1773,8 @@ class BaselineService:
 
             replay = self._check_idempotency(conn, workspace_id, "create_purchase", idempotency_key, req_hash)
             if replay:
-                return replay
+                status, item = replay
+                return status, self._visible_purchase(item, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
             off = conn.execute(
                 "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
@@ -1881,7 +1891,21 @@ class BaselineService:
             self._save_idempotency(
                 conn, workspace_id, "create_purchase", idempotency_key, req_hash, 201, result, recorded_at
             )
-            return 201, result
+            return 201, self._visible_purchase(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
+
+    @staticmethod
+    def _visible_sale(item: dict[str, Any], scope: tuple[bool, bool]) -> dict[str, Any]:
+        if all(scope):
+            return item
+        result = dict(item)
+        for key in ("total_cogs_idr", "gross_profit_idr"):
+            result[key] = None
+        result["cogs_status"] = "restricted"
+        result["lines"] = [{**line, "cogs_idr": None, "cost_status": "restricted"} for line in item["lines"]]
+        if not scope[0]:
+            result["total_revenue_idr"] = None
+            result["lines"] = [{**line, "revenue_idr": None} for line in result["lines"]]
+        return result
 
     def create_sale(
         self,
@@ -1909,7 +1933,8 @@ class BaselineService:
 
             replay = self._check_idempotency(conn, workspace_id, "create_sale", idempotency_key, req_hash)
             if replay:
-                return replay
+                status, item = replay
+                return status, self._visible_sale(item, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
             occurred_at = _normalize_occurred_at(
                 payload.get("occurred_at"), provided=("occurred_at" in payload)
@@ -2157,7 +2182,7 @@ class BaselineService:
             if fault_injector is not None and fault_stage == "pre_commit":
                 fault_injector(conn)
 
-            return 201, result
+            return 201, self._visible_sale(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def get_daily_report(
         self,

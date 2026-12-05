@@ -111,16 +111,40 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(service_offering.status_code, 201)
                         service_id = service_offering.json()["item"]["offering_id"]
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/sales", headers=user_headers, json={"lines": [{"offering_id": service_id, "qty": "1", "total_price_idr": 1000}]}).status_code, 201)
+                        client.put(entitlement_url, headers=admin_headers, json={"feature": "inventory.write", "enabled": True, "reason": "Pulihkan stok"})
+                        purchase_url = f"/v1/workspaces/{workspace_id}/purchases"
+                        purchase_headers = {**user_headers, "Idempotency-Key": "purchase-replay-test"}
+                        purchase_payload = {"offering_id": offering_id, "qty": "2", "total_cost_idr": 800}
+                        purchase = client.post(purchase_url, headers=purchase_headers, json=purchase_payload)
+                        self.assertEqual(purchase.status_code, 201)
                         pricing_url = f"/v1/workspaces/{workspace_id}/offerings/{service_id}/pricing"
                         pricing_headers = {**user_headers, "Idempotency-Key": "pricing-replay-test"}
                         pricing_payload = {"new_price_idr": 1500, "service_cost_idr": 500}
                         priced = client.post(pricing_url, headers=pricing_headers, json=pricing_payload)
                         self.assertEqual(priced.status_code, 200)
                         self.assertEqual(priced.json()["item"]["offering"]["unit_cost_idr"], 500)
+                        sale_url = f"/v1/workspaces/{workspace_id}/sales"
+                        sale_headers = {**user_headers, "Idempotency-Key": "sale-replay-test"}
+                        sale_payload = {"lines": [{"offering_id": service_id, "qty": "1", "total_price_idr": 1500, "direct_cost_idr": 500}]}
+                        sale = client.post(sale_url, headers=sale_headers, json=sale_payload)
+                        self.assertEqual(sale.status_code, 201)
+                        self.assertEqual(sale.json()["item"]["total_cogs_idr"], 500)
                         for feature in ("finance.read", "inventory.read"):
                             self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji pembatasan baca"}).status_code, 200)
                             for path in ("reports/daily", "reports/range", "inventory/batches"):
                                 self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/{path}", headers=user_headers).status_code, 403)
+                            purchase_replay = client.post(purchase_url, headers=purchase_headers, json=purchase_payload)
+                            self.assertEqual(purchase_replay.status_code, 201)
+                            if feature == "finance.read":
+                                self.assertIsNone(purchase_replay.json()["item"]["total_cost_idr"])
+                            else:
+                                self.assertIsNone(purchase_replay.json()["item"]["qty"])
+                            sale_replay = client.post(sale_url, headers=sale_headers, json=sale_payload)
+                            self.assertEqual(sale_replay.status_code, 201)
+                            self.assertIsNone(sale_replay.json()["item"]["total_cogs_idr"])
+                            self.assertIsNone(sale_replay.json()["item"]["lines"][0]["cogs_idr"])
+                            if feature == "finance.read":
+                                self.assertIsNone(sale_replay.json()["item"]["total_revenue_idr"])
                             replayed = client.post(pricing_url, headers=pricing_headers, json=pricing_payload)
                             self.assertEqual(replayed.status_code, 200)
                             self.assertIsNone(replayed.json()["item"]["offering"]["unit_cost_idr"])

@@ -12,8 +12,8 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 | `GET /v1/workspaces/{id}/capabilities` | Membership | Mengembalikan hanya capability yang sudah diimplementasikan |
 | `GET /v1/workspaces/{id}/offerings` | `products.read` | Biaya, margin dan kuantitas disamarkan sesuai `finance.read` dan `inventory.read`; proyeksi lain belum lengkap |
 | `POST /v1/workspaces/{id}/offerings` dan `/{offering_id}/{pricing,archive,unarchive}` | `products.write`, membership, validasi resource | Hak produk belum menutup seluruh data turunan di endpoint lain |
-| `POST /v1/workspaces/{id}/purchases` | `transactions.create` dan `inventory.write` dalam transaksi | Entitlement baca persediaan belum tersedia |
-| `POST /v1/workspaces/{id}/sales` | `transactions.create`; `inventory.write` untuk baris stok | Belum ada entitlement baca transaksi |
+| `POST /v1/workspaces/{id}/purchases` | `transactions.create` dan `inventory.write` dalam transaksi | Respons kuantitas/biaya disamarkan sesuai hak baca |
+| `POST /v1/workspaces/{id}/sales` | `transactions.create`; `inventory.write` untuk baris stok | Respons nilai penjualan dan biaya disamarkan sesuai hak baca; entitlement baca transaksi khusus belum tersedia |
 | `GET /v1/workspaces/{id}/inventory/batches` | `inventory.read`, `finance.read`, `products.read`, membership | Respons memuat produk dan biaya |
 | `GET /v1/workspaces/{id}/reports/{daily,range}` | `finance.read`, `inventory.read`, `products.read`, membership | Respons memuat rincian keuangan, persediaan dan produk |
 | `POST /v1/workspaces/{id}/simulations`; `GET /price-benchmarks/snapshots`; `POST /price-benchmarks/compare` | Simulasi: `finance.read`; produk terpilih juga `products.read` dan `inventory.read`. Perbandingan: `products.read` | Snapshot benchmark umum masih memerlukan membership |
@@ -37,4 +37,4 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 
 Tool lain ditolak. Server HTTP lama `app/server.py` juga mengekspos operasi produk, transaksi, laporan, simulasi, benchmark, Creative dan katalog; operasi domain memakai service yang sama, tetapi pemeriksaan capability pada route khusus transport tetap harus diverifikasi saat setiap celah ditutup. Public catalog lama adalah route token publik yang terpisah. Jangan menyatakan seluruh resource terlindungi entitlement sebelum celah di atas ditutup dan diuji lintas transport.
 
-`finance.read` dan `inventory.read` belum menutup seluruh proyeksi: respons perubahan transaksi, katalog publik, dan jalur lain masih harus ditelaah sebelum hak baca dinyatakan lengkap. Migrasi `0016` belum diterapkan pada production.
+`finance.read` dan `inventory.read` belum menutup seluruh proyeksi: katalog publik dan jalur lain masih harus ditelaah sebelum hak baca dinyatakan lengkap. Migrasi `0016` belum diterapkan pada production.
