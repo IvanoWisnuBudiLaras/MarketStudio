@@ -1,11 +1,13 @@
 import tempfile
 import unittest
+import os
 from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from app.db import init_db
+from app.domain import DomainError
 from app.service import BaselineService
 from app.v3 import app
 
@@ -20,9 +22,14 @@ class AdminAPITest(unittest.TestCase):
                 admin = service.provision_admin_user(full_name="Admin", email="admin@example.test", password="SandiKuat123!")
                 user = service.provision_admin_user(full_name="User", email="user@example.test", password="SandiKuat123!")
                 service.provision_super_admin(admin["user_id"])
+                _, workspace = service.create_workspace({"name": "Ruang User", "business_type": "goods"}, actor=user["user_id"])
+                workspace_id = workspace["workspace_id"]
+                with service._tx() as conn:
+                    for feature in ("ai.chat", "ai.tools.execute", "creative.generate"):
+                        conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (user["user_id"], feature, 0))
                 admin_token = service.login_user({"email": admin["email"], "password": "SandiKuat123!"})["token"]
                 user_token = service.login_user({"email": user["email"], "password": "SandiKuat123!"})["token"]
-                with patch.object(app.state, "service", service, create=True), patch.object(app.state, "identities", {}, create=True), patch.object(app.state, "env_mode", "test", create=True):
+                with patch.dict(os.environ, {"MARKETSTUDIO_ENV": "test", "MARKETSTUDIO_PUBLIC_MODE": "0"}), patch.object(app.state, "service", service, create=True), patch.object(app.state, "identities", {}, create=True), patch.object(app.state, "env_mode", "test", create=True):
                     client = TestClient(app)
                     try:
                         self.assertEqual(client.get("/v1/admin/overview").status_code, 401)
@@ -31,6 +38,17 @@ class AdminAPITest(unittest.TestCase):
                         allowed = client.get("/v1/admin/overview", headers={"Authorization": f"Bearer {admin_token}"})
                         self.assertEqual(allowed.status_code, 200)
                         self.assertEqual(allowed.json()["item"]["users"], 2)
+                        user_headers = {"Authorization": f"Bearer {user_token}"}
+                        admin_headers = {"Authorization": f"Bearer {admin_token}"}
+                        capabilities = client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=user_headers)
+                        self.assertFalse(capabilities.json()["item"]["ai.chat"])
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=admin_headers).status_code, 404)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/chat/completions", headers=user_headers, json={"messages": []}).status_code, 403)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/images/generations", headers=user_headers, json={"prompt": "test"}).status_code, 403)
+                        from app.chat_9router import _execute_authorized_tool
+                        with self.assertRaises(DomainError) as blocked:
+                            _execute_authorized_tool(service, workspace_id, user["user_id"], "get_daily_business_snapshot", "{}")
+                        self.assertEqual(getattr(blocked.exception, "code", None), "feature_forbidden")
                         login = client.post("/v1/auth/login", json={"email": admin["email"], "password": "SandiKuat123!"})
                         self.assertEqual(login.status_code, 200)
                         self.assertEqual(login.json()["item"]["global_role"], "SUPER_ADMIN")

@@ -1087,6 +1087,20 @@ class BaselineService:
                 )
             return 201, result
 
+    def get_workspace_capabilities(self, workspace_id: str, user_id: str) -> dict[str, bool]:
+        from app.policies import CAPABILITIES, allows_workspace_capability
+
+        with self._tx() as conn:
+            role = self._assert_workspace_access(conn, workspace_id, user_id)
+            rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user_id,)).fetchall()
+            entitlements = {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
+            return {capability: allows_workspace_capability(role, capability, entitlements.get(capability)) for capability in CAPABILITIES}
+
+    def require_workspace_capability(self, workspace_id: str, user_id: str, capability: str) -> None:
+        capabilities = self.get_workspace_capabilities(workspace_id, user_id)
+        if not capabilities.get(capability, False):
+            raise DomainError(403, "feature_forbidden", "Fitur tidak diizinkan untuk akun ini.")
+
     def get_global_role(self, user_id: str) -> str:
         """Return the stored security role; accounts without an override remain USER."""
         if not isinstance(user_id, str) or not user_id.startswith("usr_"):

@@ -266,6 +266,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 if is_public_mode():
                     raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                 ws_id = m_ai_cfg.group(1)
+                self.service.require_workspace_capability(ws_id, actor_id, "ai.review")
                 item = self.service.get_ai_review_config(ws_id, actor_id=actor_id)
                 self._send_json(200, {"item": item, "request_id": request_id})
                 return
@@ -452,6 +453,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 if is_public_mode():
                     raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                 ws_id = m_ai_rev.group(1)
+                self.service.require_workspace_capability(ws_id, actor_id, "ai.review")
                 body = self._read_json_body()
                 item = self.service.run_daily_ai_review(ws_id, actor_id=actor_id, payload=body)
                 self._send_json(200, {"item": item, "request_id": request_id})
@@ -467,6 +469,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                     role = self.service._assert_workspace_access(conn, ws_id, actor_id)
                 if not is_transaction_write_permitted(role):
                     raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
+                self.service.require_workspace_capability(ws_id, actor_id, "creative.generate")
                 body = self._read_json_body()
                 item = generate_9router_image(body)
                 self._send_json(200, {"item": item, "request_id": request_id})
@@ -483,6 +486,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 else:
                     if is_public_mode():
                         raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+                    self.service.require_workspace_capability(ws_id, actor_id, "creative.generate")
                     item = self.service.generate_creative_image(ws_id, actor_id, asset_id, self._read_json_body())
                     self._send_json(201, {"item": item, "request_id": request_id})
                 return
@@ -495,6 +499,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 if is_public_mode() and body.get("mode", "ai") != "manual":
                     raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+                if body.get("mode", "ai") != "manual":
+                    self.service.require_workspace_capability(ws_id, actor_id, "creative.generate")
                 status, item = self.service.create_caption_draft(ws_id, actor_id, body, idem_key)
                 self._send_json(status, {"item": item, "request_id": request_id})
                 return

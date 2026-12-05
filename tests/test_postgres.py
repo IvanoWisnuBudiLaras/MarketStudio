@@ -1150,6 +1150,11 @@ class PostgresIntegrationTest(unittest.TestCase):
                 ws_status, ws = svc.create_workspace({"name": "Warung Native PG", "business_type": "goods"}, actor=reg["user_id"])
                 self.assertEqual(ws_status, 201)
                 ws_id = ws["workspace_id"]
+                with db_transaction(database_url=self.pg_url) as privileged:
+                    privileged.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (reg["user_id"], "ai.chat", False))
+                with self.assertRaises(DomainError) as disabled:
+                    svc.require_workspace_capability(ws_id, reg["user_id"], "ai.chat")
+                self.assertEqual(disabled.exception.code, "feature_forbidden")
                 off_status, off = svc.create_offering(
                     ws_id,
                     reg["user_id"],

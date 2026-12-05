@@ -861,6 +861,14 @@ def archive_offering(request: Request, workspace_id: str, offering_id: str, prin
     return reply(request, 200, item=result)
 
 
+@app.get("/v1/workspaces/{workspace_id}/capabilities", response_model=Item)
+def workspace_capabilities(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    capabilities = request.app.state.service.get_workspace_capabilities(workspace_id, principal)
+    if is_public_mode() or (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower() not in {"development", "test"}:
+        capabilities = {name: False for name in capabilities}
+    return reply(request, 200, item=capabilities)
+
+
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/unarchive", response_model=Item, status_code=200)
 def unarchive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     _require_write_role(request.app.state.service, workspace_id, principal)
@@ -1176,6 +1184,7 @@ def _require_local_ai() -> None:
 def create_caption_draft(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     if data.get("mode", "ai") != "manual":
         _require_local_ai()
+        request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.generate")
     _require_write_role(request.app.state.service, workspace_id, principal)
     status, result = request.app.state.service.create_caption_draft(
         workspace_id, principal, data, request.headers.get("idempotency-key")
@@ -1217,6 +1226,7 @@ def unpublish_catalog(request: Request, workspace_id: str, principal: str = Depe
           openapi_extra=body_schema("date", "stub_mode", "timeout_seconds"))
 def daily_ai_review(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     _require_local_ai()
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "ai.review")
     result = request.app.state.service.run_daily_ai_review(
         workspace_id, actor_id=principal, payload=data
     )
@@ -1226,6 +1236,7 @@ def daily_ai_review(request: Request, workspace_id: str, principal: str = Depend
 @app.get("/v1/workspaces/{workspace_id}/ai-review/config", response_model=Item)
 def ai_review_config(request: Request, workspace_id: str, principal: str = Depends(actor)):
     _require_local_ai()
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "ai.review")
     result = request.app.state.service.get_ai_review_config(
         workspace_id, actor_id=principal
     )
@@ -1252,6 +1263,7 @@ def generate_workspace_image(
 ):
     _require_local_ai()
     _require_write_role(request.app.state.service, workspace_id, principal)
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.generate")
     result = generate_9router_image(data)
     return reply(request, 200, item=result)
 
@@ -1280,6 +1292,7 @@ async def workspace_chat_completions(
     _require_local_ai()
     from app.chat_9router import check_chat_rate_limit
 
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "ai.chat")
     check_chat_rate_limit(principal)
     request_id = request.state.request_id
     service = request.app.state.service

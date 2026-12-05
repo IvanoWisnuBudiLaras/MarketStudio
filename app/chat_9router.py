@@ -417,6 +417,8 @@ def _execute_authorized_tool(
     if tool_name not in {"get_daily_business_snapshot", "simulate_offering_price"}:
         return {"error": "unsupported_tool", "message": "Tool tidak diizinkan."}, "error"
 
+    service.require_workspace_capability(workspace_id, principal, "ai.tools.execute")
+
     if not isinstance(raw_arguments, str) or len(raw_arguments) > MAX_TOOL_ARGS_CHARS:
         return {"error": "invalid_tool_arguments", "message": "Argumen tool melebihi batas ukuran."}, "error"
 
