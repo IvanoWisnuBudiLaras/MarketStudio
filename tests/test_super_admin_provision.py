@@ -19,9 +19,13 @@ class SuperAdminProvisionTest(unittest.TestCase):
                         conn.execute("INSERT INTO users (user_id, full_name, email, password_hash, is_email_verified, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)", (user_id, user_id, user_id + "@example.test", "test-hash", verified, "2026-01-01", "2026-01-01"))
                 with self.assertRaises(DomainError):
                     service.provision_super_admin("usr_unverified")
+                with self.assertRaises(DomainError) as forbidden:
+                    service.get_admin_overview("usr_second")
+                self.assertEqual(forbidden.exception.status_code, 403)
                 self.assertEqual(service.get_global_role("usr_first"), "USER")
                 self.assertEqual(service.provision_super_admin("usr_first")["global_role"], "SUPER_ADMIN")
                 self.assertEqual(service.get_global_role("usr_first"), "SUPER_ADMIN")
+                self.assertEqual(service.get_admin_overview("usr_first"), {"users": 3, "active_accounts": 3, "workspaces": 0})
                 self.assertEqual(service.provision_super_admin("usr_first")["global_role"], "SUPER_ADMIN")
                 with self.assertRaises(DomainError) as caught:
                     service.provision_super_admin("usr_second")

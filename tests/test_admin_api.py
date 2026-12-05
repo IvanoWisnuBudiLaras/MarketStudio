@@ -1,0 +1,37 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app.db import init_db
+from app.service import BaselineService
+from app.v3 import app
+
+
+class AdminAPITest(unittest.TestCase):
+    def test_overview_requires_actual_super_admin_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "admin.sqlite")
+            init_db(db_path=path)
+            service = BaselineService(path)
+            try:
+                admin = service.provision_admin_user(full_name="Admin", email="admin@example.test", password="SandiKuat123!")
+                user = service.provision_admin_user(full_name="User", email="user@example.test", password="SandiKuat123!")
+                service.provision_super_admin(admin["user_id"])
+                admin_token = service.login_user({"email": admin["email"], "password": "SandiKuat123!"})["token"]
+                user_token = service.login_user({"email": user["email"], "password": "SandiKuat123!"})["token"]
+                with patch.object(app.state, "service", service, create=True), patch.object(app.state, "identities", {}, create=True), patch.object(app.state, "env_mode", "test", create=True):
+                    client = TestClient(app)
+                    try:
+                        self.assertEqual(client.get("/v1/admin/overview").status_code, 401)
+                        denied = client.get("/v1/admin/overview", headers={"Authorization": f"Bearer {user_token}", "X-Role": "SUPER_ADMIN"})
+                        self.assertEqual(denied.status_code, 403)
+                        allowed = client.get("/v1/admin/overview", headers={"Authorization": f"Bearer {admin_token}"})
+                        self.assertEqual(allowed.status_code, 200)
+                        self.assertEqual(allowed.json()["item"]["users"], 2)
+                    finally:
+                        client.close()
+            finally:
+                service.close()

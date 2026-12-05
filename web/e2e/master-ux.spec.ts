@@ -69,6 +69,8 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await expect(page.getByRole("heading", { name: "Kelola usaha dalam satu ruang kerja." })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Empat Studio untuk usaha" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Masuk" }).first()).toHaveAttribute("href", "/login");
+    await page.goto(`${origin}/admin`);
+    await expect(page.getByRole("alert").filter({ hasText: "Masuk untuk mengakses administrasi." })).toBeVisible();
     await page.goto(`${origin}/register`);
     await expect(page.getByRole("heading", { name: "Daftar Akun Baru" })).toBeVisible();
     await page.goto(`${origin}/login`);

@@ -585,6 +585,11 @@ def auth_logout(request: Request):
     return response
 
 
+@app.get("/v1/admin/overview", response_model=Item)
+def admin_overview(request: Request, principal: str = Depends(actor)):
+    return reply(request, 200, item=request.app.state.service.get_admin_overview(principal))
+
+
 @app.get("/v1/auth/session", response_model=Item)
 def auth_session(request: Request, principal: str = Depends(actor)):
     service = request.app.state.service

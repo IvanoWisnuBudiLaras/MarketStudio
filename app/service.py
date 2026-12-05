@@ -1095,6 +1095,17 @@ class BaselineService:
             row = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (user_id,)).fetchone()
         return str(row["global_role"]) if row else "USER"
 
+    def get_admin_overview(self, user_id: str) -> dict[str, int]:
+        """Return actual aggregate counts only to the explicitly provisioned administrator."""
+        with self._tx() as conn:
+            role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (user_id,)).fetchone()
+            if not role or role["global_role"] != "SUPER_ADMIN":
+                raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
+            user_count = conn.execute("SELECT COUNT(*) AS total FROM users").fetchone()["total"]
+            active_count = conn.execute("SELECT COUNT(*) AS total FROM users WHERE status = 'active'").fetchone()["total"]
+            workspace_count = conn.execute("SELECT COUNT(*) AS total FROM workspaces").fetchone()["total"]
+        return {"users": int(user_count), "active_accounts": int(active_count), "workspaces": int(workspace_count)}
+
     def provision_super_admin(self, user_id: str) -> dict[str, str]:
         """Promote one verified active user using an operator-controlled database connection."""
         if not isinstance(user_id, str) or not user_id.startswith("usr_"):
