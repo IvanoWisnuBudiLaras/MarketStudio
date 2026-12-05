@@ -1,17 +1,21 @@
+import os
 import tempfile
 import unittest
-import os
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from app.db import init_db
 from app.domain import DomainError
 from app.service import BaselineService
-from app.v3 import app
+V3_AVAILABLE = find_spec("fastapi") is not None and find_spec("httpx") is not None
+if V3_AVAILABLE:
+    from fastapi.testclient import TestClient
+
+    from app.v3 import app
 
 
+@unittest.skipUnless(V3_AVAILABLE, "Install the v3 extra to run admin API tests.")
 class AdminAPITest(unittest.TestCase):
     def test_overview_requires_actual_super_admin_session(self):
         with tempfile.TemporaryDirectory() as directory:
