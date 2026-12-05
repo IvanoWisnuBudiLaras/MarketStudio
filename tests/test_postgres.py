@@ -313,6 +313,8 @@ class PostgresIntegrationTest(unittest.TestCase):
         svc.set_user_entitlement(first_id, second_id, "ai.chat", False, "Uji audit")
         audit = svc.list_admin_audit(first_id, user=first_id, action="security.entitlement_updated")
         self.assertEqual(audit["total"], 1)
+        self.assertEqual(svc.list_admin_audit(first_id, target_user=second_id, action="security.entitlement_updated")["total"], 1)
+        self.assertEqual(svc.list_admin_audit(first_id, target_user=first_id, action="security.entitlement_updated")["total"], 0)
         self.assertNotIn("payload_json", audit["items"][0])
         self.assertEqual(svc.list_admin_audit(first_id, from_time="2100-01-01T00:00:00Z")["total"], 0)
         with self.assertRaises(DomainError):
