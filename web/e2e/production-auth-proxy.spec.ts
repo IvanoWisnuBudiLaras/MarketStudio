@@ -233,7 +233,7 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     expect((await directRes.json()).code).toBe("proxy_auth_required");
 
     // 3. Browser UI on Vercel production mode: no dev login button, no auto-filled token
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
     await expect(page.getByRole("button", { name: /Masuk dengan identitas pengembang/ })).toHaveCount(0);
 
@@ -524,7 +524,7 @@ test("Closed registration mode (admin-only without SMTP): CLI admin provisioning
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
 
     // 1. UI shows closed-registration notice and hides Daftar / Lupa kata sandi / dev login
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
     await expect(page.getByTestId("closed-registration-notice")).toContainText("Mode akses terbatas (admin-only)");
     await expect(page.getByRole("button", { name: "Daftar", exact: true })).toHaveCount(0);

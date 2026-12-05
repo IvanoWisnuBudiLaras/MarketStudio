@@ -74,7 +74,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     }
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
     page.on("pageerror", error => errors.push(error.message));
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await login(page, "owner-test", owner);
     await expect(page.getByRole("heading", { name: "Ruang kerja", exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("business-empty-1440.png"), fullPage: true });
@@ -97,7 +97,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     expect(sql(db, "SELECT COUNT(*) FROM v3_worksheets")).toBe("[(0,)]");
     const openBusiness = async () => {
       await page.getByRole("link", { name: "Business Studio", exact: true }).click();
-      await expect(page).toHaveURL(`${origin}/`);
+      await expect(page).toHaveURL(`${origin}/app`);
     };
     await openBusiness();
     const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
@@ -303,7 +303,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
 
     const other = await browser.newPage();
     try {
-      await other.goto(origin);
+      await other.goto(`${origin}/app`);
       await login(other, "outsider-test", outsider);
       await expect(other.getByRole("button", { name: "Buat ruang kerja" })).toBeVisible();
       const result = await other.evaluate(async id => {
@@ -373,7 +373,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
       timeout: 30_000,
     }).toBe(200);
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await login(page, "owner-4f", secret);
     await page.getByLabel("Nama usaha").fill("Usaha Uji 4F");
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();

@@ -96,7 +96,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await login(page, "owner-wb", owner);
 
     await page.getByLabel("Nama usaha").fill("Toko Workbook");
@@ -358,7 +358,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     // Record another sale in Business Studio -> linked sheet and cross-sheet formula recalculate!
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
-    await expect(page).toHaveURL(`${origin}/`);
+    await expect(page).toHaveURL(`${origin}/app`);
     await bizSub.getByRole("button", { name: "Penjualan" }).click();
     await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
     const sale2Dialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
@@ -656,7 +656,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     const otherPage = await browser.newPage();
     try {
-      await otherPage.goto(origin);
+      await otherPage.goto(`${origin}/app`);
       await login(otherPage, "outsider-wb", outsider);
       const isolated = await otherPage.evaluate(async (wsId) => {
         const stored = JSON.parse(sessionStorage.getItem("marketstudio.session") ?? "{}");

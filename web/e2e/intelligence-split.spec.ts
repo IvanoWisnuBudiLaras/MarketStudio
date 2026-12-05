@@ -108,7 +108,7 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await registerAndOnboard(page, {
       fullName: "Split Tester",
       businessName: "Toko Satu",

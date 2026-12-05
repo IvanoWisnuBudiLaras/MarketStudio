@@ -116,6 +116,11 @@ export default function Studio({
   const { resolvedMode, setMode } = useTheme();
 
   const [session, setSession] = useState<SessionState>();
+  useEffect(() => {
+    if (session && (window.location.pathname === "/login" || window.location.pathname === "/register")) {
+      window.location.replace("/app");
+    }
+  }, [session]);
   const [pendingOnboarding, setPendingOnboarding] = useState<{ actor_id: string; businessName: string } | null>(null);
   const [ready, setReady] = useState(false);
   const [sessionError, setSessionError] = useState("");
@@ -446,7 +451,7 @@ export default function Studio({
           {/* 1. Business Studio */}
           <div className="sidebar-group">
             <Link
-              href="/"
+              href="/app"
               aria-label="Business Studio"
               aria-current={!isWorksheet && activeStudio === "business" ? "page" : undefined}
               className={`nav-link ${!isWorksheet && activeStudio === "business" ? "active-studio" : ""}`}
@@ -501,7 +506,7 @@ export default function Studio({
               className={`nav-link ${activeStudio === "intelligence" ? "active-studio" : ""}`}
               onClick={() => {
                 if (isWorksheet) {
-                  window.location.href = "/#intelligence";
+                  window.location.href = "/app#intelligence";
                   return;
                 }
                 setActiveStudio("intelligence");
@@ -541,7 +546,7 @@ export default function Studio({
               className={`nav-link ${activeStudio === "creative" ? "active-studio" : ""}`}
               onClick={() => {
                 if (isWorksheet) {
-                  window.location.href = "/#creative";
+                  window.location.href = "/app#creative";
                   return;
                 }
                 setActiveStudio("creative");
@@ -592,7 +597,7 @@ export default function Studio({
             aria-current={activeStudio === "settings" ? "page" : undefined}
             onClick={() => {
               if (isWorksheet) {
-                window.location.href = "/#pengaturan";
+                window.location.href = "/app#pengaturan";
                 return;
               }
               setActiveStudio("settings");
@@ -818,7 +823,7 @@ export default function Studio({
           {isWorksheet && workspaces?.length === 0 ? (
             <Panel title="Siapkan ruang kerja">
               <p className="mb-3 text-sm">Buat profil usaha di Business Studio untuk memakai lembar kerja.</p>
-              <Link className="text-link" href="/">
+              <Link className="text-link" href="/app">
                 <ArrowLeft size={16} aria-hidden />
                 Kembali ke Business Studio
               </Link>

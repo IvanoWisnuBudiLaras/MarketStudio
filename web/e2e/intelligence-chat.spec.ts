@@ -174,7 +174,7 @@ test("intelligence chat SSE: actual proxy + FastAPI, delta, accurate tool indica
     page.on("pageerror", (e) => errors.push(e.message));
 
     // 2. Register, verify, onboard real workspace & record 1 sale via UI
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await page.getByLabel("Nama Lengkap").fill("Sari Uji");
     await page.getByLabel("Nama Usaha").fill("Warung Uji SSE");

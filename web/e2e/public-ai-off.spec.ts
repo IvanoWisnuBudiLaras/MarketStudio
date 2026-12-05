@@ -70,7 +70,7 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
     await expect.poll(async () => (await fetch(`${upstream}/health`).catch(() => undefined))?.status).toBe(200);
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
     await expect(page.getByRole("button", { name: /Masuk dengan identitas pengembang/ })).toHaveCount(0);
 

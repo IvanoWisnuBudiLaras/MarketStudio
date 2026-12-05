@@ -146,7 +146,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
 
     // 1. Account A registers Workspace A1
     await registerAndOnboard(page, {
@@ -342,7 +342,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       };
     });
 
-    await heldPage.goto(origin);
+    await heldPage.goto(`${origin}/app`);
     await heldPage.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
     await heldPage.getByRole("button", { name: "Intelligence Studio" }).click();
     const heldPanel = heldPage.getByTestId("intelligence-chat-panel");
@@ -370,7 +370,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     // 5b. Two-tab cross-tab clear vs pending save in real Chromium IndexedDB
     const tab2 = await context.newPage();
     tab2.on("pageerror", (e) => errors.push(e.message));
-    await tab2.goto(origin);
+    await tab2.goto(`${origin}/app`);
     await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
     await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
     const tab2Panel = tab2.getByTestId("intelligence-chat-panel");
@@ -476,7 +476,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       };
     });
 
-    await resyncPage.goto(origin);
+    await resyncPage.goto(`${origin}/app`);
     await resyncPage.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
     await resyncPage.getByRole("button", { name: "Intelligence Studio" }).click();
     const resyncPanel = resyncPage.getByTestId("intelligence-chat-panel");
@@ -533,7 +533,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       });
     });
 
-    await errorPage.goto(origin);
+    await errorPage.goto(`${origin}/app`);
     await errorPage.getByRole("button", { name: "Intelligence Studio" }).click();
     const errPanel = errorPage.getByTestId("intelligence-chat-panel");
     await expect(errPanel.getByTestId("chat-storage-error")).toContainText("IndexedDB diblokir kebijakan browser");

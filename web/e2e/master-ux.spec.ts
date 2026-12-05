@@ -65,11 +65,15 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
 
+    await page.goto(origin);
+    await expect(page.getByRole("heading", { name: "Kelola usaha dalam satu ruang kerja." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Empat Studio untuk usaha" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Masuk" }).first()).toHaveAttribute("href", "/login");
     await page.goto(`${origin}/register`);
     await expect(page.getByRole("heading", { name: "Daftar Akun Baru" })).toBeVisible();
     await page.goto(`${origin}/login`);
     await expect(page.getByRole("button", { name: "Daftar", exact: true })).toBeVisible();
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await page.getByLabel("Nama Lengkap").fill("Ivano Wisnu");
     await page.getByLabel("Nama Usaha").fill("Bakso Suka Rasa");

@@ -198,7 +198,7 @@ test("creative studio: generate, regenerate, download, archive, restore and isol
     const unauthModelsRes = await fetch(`${origin}/api/models/image`);
     expect(unauthModelsRes.status).toBe(401);
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
 
     // Account A registers and opens Creative Studio
     await registerAndOnboard(page, {
