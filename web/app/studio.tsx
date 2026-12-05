@@ -884,6 +884,7 @@ export default function Studio({
                 canReadProducts={workspaceCapabilities?.["products.read"] === true}
                 canWriteProducts={workspaceCapabilities?.["products.write"] === true}
                 canCreateTransactions={workspaceCapabilities?.["transactions.create"] === true}
+                canWriteInventory={workspaceCapabilities?.["inventory.write"] === true}
                 onNavigateSubmenu={(sub) => {
                   setActiveStudio("business");
                   setBusinessSub(sub);
@@ -970,7 +971,7 @@ export default function Studio({
                     setBusinessSub("penjualan");
                   },
                 }] : []),
-                ...(showPembelianSub && workspaceCapabilities?.["transactions.create"]
+                ...(showPembelianSub && workspaceCapabilities?.["transactions.create"] && workspaceCapabilities?.["inventory.write"]
                   ? [
                       {
                         key: "act-buy",
@@ -1042,6 +1043,7 @@ function WorkspaceView({
   canReadProducts,
   canWriteProducts,
   canCreateTransactions,
+  canWriteInventory,
   onNavigateSubmenu,
   onNavigateStudio,
   onProfileSync,
@@ -1061,6 +1063,7 @@ function WorkspaceView({
   canReadProducts: boolean;
   canWriteProducts: boolean;
   canCreateTransactions: boolean;
+  canWriteInventory: boolean;
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
   onNavigateStudio: (studio: StudioId, sub?: string) => void;
   onProfileSync: (p: WorkspaceProfile | null) => void;
@@ -1301,7 +1304,7 @@ function WorkspaceView({
   if (businessSub === "pembelian") {
     return (
       <PembelianSubmenuView
-        canCreate={canCreateTransactions}
+        canCreate={canCreateTransactions && canWriteInventory}
         offerings={offerings}
         profile={profile}
         report={report}
@@ -1316,7 +1319,7 @@ function WorkspaceView({
     return (
       <PenjualanSubmenuView
         canCreate={canCreateTransactions}
-        offerings={offerings}
+        offerings={canWriteInventory ? offerings : offerings.filter((offering) => !offering.requires_stock_movement)}
         report={report}
         loadingReport={loadingReport}
         reportError={error}

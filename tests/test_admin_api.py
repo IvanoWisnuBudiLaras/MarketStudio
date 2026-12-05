@@ -86,6 +86,17 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=admin_headers).status_code, 404)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/chat/completions", headers=user_headers, json={"messages": []}).status_code, 403)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/images/generations", headers=user_headers, json={"prompt": "test"}).status_code, 403)
+                        offering = client.post(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers, json={"name": "Barang Uji", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 1000})
+                        self.assertEqual(offering.status_code, 201)
+                        offering_id = offering.json()["item"]["offering_id"]
+                        update = client.put(entitlement_url, headers=admin_headers, json={"feature": "inventory.write", "enabled": False, "reason": "Uji stok"})
+                        self.assertEqual(update.status_code, 200)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/purchases", headers=user_headers, json={}).status_code, 403)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/sales", headers=user_headers, json={"lines": [{"offering_id": offering_id, "qty": "1", "total_price_idr": 1000}]}).status_code, 403)
+                        service_offering = client.post(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers, json={"name": "Jasa Uji", "offering_type": "service", "unit": "kali", "unit_price_idr": 1000})
+                        self.assertEqual(service_offering.status_code, 201)
+                        service_id = service_offering.json()["item"]["offering_id"]
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/sales", headers=user_headers, json={"lines": [{"offering_id": service_id, "qty": "1", "total_price_idr": 1000}]}).status_code, 201)
                         for feature in ("products.read", "products.write"):
                             update = client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji produk"})
                             self.assertEqual(update.status_code, 200)

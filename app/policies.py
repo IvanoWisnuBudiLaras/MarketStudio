@@ -13,6 +13,7 @@ _MEMBER_ROLES = TRANSACTION_WRITE_ROLES | READ_ONLY_ROLES
 _CAPABILITY_ROLES = {
     "products.read": _MEMBER_ROLES,
     "products.write": TRANSACTION_WRITE_ROLES,
+    "inventory.write": TRANSACTION_WRITE_ROLES,
     "transactions.create": TRANSACTION_WRITE_ROLES,
     "transactions.write": TRANSACTION_WRITE_ROLES,
     "creative.generate": TRANSACTION_WRITE_ROLES,
@@ -20,10 +21,10 @@ _CAPABILITY_ROLES = {
     "ai.review": _MEMBER_ROLES,
     "ai.tools.execute": _MEMBER_ROLES,
 }
-CAPABILITIES = ("products.read", "products.write", "transactions.create", "creative.generate", "ai.chat", "ai.review", "ai.tools.execute")
+CAPABILITIES = ("products.read", "products.write", "inventory.write", "transactions.create", "creative.generate", "ai.chat", "ai.review", "ai.tools.execute")
 # Deliberate compatibility grants for existing/new accounts. New capabilities
 # must not be granted implicitly merely because they are added to the registry.
-BASELINE_USER_CAPABILITIES = ("products.read", "products.write", "transactions.create", "creative.generate", "ai.chat", "ai.review", "ai.tools.execute")
+BASELINE_USER_CAPABILITIES = ("products.read", "products.write", "inventory.write", "transactions.create", "creative.generate", "ai.chat", "ai.review", "ai.tools.execute")
 
 
 def allows_workspace_capability(role: str | None, capability: str, entitlement: bool | None = None) -> bool:

@@ -1114,7 +1114,7 @@ class BaselineService:
         from app.policies import BASELINE_USER_CAPABILITIES, allows_workspace_capability
 
         role = self._assert_workspace_access(conn, workspace_id, user_id)
-        if capability in {"products.write", "transactions.create"} and not is_transaction_write_permitted(role):
+        if capability in {"products.write", "transactions.create", "inventory.write"} and not is_transaction_write_permitted(role):
             message = "Akses ditolak: role ini tidak memiliki izin untuk mencatat transaksi." if capability == "transactions.create" else "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan."
             raise DomainError(403, "forbidden", message)
         row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user_id, capability)).fetchone()
@@ -1706,6 +1706,7 @@ class BaselineService:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "transactions.create")
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "inventory.write")
             validated = validate_purchase_input(payload)
             req_hash = _hash_payload(payload)
 
@@ -1897,6 +1898,7 @@ class BaselineService:
                 line_cost_status = "open"
 
                 if off["requires_stock_movement"]:
+                    self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "inventory.write")
                     if line.direct_cost_idr is not None:
                         raise DomainError(
                             422,
