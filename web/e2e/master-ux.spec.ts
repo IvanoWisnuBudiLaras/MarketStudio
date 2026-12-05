@@ -235,12 +235,20 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.getByRole("button", { name: "Simpan Pengaturan Adaptif" }).click();
     await expect(page.getByText(/Pengaturan kapabilitas adaptif berhasil disimpan/)).toBeVisible();
     await page.getByRole("button", { name: /Monochrome Coffee/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "ocean-blue");
+    await page.getByRole("button", { name: "Batalkan", exact: true }).click();
+    await expect(page.getByRole("button", { name: /Ocean Blue/ })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: /Monochrome Coffee/ }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "monochrome-coffee");
     await page.getByRole("button", { name: /Pastel Bloom/ }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "pastel-bloom");
     await page.getByRole("button", { name: /Ocean Blue/ }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "ocean-blue");
     await page.getByRole("button", { name: "Gelap", exact: true }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "dark");
 
     // Back to Ringkasan in Dark mode & capture screenshot

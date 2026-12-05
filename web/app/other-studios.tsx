@@ -805,6 +805,9 @@ export function PengaturanView({
   onCreateWorkspace: (data: FormData) => Promise<void>;
 }) {
   const { preset, mode, resolvedMode, setPreset, setMode } = useTheme();
+  const [draftPreset, setDraftPreset] = useState(preset);
+  const [draftMode, setDraftMode] = useState(mode);
+  useEffect(() => { setDraftPreset(preset); setDraftMode(mode); }, [preset, mode]);
   const [sector, setSector] = useState(profile?.sector ?? "F&B / Perdagangan");
   const [businessModel, setBusinessModel] = useState<"goods" | "service" | "hybrid">(profile?.business_model ?? "hybrid");
   const [hasProduction, setHasProduction] = useState(profile?.has_production ?? false);
@@ -884,8 +887,9 @@ export function PengaturanView({
                     <button
                       key={id}
                       type="button"
-                      className={`seg-btn ${mode === id ? "active" : ""}`}
-                      onClick={() => setMode(id)}
+                      className={`seg-btn ${draftMode === id ? "active" : ""}`}
+                      aria-pressed={draftMode === id}
+                      onClick={() => setDraftMode(id)}
                     >
                       <Icon size={13} aria-hidden /> {label}
                     </button>
@@ -897,14 +901,15 @@ export function PengaturanView({
                 <span className="text-xs font-semibold text-[var(--text-muted)] block mb-2">Preset Tema</span>
                 <div className="grid gap-3">
                   {THEME_PRESETS.map((p) => {
-                    const active = preset === p.id;
-                    const pal = resolvedMode === "dark" ? p.darkSwatches : p.swatches;
+                    const active = draftPreset === p.id;
+                    const pal = (draftMode === "system" ? resolvedMode : draftMode) === "dark" ? p.darkSwatches : p.swatches;
                     const [sidebarHex, primaryHex, canvasHex, surfaceHex, accentHex] = pal;
                     return (
                       <button
                         key={p.id}
                         type="button"
-                        onClick={() => setPreset(p.id)}
+                        onClick={() => setDraftPreset(p.id)}
+                        aria-pressed={active}
                         className={`!flex !items-center !justify-between gap-3 !text-left !p-3 rounded-xl border transition-all ${
                           active
                             ? "!bg-[var(--selected-bg)] !border-[var(--focus-ring)] ring-2 ring-[var(--focus-ring)]/25 !text-[var(--text-primary)]"
@@ -949,6 +954,11 @@ export function PengaturanView({
                     );
                   })}
                 </div>
+              </div>
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Tindakan tema">
+                <button type="button" onClick={() => { setPreset(draftPreset); setMode(draftMode); }} disabled={draftPreset === preset && draftMode === mode}>Terapkan tema</button>
+                <button type="button" onClick={() => { setDraftPreset(preset); setDraftMode(mode); }} disabled={draftPreset === preset && draftMode === mode}>Batalkan</button>
+                <button type="button" onClick={() => { setDraftPreset("ocean-blue"); setDraftMode("light"); }}>Reset pilihan</button>
               </div>
             </div>
           </Panel>
