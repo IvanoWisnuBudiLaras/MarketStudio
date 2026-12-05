@@ -3,8 +3,8 @@ import type { NextRequest } from "next/server";
 import { isLocalAiEnabled, isLocalDevMode, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
 const routes = {
-  GET: /^(?:admin\/(?:overview|users)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
-  PUT: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|profile)$/,
+  GET: /^(?:admin\/(?:overview|users(?:\/usr_[a-zA-Z0-9_-]+\/entitlements)?)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
+  PUT: /^(?:admin\/users\/usr_[a-zA-Z0-9_-]+\/entitlements|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|profile))$/,
   POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
 };
 const AI_ROUTES = {

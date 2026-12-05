@@ -50,6 +50,14 @@ test("provisioned administrator reaches protected overview without a workspace",
     await page.getByRole("link", { name: "Pengguna", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Pengguna dan Hak Akses" })).toBeVisible();
     await expect(page.getByText("a***@example.test")).toBeVisible();
+    await page.getByRole("button", { name: "Hak akses Demo Admin" }).click();
+    const entitlementEditor = page.getByRole("region", { name: "Hak akses Demo Admin" });
+    await expect(entitlementEditor.getByText("ai.chat: Tidak disetel")).toBeVisible();
+    await entitlementEditor.getByLabel("Alasan").fill("Uji akses browser");
+    await entitlementEditor.getByRole("button", { name: "Simpan hak akses" }).click();
+    await expect(entitlementEditor.getByText("Hak akses disimpan dan dicatat dalam audit.")).toBeVisible();
+    await expect(entitlementEditor.getByText("ai.chat: Ditolak")).toBeVisible();
+    await entitlementEditor.getByRole("button", { name: "Tutup" }).click();
     await page.getByLabel("Cari nama atau ID").fill("Tidak Ada");
     await page.getByRole("button", { name: "Cari", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "0 pengguna" })).toBeVisible();

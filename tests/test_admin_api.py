@@ -24,9 +24,6 @@ class AdminAPITest(unittest.TestCase):
                 service.provision_super_admin(admin["user_id"])
                 _, workspace = service.create_workspace({"name": "Ruang User", "business_type": "goods"}, actor=user["user_id"])
                 workspace_id = workspace["workspace_id"]
-                with service._tx() as conn:
-                    for feature in ("ai.chat", "ai.tools.execute", "creative.generate"):
-                        conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (user["user_id"], feature, 0))
                 admin_token = service.login_user({"email": admin["email"], "password": "SandiKuat123!"})["token"]
                 user_token = service.login_user({"email": user["email"], "password": "SandiKuat123!"})["token"]
                 with patch.dict(os.environ, {"MARKETSTUDIO_ENV": "test", "MARKETSTUDIO_PUBLIC_MODE": "0"}), patch.object(app.state, "service", service, create=True), patch.object(app.state, "identities", {}, create=True), patch.object(app.state, "env_mode", "test", create=True):
@@ -49,6 +46,16 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(client.get("/v1/admin/users?limit=51", headers={"Authorization": f"Bearer {admin_token}"}).status_code, 422)
                         user_headers = {"Authorization": f"Bearer {user_token}"}
                         admin_headers = {"Authorization": f"Bearer {admin_token}"}
+                        entitlement_url = f"/v1/admin/users/{user['user_id']}/entitlements"
+                        self.assertEqual(client.put(entitlement_url, headers=user_headers, json={"feature": "ai.chat", "enabled": False, "reason": "test"}).status_code, 403)
+                        self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "ai.chat", "enabled": False, "reason": " "}).status_code, 422)
+                        for feature in ("ai.chat", "ai.tools.execute", "creative.generate"):
+                            update = client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji kebijakan"})
+                            self.assertEqual(update.status_code, 200)
+                        with service._tx() as conn:
+                            events = conn.execute("SELECT payload_json FROM audit_events WHERE action = 'security.entitlement_updated' AND entity_id = ?", (user["user_id"],)).fetchall()
+                            self.assertEqual(len(events), 3)
+                            self.assertIn("Uji kebijakan", str(events[0]["payload_json"]))
                         capabilities = client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=user_headers)
                         self.assertFalse(capabilities.json()["item"]["ai.chat"])
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/capabilities", headers=admin_headers).status_code, 404)

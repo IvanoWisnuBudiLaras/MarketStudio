@@ -404,6 +404,13 @@ def grant_runtime_privileges(
                 cur.execute(f"GRANT SELECT ON TABLE {target_schema}.{tbl} TO {clean_role}")
                 cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.{tbl}")
                 cur.execute(f"CREATE POLICY {policy_name} ON {target_schema}.{tbl} FOR SELECT TO {clean_role} USING (true)")
+                if tbl == "user_feature_entitlements":
+                    cur.execute(f"GRANT INSERT, UPDATE ON TABLE {target_schema}.{tbl} TO {clean_role}")
+                    for operation in ("insert", "update"):
+                        policy = f"{policy_name}_{operation}"
+                        cur.execute(f"DROP POLICY IF EXISTS {policy} ON {target_schema}.{tbl}")
+                        predicate = "WITH CHECK (true)" if operation == "insert" else "USING (true) WITH CHECK (true)"
+                        cur.execute(f"CREATE POLICY {policy} ON {target_schema}.{tbl} FOR {operation.upper()} TO {clean_role} {predicate}")
                 granted.append(tbl)
             cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.schema_migrations",))
             mig_reg = cur.fetchone()

@@ -1142,6 +1142,37 @@ class BaselineService:
                 items.append({"user_id": row["user_id"], "full_name": row["full_name"], "email_masked": masked, "status": row["status"], "global_role": row["global_role"], "workspace_count": int(row["workspace_count"])})
             return {"items": items, "total": int(total), "limit": limit, "offset": offset}
 
+    def set_user_entitlement(self, actor_id: str, user_id: str, feature: Any, enabled: Any, reason: Any) -> dict[str, Any]:
+        from app.policies import CAPABILITIES
+
+        if feature not in CAPABILITIES or not isinstance(enabled, bool) or not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500:
+            raise DomainError(422, "validation_error", "Fitur, status, dan alasan wajib valid.")
+        with self._tx(immediate=True) as conn:
+            role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (actor_id,)).fetchone()
+            if not role or role["global_role"] != "SUPER_ADMIN":
+                raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
+            if not conn.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,)).fetchone():
+                raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
+            conn.acquire_write_lock(f"entitlement:{user_id}:{feature}")
+            previous = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user_id, feature)).fetchone()
+            old_value = bool(previous["enabled"]) if previous else None
+            conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, feature_key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at", (user_id, feature, enabled, _utc_now()))
+            _record_audit(conn, "system", actor_id, "security.entitlement_updated", "user", user_id, {"feature": feature, "previous": old_value, "enabled": enabled, "reason": reason.strip()})
+        return {"user_id": user_id, "feature": feature, "enabled": enabled}
+
+    def get_user_entitlements(self, actor_id: str, user_id: str) -> dict[str, Any]:
+        from app.policies import CAPABILITIES
+
+        with self._tx() as conn:
+            role = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (actor_id,)).fetchone()
+            if not role or role["global_role"] != "SUPER_ADMIN":
+                raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
+            if not conn.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,)).fetchone():
+                raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
+            rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user_id,)).fetchall()
+            values = {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
+            return {"user_id": user_id, "items": [{"feature": key, "enabled": values.get(key)} for key in CAPABILITIES]}
+
     def provision_super_admin(self, user_id: str) -> dict[str, str]:
         """Promote one verified active user using an operator-controlled database connection."""
         if not isinstance(user_id, str) or not user_id.startswith("usr_"):
