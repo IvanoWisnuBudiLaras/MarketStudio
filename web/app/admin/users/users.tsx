@@ -9,6 +9,7 @@ type Result = { items: User[]; total: number; limit: number; offset: number };
 
 function EntitlementEditor({ user, onClose }: { user: User; onClose: () => void }) {
   const [items, setItems] = useState<{ feature: string; enabled: boolean | null }[] | null>(null);
+  const [memberships, setMemberships] = useState<{ workspace_id: string; name: string; business_type: string; role: string }[]>([]);
   const [feature, setFeature] = useState("ai.chat");
   const [enabled, setEnabled] = useState("false");
   const [reason, setReason] = useState("");
@@ -19,7 +20,7 @@ function EntitlementEditor({ user, onClose }: { user: User; onClose: () => void 
   useEffect(() => {
     let active = true;
     setItems(null); setError("");
-    api<{ item: { items: { feature: string; enabled: boolean | null }[] } }>(`admin/users/${encodeURIComponent(user.user_id)}/entitlements`).then((response) => { if (active) setItems(response.item.items); }).catch(() => { if (active) setError("Hak akses tidak dapat dimuat."); });
+    api<{ item: { items: { feature: string; enabled: boolean | null }[]; memberships: { workspace_id: string; name: string; business_type: string; role: string }[] } }>(`admin/users/${encodeURIComponent(user.user_id)}/entitlements`).then((response) => { if (active) { setItems(response.item.items); setMemberships(response.item.memberships); } }).catch(() => { if (active) setError("Hak akses tidak dapat dimuat."); });
     return () => { active = false; };
   }, [user.user_id, revision]);
   async function save(event: FormEvent) {
@@ -32,7 +33,7 @@ function EntitlementEditor({ user, onClose }: { user: User; onClose: () => void 
     } catch { setError("Hak akses gagal disimpan. Periksa alasan dan coba lagi."); }
     finally { setBusy(false); }
   }
-  return <section aria-label={`Hak akses ${user.full_name}`} className="grid gap-2 rounded-md border border-[var(--border)] p-3"><div className="flex justify-between gap-2"><h2>Hak akses: {user.full_name}</h2><button type="button" onClick={onClose}>Tutup</button></div><p className="text-xs">Hak yang tidak disetel ditolak; aturan AI publik tetap berlaku.</p>{items ? <ul>{items.map((item) => <li key={item.feature}>{item.feature}: {item.enabled === null ? "Tidak disetel" : item.enabled ? "Diizinkan" : "Ditolak"}</li>)}</ul> : <p role="status">Memuat hak akses…</p>}{error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}<form onSubmit={save} className="grid gap-2"><label>Fitur<select value={feature} onChange={(event) => setFeature(event.target.value)}>{(items ?? []).map((item) => <option key={item.feature} value={item.feature}>{item.feature}</option>)}</select></label><label>Keputusan<select value={enabled} onChange={(event) => setEnabled(event.target.value)}><option value="false">Tolak</option><option value="true">Izinkan</option></select></label><label>Alasan<input value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={500} /></label><button type="submit" disabled={busy || !items || !reason.trim()}>{busy ? "Menyimpan…" : "Simpan hak akses"}</button></form></section>;
+  return <section aria-label={`Hak akses ${user.full_name}`} className="grid gap-2 rounded-md border border-[var(--border)] p-3"><div className="flex justify-between gap-2"><h2>Hak akses: {user.full_name}</h2><button type="button" onClick={onClose}>Tutup</button></div><h3>Workspace aktif</h3>{items && (memberships.length ? <ul>{memberships.map((membership) => <li key={membership.workspace_id}>{membership.name} ({membership.workspace_id}) — {membership.business_type}, {membership.role}</li>)}</ul> : <p>Tidak ada workspace aktif.</p>)}<p className="text-xs">Hak yang tidak disetel ditolak; aturan AI publik tetap berlaku.</p>{items ? <ul>{items.map((item) => <li key={item.feature}>{item.feature}: {item.enabled === null ? "Tidak disetel" : item.enabled ? "Diizinkan" : "Ditolak"}</li>)}</ul> : <p role="status">Memuat hak akses…</p>}{error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}<form onSubmit={save} className="grid gap-2"><label>Fitur<select value={feature} onChange={(event) => setFeature(event.target.value)}>{(items ?? []).map((item) => <option key={item.feature} value={item.feature}>{item.feature}</option>)}</select></label><label>Keputusan<select value={enabled} onChange={(event) => setEnabled(event.target.value)}><option value="false">Tolak</option><option value="true">Izinkan</option></select></label><label>Alasan<input value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={500} /></label><button type="submit" disabled={busy || !items || !reason.trim()}>{busy ? "Menyimpan…" : "Simpan hak akses"}</button></form></section>;
 }
 
 export default function UserList() {

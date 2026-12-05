@@ -305,6 +305,8 @@ class PostgresIntegrationTest(unittest.TestCase):
         tenants = svc.list_admin_workspaces(first_id, "Tenant Uji")
         self.assertEqual(tenants["items"][0]["workspace_id"], workspace["workspace_id"])
         self.assertEqual(tenants["items"][0]["owner_id"], second_id)
+        details = svc.get_user_entitlements(first_id, second_id)
+        self.assertEqual(details["memberships"][0]["workspace_id"], workspace["workspace_id"])
         svc.set_user_entitlement(first_id, second_id, "ai.chat", False, "Uji audit")
         audit = svc.list_admin_audit(first_id, user=first_id, action="security.entitlement_updated")
         self.assertEqual(audit["total"], 1)

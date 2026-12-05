@@ -1202,7 +1202,11 @@ class BaselineService:
                 raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
             rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user_id,)).fetchall()
             values = {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
-            return {"user_id": user_id, "items": [{"feature": key, "enabled": values.get(key)} for key in CAPABILITIES]}
+            memberships = conn.execute("""SELECT w.workspace_id, w.name, w.business_type, m.role
+                FROM workspace_memberships m JOIN workspaces w ON w.workspace_id = m.workspace_id
+                WHERE m.actor_id = ? AND m.revoked_at IS NULL ORDER BY w.name, w.workspace_id""", (user_id,)).fetchall()
+            return {"user_id": user_id, "items": [{"feature": key, "enabled": values.get(key)} for key in CAPABILITIES],
+                    "memberships": [{"workspace_id": row["workspace_id"], "name": row["name"], "business_type": row["business_type"], "role": row["role"]} for row in memberships]}
 
     def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "") -> dict[str, Any]:
         if any(len(value) > 120 for value in (user, workspace, action)) or not 1 <= limit <= 50 or not 0 <= offset <= 100000:

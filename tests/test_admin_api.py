@@ -58,6 +58,11 @@ class AdminAPITest(unittest.TestCase):
                         user_headers = {"Authorization": f"Bearer {user_token}"}
                         admin_headers = {"Authorization": f"Bearer {admin_token}"}
                         entitlement_url = f"/v1/admin/users/{user['user_id']}/entitlements"
+                        details = client.get(entitlement_url, headers=admin_headers)
+                        self.assertEqual(details.status_code, 200)
+                        self.assertEqual(details.json()["item"]["memberships"][0]["workspace_id"], workspace_id)
+                        self.assertNotIn("sales", details.json()["item"]["memberships"][0])
+                        self.assertEqual(client.get(entitlement_url, headers=user_headers).status_code, 403)
                         self.assertEqual(client.put(entitlement_url, headers=user_headers, json={"feature": "ai.chat", "enabled": False, "reason": "test"}).status_code, 403)
                         self.assertEqual(client.put(entitlement_url, headers=admin_headers, json={"feature": "ai.chat", "enabled": False, "reason": " "}).status_code, 422)
                         for feature in ("ai.chat", "ai.tools.execute", "creative.generate"):
