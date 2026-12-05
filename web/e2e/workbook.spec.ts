@@ -177,6 +177,18 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect(borderMenu).toHaveAttribute("aria-expanded", "false");
     const borderAudit = await new AxeBuilder({ page }).include('[data-u-command="sheet.command.set-border-basic"]').analyze();
     expect(borderAudit.violations).toEqual([]);
+    for (const command of ["sheet.command.set-range-font-family", "sheet.command.set-range-fontsize"]) {
+      const control = editorRegion.locator(`[data-u-command="${command}"]`).filter({ visible: true });
+      const dropdown = control.locator("button").first();
+      await dropdown.focus();
+      await page.keyboard.press("Enter");
+      await expect(dropdown).toHaveAttribute("aria-expanded", "true");
+      await page.keyboard.press("Escape");
+      await expect(dropdown).toHaveAttribute("aria-expanded", "false");
+      await expect(dropdown).toBeFocused();
+      const audit = await new AxeBuilder({ page }).include(`[data-u-command="${command}"]`).analyze();
+      expect(audit.violations).toEqual([]);
+    }
     const namedRanges = editorRegion.getByRole("button", { name: "Daftar nama sel" });
     await namedRanges.focus();
     await expect(namedRanges).toHaveAttribute("aria-expanded", "false");

@@ -24,10 +24,10 @@ export function labelUniverControls(host: HTMLElement): () => void {
       trigger.setAttribute("tabindex", "0");
       trigger.setAttribute("aria-label", "Daftar nama sel");
     });
-    // The native border popover puts its live state on a non-focusable div;
+    // Native toolbar popovers put their live state on a non-focusable div;
     // its child is the actual keyboard-operable button. Transfer the state
     // whenever React updates the wrapper, without changing its event handlers.
-    host.querySelectorAll<HTMLElement>('[data-u-command="sheet.command.set-border-basic"] > [data-slot="popover-trigger"]').forEach((wrapper) => {
+    host.querySelectorAll<HTMLElement>('[data-u-command="sheet.command.set-border-basic"] > [data-slot="popover-trigger"], [data-u-command="sheet.command.set-range-font-family"][data-slot="dropdown-menu-trigger"], [data-u-command="sheet.command.set-range-fontsize"][data-slot="dropdown-menu-trigger"]').forEach((wrapper) => {
       const button = wrapper.querySelector<HTMLButtonElement>('button');
       if (!button) return;
       for (const name of ["aria-haspopup", "aria-expanded", "aria-controls"]) {
