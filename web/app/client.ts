@@ -8,6 +8,7 @@ export type Workspace = {
 };
 
 export type WorkspaceProfile = {
+  relevance?: { purchase: boolean; inventory: boolean };
   workspace_id: string;
   sector: string;
   business_model: "goods" | "service" | "hybrid";

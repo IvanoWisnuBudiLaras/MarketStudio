@@ -8,7 +8,7 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 | `POST /v1/sessions`; `POST /v1/auth/{register,verify-email,login,logout,forgot-password,reset-password}` | Kebijakan sesi, mode registrasi, CSRF / rate limit sesuai endpoint | Bukan capability workspace |
 | `GET /v1/auth/{session,me}`; `POST /v1/auth/onboarding` | Sesi; onboarding untuk principal sendiri | Bukan capability workspace |
 | `GET,POST /v1/workspaces` | Sesi; daftar berdasarkan membership | Belum ada entitlement pembuatan workspace |
-| `GET,PUT /v1/workspaces/{id}/profile` | Membership; perubahan hanya owner | Belum ada entitlement profil |
+| `GET,PUT /v1/workspaces/{id}/profile` | Membership; perubahan hanya owner | Relevansi fitur dihitung dari profil; bukan grant atau pencabutan akses data historis |
 | `GET /v1/workspaces/{id}/capabilities` | Membership | Mengembalikan hanya capability yang sudah diimplementasikan |
 | `GET /v1/workspaces/{id}/offerings`, legacy `GET /offerings/{id}` and `/{id}/pricing-decisions` | `products.read` | Biaya, margin dan kuantitas disamarkan sesuai `finance.read` dan `inventory.read`; proyeksi lain belum lengkap |
 | `POST /v1/workspaces/{id}/offerings` dan `/{offering_id}/{pricing,archive,unarchive}` | `products.write`, membership, validasi resource | Hak produk belum menutup seluruh data turunan di endpoint lain |

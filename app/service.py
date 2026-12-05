@@ -1425,7 +1425,7 @@ class BaselineService:
             return {key: item[key] for key in ("decision_id", "workspace_id", "offering_id") if key in item}
         result = dict(item)
         if not all(scope):
-            for key in ("unit_cost_idr", "margin_idr", "margin_pct"):
+            for key in ("unit_cost_idr", "margin_idr", "margin_pct", "strategy_notes"):
                 result[key] = None
             result["cost_status"] = "restricted"
         return result

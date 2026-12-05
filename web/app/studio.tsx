@@ -413,10 +413,10 @@ export default function Studio({
   }
 
   const showPembelianSub = activeProfile
-    ? activeProfile.has_inventory || activeProfile.has_raw_materials || activeProfile.has_production
+    ? activeProfile.relevance?.purchase ?? (activeProfile.has_inventory || activeProfile.has_raw_materials || activeProfile.has_production)
     : true;
   const showPersediaanSub = activeProfile
-    ? activeProfile.has_inventory || activeProfile.has_raw_materials
+    ? activeProfile.relevance?.inventory ?? (activeProfile.has_inventory || activeProfile.has_raw_materials)
     : true;
   const visibleBusinessSubmenus = BUSINESS_SUBMENUS.filter((sub) => {
     if (sub.id === "produk" && workspaceCapabilities?.["products.read"] !== true && workspaceCapabilities?.["products.write"] !== true) return false;
@@ -915,8 +915,8 @@ export default function Studio({
                 onProfileSync={(p) => {
                   setActiveProfile(p);
                   if (p) {
-                    const allowBuy = p.has_inventory || p.has_raw_materials || p.has_production;
-                    const allowStock = p.has_inventory || p.has_raw_materials;
+                    const allowBuy = p.relevance?.purchase ?? (p.has_inventory || p.has_raw_materials || p.has_production);
+                    const allowStock = p.relevance?.inventory ?? (p.has_inventory || p.has_raw_materials);
                     if (businessSub === "pembelian" && !allowBuy) setBusinessSub("ringkasan");
                     if (businessSub === "persediaan" && !allowStock) setBusinessSub("ringkasan");
                   }

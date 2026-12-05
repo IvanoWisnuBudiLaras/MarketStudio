@@ -31,6 +31,7 @@ from app.db import init_db, is_postgres_dsn, is_private_or_local_pg_host
 from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
 from app.mailer import SmtpConfig, resolve_registration_mode, resolve_smtp_config
+from app.policies import business_feature_relevance
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
 from app.workbook import LINKED_SHEET_DEFS, MAX_COLUMNS, MAX_CUSTOM_SHEETS, MAX_ROWS, ensure_workbook_table, register_workbook_routes
 
@@ -738,6 +739,7 @@ def _save_workspace_profile_tx(conn: Any, workspace_id: str, data: dict[str, Any
         "has_inventory": bool(has_inventory),
         "has_raw_materials": bool(has_raw_materials),
         "has_expiry": bool(has_expiry),
+        "relevance": business_feature_relevance(has_inventory=bool(has_inventory), has_raw_materials=bool(has_raw_materials), has_production=bool(has_production)),
         "updated_at": now,
     }
 
@@ -789,6 +791,7 @@ def get_workspace_profile(request: Request, workspace_id: str, principal: str = 
             "has_expiry": False,
             "updated_at": None,
         }
+    item["relevance"] = business_feature_relevance(has_inventory=item["has_inventory"], has_raw_materials=item["has_raw_materials"], has_production=item["has_production"])
     return reply(request, 200, item=item)
 
 

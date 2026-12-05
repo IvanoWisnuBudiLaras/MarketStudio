@@ -45,3 +45,9 @@ def allows_workspace_capability(role: str | None, capability: str, entitlement: 
     if roles is None or role.strip().lower() not in roles:
         return False
     return entitlement is True if capability in CAPABILITIES else entitlement is not False
+
+
+def business_feature_relevance(*, has_inventory: bool, has_raw_materials: bool, has_production: bool) -> dict[str, bool]:
+    """Profile determines navigation relevance, never grants or revokes historical data access."""
+    inventory = has_inventory or has_raw_materials
+    return {"purchase": inventory or has_production, "inventory": inventory}

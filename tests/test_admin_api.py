@@ -76,6 +76,18 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(client.get("/v1/admin/users?limit=51", headers={"Authorization": f"Bearer {admin_token}"}).status_code, 422)
                         user_headers = {"Authorization": f"Bearer {user_token}"}
                         admin_headers = {"Authorization": f"Bearer {admin_token}"}
+                        profile_url = f"/v1/workspaces/{workspace_id}/profile"
+                        self.assertEqual(client.get(profile_url, headers=user_headers).json()["item"]["relevance"], {"purchase": True, "inventory": True})
+                        self.assertEqual(client.get(profile_url, headers=admin_headers).status_code, 404)
+                        profile = client.put(profile_url, headers=user_headers, json={"sector": "Jasa", "business_model": "service"})
+                        self.assertEqual(profile.status_code, 200)
+                        self.assertEqual(profile.json()["item"]["relevance"], {"purchase": False, "inventory": False})
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=user_headers).status_code, 200)
+                        production = client.put(profile_url, headers=user_headers, json={"sector": "Campuran", "business_model": "hybrid", "has_production": True, "has_inventory": False})
+                        self.assertEqual(production.json()["item"]["relevance"], {"purchase": True, "inventory": False})
+                        goods = client.put(profile_url, headers=user_headers, json={"sector": "Barang", "business_model": "goods", "has_inventory": True})
+                        self.assertEqual(goods.json()["item"]["relevance"], {"purchase": True, "inventory": True})
+
                         entitlement_url = f"/v1/admin/users/{user['user_id']}/entitlements"
                         details = client.get(entitlement_url, headers=admin_headers)
                         self.assertEqual(details.status_code, 200)
@@ -143,7 +155,7 @@ class AdminAPITest(unittest.TestCase):
                         self.assertEqual(purchase.status_code, 201)
                         pricing_url = f"/v1/workspaces/{workspace_id}/offerings/{service_id}/pricing"
                         pricing_headers = {**user_headers, "Idempotency-Key": "pricing-replay-test"}
-                        pricing_payload = {"new_price_idr": 1500, "service_cost_idr": 500}
+                        pricing_payload = {"new_price_idr": 1500, "service_cost_idr": 500, "strategy_notes": "Biaya rahasia"}
                         priced = client.post(pricing_url, headers=pricing_headers, json=pricing_payload)
                         self.assertEqual(priced.status_code, 200)
                         self.assertEqual(priced.json()["item"]["offering"]["unit_cost_idr"], 500)
@@ -182,6 +194,8 @@ class AdminAPITest(unittest.TestCase):
                             self.assertEqual(replayed.status_code, 200)
                             self.assertIsNone(replayed.json()["item"]["offering"]["unit_cost_idr"])
                             self.assertIsNone(replayed.json()["item"]["decision"]["unit_cost_idr"])
+                            self.assertIsNone(replayed.json()["item"]["decision"]["strategy_notes"])
+                            self.assertIsNone(service.list_pricing_decisions(workspace_id, service_id, user["user_id"])[0]["strategy_notes"])
                             visible_products = client.get(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers)
                             self.assertEqual(visible_products.status_code, 200)
                             visible_offering = next(item for item in visible_products.json()["items"] if item["offering_id"] == offering_id)
