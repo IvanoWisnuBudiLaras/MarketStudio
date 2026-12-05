@@ -9,4 +9,4 @@
 
 Hak baca keuangan dan persediaan: laporan, batch stok, proyeksi workbook, simulasi dan tool terkait diperiksa; proyeksi lain masih tertunda. Daftar dan perubahan produk menyamarkan biaya, margin, dan stok sesuai hak baca, termasuk replay idempotensi; respons pembelian dan penjualan juga menyamarkan nilai sesuai hak baca, termasuk replay; katalog privat memerlukan `products.read` dan perubahan memerlukan `creative.write`; resource dan proyeksi lain masih harus ditutup. Migrasi `0016` lulus pengujian PostgreSQL 17 terisolasi; belum diterapkan ke production.
 
-Checkpoint: `b6a7f5d` (batch berikutnya sedang dikerjakan). Worker dan scheduler production ditunda.
+Checkpoint: `49818e5` (batch berikutnya sedang dikerjakan). Tampilan produk dengan hak baca keuangan dan persediaan ditolak lulus Playwright terarah. Worker dan scheduler production ditunda.
