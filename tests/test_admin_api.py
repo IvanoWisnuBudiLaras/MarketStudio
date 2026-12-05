@@ -91,6 +91,10 @@ class AdminAPITest(unittest.TestCase):
                             self.assertEqual(update.status_code, 200)
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers).status_code, 403)
                         self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers, json={"name": "Produk", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 1000}).status_code, 403)
+                        update = client.put(entitlement_url, headers=admin_headers, json={"feature": "transactions.create", "enabled": False, "reason": "Uji transaksi"})
+                        self.assertEqual(update.status_code, 200)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/sales", headers=user_headers, json={}).status_code, 403)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/purchases", headers=user_headers, json={}).status_code, 403)
                         from app.chat_9router import _execute_authorized_tool
                         with self.assertRaises(DomainError) as blocked:
                             _execute_authorized_tool(service, workspace_id, user["user_id"], "get_daily_business_snapshot", "{}")

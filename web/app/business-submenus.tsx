@@ -1429,6 +1429,7 @@ export function PembelianSubmenuView({
   reportError,
   onRetryReport,
   save,
+  canCreate = true,
 }: {
   offerings: Offering[];
   profile: WorkspaceProfile | null;
@@ -1437,6 +1438,7 @@ export function PembelianSubmenuView({
   reportError?: string;
   onRetryReport?: () => void;
   save: (endpoint: string, body: object) => Promise<void>;
+  canCreate?: boolean;
 }) {
   const inventoryOfferings = offerings.filter((o) => o.requires_stock_movement);
   const purchases = report?.drill_down.purchases ?? [];
@@ -1477,7 +1479,7 @@ export function PembelianSubmenuView({
             Pembelian menambah aset persediaan dan mencatat kas keluar, belum dihitung sebagai HPP sampai terjual.
           </p>
         </div>
-        {canPurchase && inventoryOfferings.length > 0 && (
+        {canCreate && canPurchase && inventoryOfferings.length > 0 && (
           <Button
             variant="primary"
             size="md"
@@ -1600,6 +1602,7 @@ export function PenjualanSubmenuView({
   reportError,
   onRetryReport,
   save,
+  canCreate = true,
 }: {
   offerings: Offering[];
   report?: DailyReport;
@@ -1607,6 +1610,7 @@ export function PenjualanSubmenuView({
   reportError?: string;
   onRetryReport?: () => void;
   save: (endpoint: string, body: object) => Promise<void>;
+  canCreate?: boolean;
 }) {
   const sales = report?.drill_down.sales ?? [];
   const [saleQuery, setSaleQuery] = useState("");
@@ -1639,7 +1643,7 @@ export function PenjualanSubmenuView({
             Mencatat omzet penjualan, kas masuk, dan otomatis menghitung HPP (Weighted Average) untuk barang berstok.
           </p>
         </div>
-        {offerings.length > 0 && (
+        {canCreate && offerings.length > 0 && (
           <Button
             variant="primary"
             size="md"

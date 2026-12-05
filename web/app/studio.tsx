@@ -883,6 +883,7 @@ export default function Studio({
                 aiEnabled={aiEnabled}
                 canReadProducts={workspaceCapabilities?.["products.read"] === true}
                 canWriteProducts={workspaceCapabilities?.["products.write"] === true}
+                canCreateTransactions={workspaceCapabilities?.["transactions.create"] === true}
                 onNavigateSubmenu={(sub) => {
                   setActiveStudio("business");
                   setBusinessSub(sub);
@@ -961,15 +962,15 @@ export default function Studio({
                   label: "Pengaturan → Tema & Kapabilitas Usaha",
                   run: () => setActiveStudio("settings"),
                 },
-                {
+                ...(workspaceCapabilities?.["transactions.create"] ? [{
                   key: "act-sale",
                   label: "Aksi Cepat → Catat Penjualan",
                   run: () => {
                     setActiveStudio("business");
                     setBusinessSub("penjualan");
                   },
-                },
-                ...(showPembelianSub
+                }] : []),
+                ...(showPembelianSub && workspaceCapabilities?.["transactions.create"]
                   ? [
                       {
                         key: "act-buy",
@@ -981,14 +982,14 @@ export default function Studio({
                       },
                     ]
                   : []),
-                {
+                ...(workspaceCapabilities?.["products.write"] ? [{
                   key: "act-add",
                   label: "Aksi Cepat → Tambah Produk / Jasa",
                   run: () => {
                     setActiveStudio("business");
                     setBusinessSub("produk");
                   },
-                },
+                }] : []),
                 ...activeOfferings.map((o) => ({
                   key: `off-${o.offering_id}`,
                   label: `Katalog → ${o.name} (${idr(o.unit_price_idr)}/${o.unit})`,
@@ -1040,6 +1041,7 @@ function WorkspaceView({
   aiEnabled = true,
   canReadProducts,
   canWriteProducts,
+  canCreateTransactions,
   onNavigateSubmenu,
   onNavigateStudio,
   onProfileSync,
@@ -1058,6 +1060,7 @@ function WorkspaceView({
   aiEnabled?: boolean;
   canReadProducts: boolean;
   canWriteProducts: boolean;
+  canCreateTransactions: boolean;
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
   onNavigateStudio: (studio: StudioId, sub?: string) => void;
   onProfileSync: (p: WorkspaceProfile | null) => void;
@@ -1298,6 +1301,7 @@ function WorkspaceView({
   if (businessSub === "pembelian") {
     return (
       <PembelianSubmenuView
+        canCreate={canCreateTransactions}
         offerings={offerings}
         profile={profile}
         report={report}
@@ -1311,6 +1315,7 @@ function WorkspaceView({
   if (businessSub === "penjualan") {
     return (
       <PenjualanSubmenuView
+        canCreate={canCreateTransactions}
         offerings={offerings}
         report={report}
         loadingReport={loadingReport}
