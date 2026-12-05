@@ -29,7 +29,7 @@ test("provisioned administrator reaches protected overview without a workspace",
   const db = join(dir, "admin.sqlite3");
   const identities = join(dir, "identities.json");
   writeFileSync(identities, JSON.stringify({ "admin-test": randomBytes(32).toString("hex") }), { mode: 0o600 });
-  execFileSync(python, ["-c", "import sys; from app.db import init_db; from app.service import BaselineService; p=sys.argv[1]; init_db(db_path=p); s=BaselineService(p); a=s.provision_admin_user(full_name='Demo Admin',email='admin@example.test',password='SandiKuat123!'); s.provision_super_admin(a['user_id']); u=s.provision_admin_user(full_name='Demo User',email='user@example.test',password='SandiKuat123!'); s.create_workspace({'name':'Toko Uji','business_type':'goods'},actor=u['user_id']); s.set_user_entitlement(a['user_id'],u['user_id'],'ai.chat',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'creative.generate',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'creative.read',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'products.read',False,'Uji'); x=s.provision_admin_user(full_name='Demo Tanpa Lembar',email='nosheet@example.test',password='SandiKuat123!'); s.create_workspace({'name':'Toko Tanpa Lembar','business_type':'goods'},actor=x['user_id']); s.set_user_entitlement(a['user_id'],x['user_id'],'spreadsheet.read',False,'Uji'); s.close()", db], { cwd: root });
+  execFileSync(python, ["-c", "import sys; from app.db import init_db; from app.service import BaselineService; p=sys.argv[1]; init_db(db_path=p); s=BaselineService(p); a=s.provision_admin_user(full_name='Demo Admin',email='admin@example.test',password='SandiKuat123!'); s.provision_super_admin(a['user_id']); u=s.provision_admin_user(full_name='Demo User',email='user@example.test',password='SandiKuat123!'); s.create_workspace({'name':'Toko Uji','business_type':'goods'},actor=u['user_id']); s.set_user_entitlement(a['user_id'],u['user_id'],'ai.chat',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'creative.generate',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'creative.read',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'products.read',False,'Uji'); x=s.provision_admin_user(full_name='Demo Tanpa Lembar',email='nosheet@example.test',password='SandiKuat123!'); s.create_workspace({'name':'Toko Tanpa Lembar','business_type':'goods'},actor=x['user_id']); s.set_user_entitlement(a['user_id'],x['user_id'],'spreadsheet.read',False,'Uji'); s.set_user_entitlement(a['user_id'],x['user_id'],'creative.write',False,'Uji'); s.close()", db], { cwd: root });
   const webPort = await freePort();
   const apiPort = await freePort();
   const env = { ...process.env, MARKETSTUDIO_ENV: "test", MARKETSTUDIO_V3_SQLITE: db, MARKETSTUDIO_V3_IDENTITIES: identities, MARKETSTUDIO_V3_API_PORT: String(apiPort) };
@@ -115,6 +115,10 @@ test("provisioned administrator reaches protected overview without a workspace",
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Spreadsheet Studio", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Creative Studio", exact: true }).click();
+    await expect(page.getByText("Daftar Draft Creative")).toBeVisible();
+    await expect(page.getByText("Buat Draft Poster Promosi")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Pratinjau SVG" })).toHaveCount(0);
     await page.goto(`${origin}/worksheet`);
     await expect(page.getByText("Akun ini tidak memiliki akses ke lembar kerja.")).toBeVisible();
   } finally {

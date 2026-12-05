@@ -892,6 +892,7 @@ export default function Studio({
                 canWriteProducts={workspaceCapabilities?.["products.write"] === true}
                 canCreateTransactions={workspaceCapabilities?.["transactions.create"] === true}
                 canWriteInventory={workspaceCapabilities?.["inventory.write"] === true}
+                canWriteCreative={workspaceCapabilities?.["creative.write"] === true}
                 onNavigateSubmenu={(sub) => {
                   setActiveStudio("business");
                   setBusinessSub(sub);
@@ -1051,6 +1052,7 @@ function WorkspaceView({
   canWriteProducts,
   canCreateTransactions,
   canWriteInventory,
+  canWriteCreative,
   onNavigateSubmenu,
   onNavigateStudio,
   onProfileSync,
@@ -1071,6 +1073,7 @@ function WorkspaceView({
   canWriteProducts: boolean;
   canCreateTransactions: boolean;
   canWriteInventory: boolean;
+  canWriteCreative: boolean;
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
   onNavigateStudio: (studio: StudioId, sub?: string) => void;
   onProfileSync: (p: WorkspaceProfile | null) => void;
@@ -1265,6 +1268,7 @@ function WorkspaceView({
         token={token}
         offerings={offerings}
         aiEnabled={creativeAllowed}
+        canWrite={canWriteCreative}
       />
     );
   }

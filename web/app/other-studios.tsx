@@ -345,6 +345,7 @@ export function CreativeStudioView({
   token,
   offerings,
   aiEnabled = true,
+  canWrite,
 }: {
   submenu: "aset" | "draft";
   workspace: Workspace;
@@ -352,6 +353,7 @@ export function CreativeStudioView({
   token: string;
   offerings: Offering[];
   aiEnabled?: boolean;
+  canWrite: boolean;
 }) {
   const path = `workspaces/${workspace.workspace_id}`;
   const [assets, setAssets] = useState<{ asset_id: string; title: string; license_status: string; origin: string }[]>([]);
@@ -450,7 +452,7 @@ export function CreativeStudioView({
           )}
 
           <div className="bento-grid-12">
-          <div className="col-span-5">
+          {canWrite && <div className="col-span-5">
             <Panel title="Buat Draft Poster Promosi">
               {loading ? (
                 <p role="status" className="text-xs text-[var(--text-muted)]">Memuat aset visual…</p>
@@ -502,7 +504,7 @@ export function CreativeStudioView({
                 </ActionForm>
               )}
             </Panel>
-          </div>
+          </div>}
 
           <div className="col-span-7 grid gap-4 content-start">
             <Panel title="Daftar Draft Creative">
@@ -516,14 +518,14 @@ export function CreativeStudioView({
                         <div className="text-sm font-semibold">{d.title}</div>
                         <div className="text-xs text-[var(--text-muted)]">{d.headline} · v{d.version}</div>
                       </div>
-                      <button
+                      {canWrite && <button
                         type="button"
                         className="btn-secondary text-xs"
                         disabled={previewBusyId === d.draft_id}
                         onClick={() => previewDraft(d.draft_id)}
                       >
                         {previewBusyId === d.draft_id ? "Memuat…" : "Pratinjau SVG"}
-                      </button>
+                      </button>}
                     </li>
                   ))}
                 </ul>
