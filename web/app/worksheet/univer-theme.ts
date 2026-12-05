@@ -34,15 +34,15 @@ export const UNIVER_PRESET_PALETTES: Record<
   },
 };
 
-export function buildUniverTheme(preset: ThemePreset): Theme {
+export function buildUniverTheme(preset: ThemePreset, customPrimary = ""): Theme {
   const pal = UNIVER_PRESET_PALETTES[preset];
   return {
     ...defaultTheme,
     primary: {
       ...defaultTheme.primary,
-      500: pal.primary500,
-      600: pal.primary600,
-      700: pal.primary700,
+      500: customPrimary || pal.primary500,
+      600: customPrimary || pal.primary600,
+      700: customPrimary || pal.primary700,
     },
   };
 }

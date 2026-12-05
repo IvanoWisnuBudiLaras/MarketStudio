@@ -804,10 +804,15 @@ export function PengaturanView({
   onProfileUpdated: (p: WorkspaceProfile) => void;
   onCreateWorkspace: (data: FormData) => Promise<void>;
 }) {
-  const { preset, mode, resolvedMode, setPreset, setMode } = useTheme();
+  const { preset, mode, resolvedMode, setPreset, setMode, primaryColor, accentColor, setCustomColors } = useTheme();
   const [draftPreset, setDraftPreset] = useState(preset);
   const [draftMode, setDraftMode] = useState(mode);
-  useEffect(() => { setDraftPreset(preset); setDraftMode(mode); }, [preset, mode]);
+  const [draftPrimary, setDraftPrimary] = useState(primaryColor);
+  const [draftAccent, setDraftAccent] = useState(accentColor);
+  useEffect(() => { setDraftPreset(preset); setDraftMode(mode); setDraftPrimary(primaryColor); setDraftAccent(accentColor); }, [preset, mode, primaryColor, accentColor]);
+  const themeDirty = draftPreset !== preset || draftMode !== mode || draftPrimary !== primaryColor || draftAccent !== accentColor;
+  const draftPalette = THEME_PRESETS.find((item) => item.id === draftPreset)!;
+  const draftSwatches = (draftMode === "system" ? resolvedMode : draftMode) === "dark" ? draftPalette.darkSwatches : draftPalette.swatches;
   const [sector, setSector] = useState(profile?.sector ?? "F&B / Perdagangan");
   const [businessModel, setBusinessModel] = useState<"goods" | "service" | "hybrid">(profile?.business_model ?? "hybrid");
   const [hasProduction, setHasProduction] = useState(profile?.has_production ?? false);
@@ -955,10 +960,17 @@ export function PengaturanView({
                   })}
                 </div>
               </div>
+              <div className="flex flex-wrap gap-3">
+                <label>Warna utama <input aria-label="Warna utama" type="color" value={draftPrimary || draftSwatches[1]} onChange={(event) => setDraftPrimary(event.target.value)} /></label>
+                <label>Warna aksen <input aria-label="Warna aksen" type="color" value={draftAccent || draftSwatches[4]} onChange={(event) => setDraftAccent(event.target.value)} /></label>
+              </div>
+              <div aria-label="Pratinjau tema" className="overflow-hidden rounded-md border text-xs" style={{ background: draftSwatches[2], color: draftMode === "dark" || (draftMode === "system" && resolvedMode === "dark") ? "#ffffff" : "#111111" }}>
+                <div className="flex min-h-28"><div className="w-20 p-2 text-white" style={{ background: draftSwatches[0], textShadow: "0 1px 2px #000" }}>Sidebar</div><div className="grid flex-1 gap-2 p-2"><span>Tampilan workspace</span><div className="flex gap-2"><span className="rounded px-2 py-1" style={{ background: draftPrimary || draftSwatches[1], color: "#fff", textShadow: "0 1px 2px #000" }}>Tombol</span><span className="rounded border px-2 py-1" style={{ background: draftSwatches[3] }}>Input</span><span style={{ color: draftAccent || draftSwatches[4] }}>● Status</span></div><div className="rounded border p-1" style={{ background: draftSwatches[3] }}>Tabel　│　Nilai<br />Spreadsheet　│　A1</div></div></div>
+              </div>
               <div className="flex flex-wrap gap-2" role="group" aria-label="Tindakan tema">
-                <button type="button" onClick={() => { setPreset(draftPreset); setMode(draftMode); }} disabled={draftPreset === preset && draftMode === mode}>Terapkan tema</button>
-                <button type="button" onClick={() => { setDraftPreset(preset); setDraftMode(mode); }} disabled={draftPreset === preset && draftMode === mode}>Batalkan</button>
-                <button type="button" onClick={() => { setDraftPreset("ocean-blue"); setDraftMode("light"); }}>Reset pilihan</button>
+                <button type="button" onClick={() => { setPreset(draftPreset); setMode(draftMode); setCustomColors(draftPrimary, draftAccent); }} disabled={!themeDirty}>Terapkan tema</button>
+                <button type="button" onClick={() => { setDraftPreset(preset); setDraftMode(mode); setDraftPrimary(primaryColor); setDraftAccent(accentColor); }} disabled={!themeDirty}>Batalkan</button>
+                <button type="button" onClick={() => { setDraftPreset("ocean-blue"); setDraftMode("light"); setDraftPrimary(""); setDraftAccent(""); }}>Reset pilihan</button>
               </div>
             </div>
           </Panel>

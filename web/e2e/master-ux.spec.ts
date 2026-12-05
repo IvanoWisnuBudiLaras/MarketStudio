@@ -250,6 +250,15 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.getByRole("button", { name: "Gelap", exact: true }).click();
     await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "dark");
+    await page.getByLabel("Warna utama").fill("#254a77");
+    await page.getByLabel("Warna aksen").fill("#aa6633");
+    await expect(page.getByLabel("Pratinjau tema")).toContainText("Spreadsheet");
+    await expect(page.locator("html")).not.toHaveCSS("--primary", "#254a77");
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
+    await expect(page.locator("html")).toHaveCSS("--primary", "#254a77");
+    await page.getByRole("button", { name: "Reset pilihan" }).click();
+    await page.getByRole("button", { name: "Gelap", exact: true }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
 
     // Back to Ringkasan in Dark mode & capture screenshot
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();

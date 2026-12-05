@@ -57,7 +57,7 @@ export default function Worksheet({
   token: string;
   reportSummary?: string;
 }) {
-  const { preset, resolvedMode } = useTheme();
+  const { preset, resolvedMode, primaryColor } = useTheme();
   const hostRef = useRef<HTMLDivElement>(null);
   const univerApiRef = useRef<ReturnType<typeof createUniver>["univerAPI"] | null>(null);
   const snapshotRef = useRef<(() => Promise<IWorkbookData>) | null>(null);
@@ -218,7 +218,7 @@ export default function Worksheet({
           ],
         });
         univerApiRef.current = univerAPI;
-        univerAPI.setTheme(buildUniverTheme(preset));
+        univerAPI.setTheme(buildUniverTheme(preset, primaryColor));
         univerAPI.toggleDarkMode(resolvedMode === "dark");
 
         const workbook = univerAPI.createWorkbook(buildUniverLegacyWorksheet(item));
@@ -308,7 +308,7 @@ export default function Worksheet({
       });
 
       univerApiRef.current = univerAPI;
-      univerAPI.setTheme(buildUniverTheme(preset));
+      univerAPI.setTheme(buildUniverTheme(preset, primaryColor));
       univerAPI.toggleDarkMode(resolvedMode === "dark");
 
       const workbook = univerAPI.createWorkbook(
@@ -407,9 +407,9 @@ export default function Worksheet({
   useEffect(() => {
     const univerAPI = univerApiRef.current;
     if (!univerAPI) return;
-    univerAPI.setTheme(buildUniverTheme(preset));
+    univerAPI.setTheme(buildUniverTheme(preset, primaryColor));
     univerAPI.toggleDarkMode(resolvedMode === "dark");
-  }, [preset, resolvedMode]);
+  }, [preset, resolvedMode, primaryColor]);
 
   useEffect(() => {
     if (!fullscreen) return;
