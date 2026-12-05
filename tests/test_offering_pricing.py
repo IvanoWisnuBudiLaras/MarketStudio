@@ -54,6 +54,27 @@ class OfferingPricingTest(unittest.TestCase):
         res = self.request("POST", "/v1/workspaces", 201, token, payload={"name": name})
         return res["item"]["workspace_id"]
 
+    def test_legacy_api_enforces_business_entitlements_and_tenant_isolation(self):
+        admin = self.service.provision_admin_user(full_name="Admin", email="legacy-admin@example.test", password="SandiKuat123!")
+        user = self.service.provision_admin_user(full_name="User", email="legacy-user@example.test", password="SandiKuat123!")
+        self.service.provision_super_admin(admin["user_id"])
+        token = self.service.login_user({"email": user["email"], "password": "SandiKuat123!"})["token"]
+        _, workspace = self.service.create_workspace({"name": "Legacy Uji", "business_type": "goods"}, actor=user["user_id"])
+        wid = workspace["workspace_id"]
+        product = self.request("POST", f"/v1/workspaces/{wid}/offerings", 201, token, {"name": "Barang", "offering_type": "goods", "unit_price_idr": 1000, "unit": "pcs"})["item"]
+        oid = product["offering_id"]
+        self.request("GET", f"/v1/workspaces/{wid}/offerings/{oid}", 200, token)
+        self.request("GET", f"/v1/workspaces/{wid}/offerings/{oid}", 404, self.token_b)
+        self.service.set_user_entitlement(admin["user_id"], user["user_id"], "products.read", False, "Uji pembatasan")
+        for path in (f"offerings/{oid}", f"offerings/{oid}/pricing-decisions", "offerings", "reports/daily", "price-benchmarks/snapshots"):
+            self.request("GET", f"/v1/workspaces/{wid}/{path}", 403, token)
+        result = self.request("POST", f"/v1/workspaces/{wid}/offerings/{oid}/archive", 200, token, {"reason": "Uji akses tulis"})["item"]
+        self.assertNotIn("name", result)
+        self.assertNotIn("unit_price_idr", result)
+        self.service.set_user_entitlement(admin["user_id"], user["user_id"], "products.write", False, "Uji pembatasan tulis")
+        self.request("POST", f"/v1/workspaces/{wid}/offerings/{oid}/unarchive", 403, token, {"reason": "Uji akses tulis"})
+        self.request("POST", f"/v1/workspaces/{wid}/sales", 404, self.token_b, {"lines": []})
+
     def test_offering_types_and_costing_status(self):
         # 1. Goods without purchase: unit cost is unknown
         res_g = self.request(

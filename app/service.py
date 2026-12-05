@@ -2935,7 +2935,7 @@ class BaselineService:
     ) -> list[dict[str, Any]]:
         """List attributed market price benchmark snapshots for a workspace."""
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             return [dict(item) for item in BENCHMARK_SNAPSHOTS]
 
     def compare_price_benchmark(

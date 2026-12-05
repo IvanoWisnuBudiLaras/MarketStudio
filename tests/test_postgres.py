@@ -438,6 +438,13 @@ class PostgresIntegrationTest(unittest.TestCase):
             _, replay = svc.save_pricing_decision(wid, oid, uid, {"new_price_idr": 1500}, idempotency_key="price")
             self.assertIsNone(replay["decision"]["unit_cost_idr"])
             self.assertIsNone(replay["offering"]["margin_idr"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, uid, "products.read"))
+            for read in (lambda: svc.list_benchmark_snapshots(wid, uid), lambda: svc.get_offering(wid, oid, uid), lambda: svc.list_pricing_decisions(wid, oid, uid)):
+                with self.assertRaises(DomainError) as denied:
+                    read()
+                self.assertEqual(denied.exception.status_code, 403)
+
         finally:
             svc.close()
 

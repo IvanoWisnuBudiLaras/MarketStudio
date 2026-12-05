@@ -188,6 +188,9 @@ class AdminAPITest(unittest.TestCase):
                             workbook = client.get(f"/v1/workspaces/{workspace_id}/workbook", headers=user_headers)
                             self.assertEqual(workbook.status_code, 200)
                             self.assertFalse(next(sheet for sheet in workbook.json()["item"]["linked_sheets"] if sheet["id"] == "ringkasan")["materialized"])
+                            product_sheet = next(sheet for sheet in workbook.json()["item"]["linked_sheets"] if sheet["id"] == "produk-jasa")
+                            self.assertTrue(product_sheet["materialized"])
+                            self.assertTrue(all(row["4"]["v"] == "Akses dibatasi" for key, row in product_sheet["cellData"].items() if key != "0"))
                             from app.chat_9router import _execute_authorized_tool
                             with self.assertRaises(DomainError) as blocked_report:
                                 _execute_authorized_tool(service, workspace_id, user["user_id"], "get_daily_business_snapshot", "{}")
@@ -212,6 +215,16 @@ class AdminAPITest(unittest.TestCase):
                             update = client.put(entitlement_url, headers=admin_headers, json={"feature": feature, "enabled": False, "reason": "Uji produk"})
                             self.assertEqual(update.status_code, 200)
                         self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/offerings", headers=user_headers).status_code, 403)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/price-benchmarks/snapshots", headers=user_headers).status_code, 403)
+                        self.assertEqual(client.post(f"/v1/workspaces/{workspace_id}/price-benchmarks/compare", headers=user_headers, json={}).status_code, 403)
+                        self.assertEqual(client.get(f"/v1/workspaces/{workspace_id}/reports/daily", headers=user_headers).status_code, 403)
+                        with self.assertRaises(DomainError) as detail_denied:
+                            service.get_offering(workspace_id, offering_id, user["user_id"])
+                        self.assertEqual(detail_denied.exception.status_code, 403)
+                        with self.assertRaises(DomainError) as history_denied:
+                            service.list_pricing_decisions(workspace_id, offering_id, user["user_id"])
+                        self.assertEqual(history_denied.exception.status_code, 403)
+
                         with self.assertRaises(DomainError) as catalog_read:
                             service.get_catalog(workspace_id, user["user_id"])
                         self.assertEqual(catalog_read.exception.status_code, 403)

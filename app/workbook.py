@@ -291,7 +291,9 @@ def build_produk_jasa_projection(
         service_cost = item.get("service_cost_idr")
         unit_cost = item.get("unit_cost_idr")
 
-        if cost_source == "inventory_wa" and wa_unit_cost is not None:
+        if cost_source == "restricted":
+            hpp_cell = _text_cell("Akses dibatasi")
+        elif cost_source == "inventory_wa" and wa_unit_cost is not None:
             hpp_cell = _number_cell(int(wa_unit_cost))
         elif cost_source == "service_input" and service_cost is not None:
             hpp_cell = _text_cell(f"Estimasi jasa: {int(service_cost)}")

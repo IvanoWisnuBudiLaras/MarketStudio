@@ -10,13 +10,13 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 | `GET,POST /v1/workspaces` | Sesi; daftar berdasarkan membership | Belum ada entitlement pembuatan workspace |
 | `GET,PUT /v1/workspaces/{id}/profile` | Membership; perubahan hanya owner | Belum ada entitlement profil |
 | `GET /v1/workspaces/{id}/capabilities` | Membership | Mengembalikan hanya capability yang sudah diimplementasikan |
-| `GET /v1/workspaces/{id}/offerings` | `products.read` | Biaya, margin dan kuantitas disamarkan sesuai `finance.read` dan `inventory.read`; proyeksi lain belum lengkap |
+| `GET /v1/workspaces/{id}/offerings`, legacy `GET /offerings/{id}` and `/{id}/pricing-decisions` | `products.read` | Biaya, margin dan kuantitas disamarkan sesuai `finance.read` dan `inventory.read`; proyeksi lain belum lengkap |
 | `POST /v1/workspaces/{id}/offerings` dan `/{offering_id}/{pricing,archive,unarchive}` | `products.write`, membership, validasi resource | Hak produk belum menutup seluruh data turunan di endpoint lain |
 | `POST /v1/workspaces/{id}/purchases` | `transactions.create` dan `inventory.write` dalam transaksi | Respons kuantitas/biaya disamarkan sesuai hak baca |
 | `POST /v1/workspaces/{id}/sales` | `transactions.create`; `inventory.write` untuk baris stok | Respons nilai penjualan dan biaya disamarkan sesuai hak baca; entitlement baca transaksi khusus belum tersedia |
 | `GET /v1/workspaces/{id}/inventory/batches` | `inventory.read`, `finance.read`, `products.read`, membership | Respons memuat produk dan biaya |
 | `GET /v1/workspaces/{id}/reports/{daily,range}` | `finance.read`, `inventory.read`, `products.read`, membership | Respons memuat rincian keuangan, persediaan dan produk |
-| `POST /v1/workspaces/{id}/simulations`; `GET /price-benchmarks/snapshots`; `POST /price-benchmarks/compare` | Simulasi: `finance.read`; produk terpilih juga `products.read` dan `inventory.read`. Perbandingan: `products.read` | Snapshot benchmark umum masih memerlukan membership |
+| `POST /v1/workspaces/{id}/simulations`; `GET /price-benchmarks/snapshots`; `POST /price-benchmarks/compare` | Simulasi: `finance.read`; produk terpilih juga `products.read` dan `inventory.read`. Benchmark dan perbandingan: `products.read` | Pengecekan dilakukan juga pada service bersama server lama |
 | `GET /v1/workspaces/{id}/creative-assets`, `GET,POST /creative-drafts`, `POST /creative-drafts/{id}/preview` | `creative.read`; aksi perubahan juga `creative.write`; validasi resource | Penyimpanan draft Creative belum tersedia pada PostgreSQL |
 | `POST /v1/workspaces/{id}/creative-drafts/caption` | `creative.read`, `creative.write`; mode AI juga `creative.generate` dan gate AI | Jalur caption manual tetap memerlukan hak tulis |
 | `GET /v1/workspaces/{id}/catalog`; `POST /catalog/{preview,publish,unpublish}` | Owner, `creative.read`, `products.read`; perubahan juga `creative.write` | Token katalog publik tetap berlaku sampai dicabut |
