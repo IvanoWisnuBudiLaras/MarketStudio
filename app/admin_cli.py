@@ -57,6 +57,8 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
         choices=("goods", "service", "hybrid"),
         help="Optional initial workspace business type (default: hybrid)",
     )
+    super_admin = sub.add_parser("provision-super-admin", help="Promote one existing active, verified user using privileged database credentials")
+    super_admin.add_argument("--user-id", required=True, help="Existing user ID")
     prov.add_argument(
         "--password-stdin",
         action="store_true",
@@ -64,11 +66,8 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
-    if args.command != "provision-admin":
-        return 1
-
     try:
-        password = _read_password(password_stdin=args.password_stdin, stdin=stdin)
+        password = _read_password(password_stdin=args.password_stdin, stdin=stdin) if args.command == "provision-admin" else None
         db_cfg = resolve_db_config(
             db_path=args.db_path,
             database_url=args.database_url,
@@ -77,6 +76,9 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
         service = BaselineService(db_cfg)
         try:
             init_db(service.db_config)
+            if args.command == "provision-super-admin":
+                print(json.dumps(service.provision_super_admin(args.user_id)))
+                return 0
             result = service.provision_admin_user(
                 full_name=args.full_name,
                 npwp=args.npwp,

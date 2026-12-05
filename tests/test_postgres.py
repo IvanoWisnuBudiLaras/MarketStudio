@@ -141,13 +141,14 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
         self.assertEqual(specs[4].name, "auth_and_v3_tables")
         self.assertEqual(specs[5].name, "v3_workbooks")
         self.assertEqual(specs[6].name, "native_pg_runtime_privileges")
+        self.assertEqual(specs[7].name, "security_foundation")
         for spec in specs:
             self.assertTrue(spec.up_path.is_file())
             self.assertTrue(spec.down_path.is_file())
@@ -169,6 +170,8 @@ class PostgresIntegrationTest(unittest.TestCase):
     """Full end-to-end verification against an isolated local PostgreSQL 17 database."""
 
     _DOMAIN_TABLES = (
+        "user_feature_entitlements",
+        "user_security_roles",
         "v3_pending_business_names",
         "v3_batch_expiry",
         "v3_workspace_profiles",
@@ -285,15 +288,26 @@ class PostgresIntegrationTest(unittest.TestCase):
         reasons = {row["action"]: json.loads(row["payload_json"])["reason"] for row in rows}
         self.assertEqual(reasons, {"offering.archived": "Tidak tersedia", "offering.unarchived": "Tersedia kembali"})
 
+    def test_super_admin_provisioning_is_singleton(self) -> None:
+        svc = self.server.service
+        first = svc.provision_admin_user(full_name="Admin Satu", email="admin1@example.test", password="SandiAman123!")
+        second = svc.provision_admin_user(full_name="Admin Dua", email="admin2@example.test", password="SandiAman123!")
+        first_id = first["user_id"]
+        second_id = second["user_id"]
+        self.assertEqual(svc.provision_super_admin(first_id)["global_role"], "SUPER_ADMIN")
+        with self.assertRaises(DomainError) as caught:
+            svc.provision_super_admin(second_id)
+        self.assertEqual(caught.exception.code, "super_admin_exists")
+
     def test_pg_migrations_apply_idempotent_rollback_and_checksum(self) -> None:
         self._stop_server()
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0007", "0006", "0005", "0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -307,7 +321,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -318,7 +332,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
@@ -369,14 +383,14 @@ class PostgresIntegrationTest(unittest.TestCase):
                 apply_migrations(self.pg_url, migrations_dir=tmp_migs)
 
         # 4. Step rollback (0002..0007) disables RLS cleanly, then re-apply 0002..0007
-        rolled_one = rollback_migrations(self.pg_url, steps=6)
-        self.assertEqual(rolled_one, ["0007", "0006", "0005", "0004", "0003", "0002"])
+        rolled_one = rollback_migrations(self.pg_url, steps=7)
+        self.assertEqual(rolled_one, ["0008", "0007", "0006", "0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg
@@ -1105,6 +1119,13 @@ class PostgresIntegrationTest(unittest.TestCase):
             self.assertIn("users", granted)
             self.assertIn("pricing_decisions", granted)
             self.assertIn("v3_workbooks", granted)
+            self.assertIn("user_security_roles", granted)
+            self.assertIn("user_feature_entitlements", granted)
+            with db_transaction(database_url=self.pg_url) as conn:
+                for table in ("user_security_roles", "user_feature_entitlements"):
+                    permissions = conn.execute("SELECT has_table_privilege(?, ?, 'SELECT') AS readable, has_table_privilege(?, ?, 'INSERT') AS writable", (runtime_role, table, runtime_role, table)).fetchone()
+                    self.assertTrue(permissions["readable"])
+                    self.assertFalse(permissions["writable"])
 
             init_db(database_url=runtime_dsn, auto_migrate=False)
             svc = BaselineService(database_url=runtime_dsn, backend="postgres")

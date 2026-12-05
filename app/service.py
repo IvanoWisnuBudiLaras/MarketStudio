@@ -1087,6 +1087,31 @@ class BaselineService:
                 )
             return 201, result
 
+    def get_global_role(self, user_id: str) -> str:
+        """Return the stored security role; accounts without an override remain USER."""
+        if not isinstance(user_id, str) or not user_id.startswith("usr_"):
+            return "USER"
+        with self._tx() as conn:
+            row = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (user_id,)).fetchone()
+        return str(row["global_role"]) if row else "USER"
+
+    def provision_super_admin(self, user_id: str) -> dict[str, str]:
+        """Promote one verified active user using an operator-controlled database connection."""
+        if not isinstance(user_id, str) or not user_id.startswith("usr_"):
+            raise DomainError(422, "validation_error", "ID pengguna tidak valid.")
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock("security:super_admin")
+            user = conn.execute("SELECT user_id, status, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if not user or user["status"] != "active" or not user["is_email_verified"]:
+                raise DomainError(404, "eligible_user_not_found", "Pengguna aktif terverifikasi tidak ditemukan.")
+            current = conn.execute("SELECT user_id FROM user_security_roles WHERE global_role = 'SUPER_ADMIN'").fetchone()
+            if current and current["user_id"] != user_id:
+                raise DomainError(409, "super_admin_exists", "Super Admin sudah tersedia.")
+            if not current:
+                conn.execute("INSERT INTO user_security_roles (user_id, global_role, updated_at) VALUES (?, 'SUPER_ADMIN', ?) ON CONFLICT(user_id) DO UPDATE SET global_role = 'SUPER_ADMIN', updated_at = excluded.updated_at", (user_id, _utc_now()))
+                _record_audit(conn, "system", "operator:provision-cli", "security.super_admin_provisioned", "user", user_id, {})
+            return {"user_id": user_id, "global_role": "SUPER_ADMIN"}
+
     def _assert_workspace_access(
         self,
         conn: Any,

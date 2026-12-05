@@ -599,6 +599,7 @@ def auth_session(request: Request, principal: str = Depends(actor)):
     pending_bname = None if has_workspace else _get_pending_business_name(service, principal)
     return reply(request, 200, item={
         "actor_id": principal,
+        "global_role": service.get_global_role(principal),
         "authenticated": True,
         "has_workspace": has_workspace,
         "pending_business_name": pending_bname,

@@ -317,6 +317,22 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
 
+CREATE TABLE IF NOT EXISTS user_security_roles (
+    user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    global_role TEXT NOT NULL DEFAULT 'USER' CHECK (global_role IN ('USER', 'SUPER_ADMIN')),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS user_security_one_super_admin ON user_security_roles (global_role) WHERE global_role = 'SUPER_ADMIN';
+INSERT OR IGNORE INTO user_security_roles (user_id, global_role) SELECT user_id, 'USER' FROM users;
+
+CREATE TABLE IF NOT EXISTS user_feature_entitlements (
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    feature_key TEXT NOT NULL CHECK (length(feature_key) BETWEEN 1 AND 120),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, feature_key)
+);
+
 CREATE TABLE IF NOT EXISTS tax_identities (
     tax_identity_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
