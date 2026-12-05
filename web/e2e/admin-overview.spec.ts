@@ -1,0 +1,55 @@
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, test } from "@playwright/test";
+
+const root = resolve(process.cwd(), "..");
+const python = process.env.MARKETSTUDIO_TEST_PYTHON ?? join(root, ".venv/bin/python");
+
+function freePort() {
+  return new Promise<number>((resolvePort, reject) => {
+    const socket = createServer().once("error", reject).listen(0, "127.0.0.1", () => {
+      const address = socket.address();
+      if (!address || typeof address === "string") throw new Error("Missing test port");
+      socket.close((error) => error ? reject(error) : resolvePort(address.port));
+    });
+  });
+}
+
+async function stop(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((done) => { child.once("exit", () => done()); child.kill("SIGTERM"); });
+}
+
+test("provisioned administrator reaches protected overview without a workspace", async ({ page }) => {
+  const dir = mkdtempSync(join(tmpdir(), "ms-admin-browser-"));
+  const db = join(dir, "admin.sqlite3");
+  const identities = join(dir, "identities.json");
+  writeFileSync(identities, JSON.stringify({ "admin-test": randomBytes(32).toString("hex") }), { mode: 0o600 });
+  execFileSync(python, ["-c", "import sys; from app.db import init_db; from app.service import BaselineService; p=sys.argv[1]; init_db(db_path=p); s=BaselineService(p); u=s.provision_admin_user(full_name='Demo Admin',email='admin@example.test',password='SandiKuat123!'); s.provision_super_admin(u['user_id']); s.close()", db], { cwd: root });
+  const webPort = await freePort();
+  const apiPort = await freePort();
+  const env = { ...process.env, MARKETSTUDIO_ENV: "test", MARKETSTUDIO_V3_SQLITE: db, MARKETSTUDIO_V3_IDENTITIES: identities, MARKETSTUDIO_V3_API_PORT: String(apiPort) };
+  const backend = spawn(python, ["-m", "uvicorn", "app.v3:app", "--host", "127.0.0.1", "--port", String(apiPort)], { cwd: root, env, stdio: "ignore" });
+  const web = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)], { env, stdio: "ignore" });
+  const origin = `http://127.0.0.1:${webPort}`;
+  try {
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${apiPort}/health`).catch(() => undefined))?.status).toBe(200);
+    await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
+    await page.goto(`${origin}/login`);
+    await page.getByLabel("Email", { exact: true }).fill("admin@example.test");
+    await page.getByLabel("Password", { exact: true }).fill("SandiKuat123!");
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await expect(page).toHaveURL(`${origin}/admin`);
+    await expect(page.getByRole("heading", { name: "MarketStudio Administration" })).toBeVisible();
+    await expect(page.getByText("Not configured", { exact: false })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toHaveCount(0);
+  } finally {
+    await stop(web);
+    await stop(backend);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
