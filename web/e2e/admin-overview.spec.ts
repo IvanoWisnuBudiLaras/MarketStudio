@@ -29,7 +29,7 @@ test("provisioned administrator reaches protected overview without a workspace",
   const db = join(dir, "admin.sqlite3");
   const identities = join(dir, "identities.json");
   writeFileSync(identities, JSON.stringify({ "admin-test": randomBytes(32).toString("hex") }), { mode: 0o600 });
-  execFileSync(python, ["-c", "import sys; from app.db import init_db; from app.service import BaselineService; p=sys.argv[1]; init_db(db_path=p); s=BaselineService(p); a=s.provision_admin_user(full_name='Demo Admin',email='admin@example.test',password='SandiKuat123!'); s.provision_super_admin(a['user_id']); u=s.provision_admin_user(full_name='Demo User',email='user@example.test',password='SandiKuat123!'); s.create_workspace({'name':'Toko Uji','business_type':'goods'},actor=u['user_id']); s.set_user_entitlement(a['user_id'],u['user_id'],'ai.chat',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'creative.generate',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'creative.read',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'products.read',False,'Uji'); x=s.provision_admin_user(full_name='Demo Tanpa Lembar',email='nosheet@example.test',password='SandiKuat123!'); _, w=s.create_workspace({'name':'Toko Tanpa Lembar','business_type':'goods'},actor=x['user_id']); s.create_offering(w['workspace_id'],x['user_id'],{'name':'Produk Terbatas','offering_type':'goods','unit':'pcs','unit_price_idr':1000}); s.set_user_entitlement(a['user_id'],x['user_id'],'finance.read',False,'Uji'); s.set_user_entitlement(a['user_id'],x['user_id'],'inventory.read',False,'Uji'); s.set_user_entitlement(a['user_id'],x['user_id'],'spreadsheet.read',False,'Uji'); s.set_user_entitlement(a['user_id'],x['user_id'],'creative.write',False,'Uji'); s.close()", db], { cwd: root });
+  execFileSync(python, ["-c", "import sys; from app.db import init_db; from app.service import BaselineService; p=sys.argv[1]; init_db(db_path=p); s=BaselineService(p); a=s.provision_admin_user(full_name='Demo Admin',email='admin@example.test',password='SandiKuat123!'); s.provision_super_admin(a['user_id']); u=s.provision_admin_user(full_name='Demo User',email='user@example.test',password='SandiKuat123!'); s.create_workspace({'name':'Toko Uji','business_type':'goods'},actor=u['user_id']); s.set_user_entitlement(a['user_id'],u['user_id'],'ai.chat',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'creative.generate',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'creative.read',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'products.read',False,'Uji'); s.set_user_entitlement(a['user_id'],u['user_id'],'products.write',False,'Uji'); z=s.provision_admin_user(full_name='Demo Tulis',email='writeonly@example.test',password='SandiKuat123!'); s.create_workspace({'name':'Toko Tulis','business_type':'goods'},actor=z['user_id']); s.set_user_entitlement(a['user_id'],z['user_id'],'products.read',False,'Uji'); x=s.provision_admin_user(full_name='Demo Tanpa Lembar',email='nosheet@example.test',password='SandiKuat123!'); _, w=s.create_workspace({'name':'Toko Tanpa Lembar','business_type':'goods'},actor=x['user_id']); s.create_offering(w['workspace_id'],x['user_id'],{'name':'Produk Terbatas','offering_type':'goods','unit':'pcs','unit_price_idr':1000}); s.set_user_entitlement(a['user_id'],x['user_id'],'finance.read',False,'Uji'); s.set_user_entitlement(a['user_id'],x['user_id'],'inventory.read',False,'Uji'); s.set_user_entitlement(a['user_id'],x['user_id'],'spreadsheet.read',False,'Uji'); s.set_user_entitlement(a['user_id'],x['user_id'],'creative.write',False,'Uji'); s.close()", db], { cwd: root });
   const webPort = await freePort();
   const apiPort = await freePort();
   const env = { ...process.env, MARKETSTUDIO_ENV: "test", MARKETSTUDIO_V3_SQLITE: db, MARKETSTUDIO_V3_IDENTITIES: identities, MARKETSTUDIO_V3_API_PORT: String(apiPort) };
@@ -143,6 +143,23 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByRole("button", { name: "Pratinjau SVG" })).toHaveCount(0);
     await page.goto(`${origin}/worksheet`);
     await expect(page.getByText("Akun ini tidak memiliki akses ke lembar kerja.")).toBeVisible();
+    await page.goto(`${origin}/app`);
+    await page.getByRole("button", { name: "Keluar" }).click();
+    await page.goto(`${origin}/login`);
+    await page.getByLabel("Email", { exact: true }).fill("writeonly@example.test");
+    await page.getByLabel("Password", { exact: true }).fill("SandiKuat123!");
+    await page.getByRole("button", { name: "Masuk", exact: true }).click();
+    await page.getByRole("group", { name: "Submenu Business Studio" }).getByRole("button", { name: "Produk & Jasa" }).click();
+    await expect(page.getByText("Anda dapat menambah produk, tetapi tidak memiliki akses untuk melihat katalog.")).toBeVisible();
+    await expect(page.getByText("Daftar Katalog Produk Usaha")).toHaveCount(0);
+    await page.getByRole("button", { name: "Tambah Produk / Jasa", exact: true }).click();
+    const addProduct = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
+    await addProduct.getByLabel("Nama produk / layanan").fill("Barang Tulis");
+    await addProduct.getByLabel("Satuan", { exact: true }).fill("pcs");
+    await addProduct.getByLabel("Harga jual per satuan (Rp)").fill("1000");
+    await addProduct.getByRole("button", { name: "Simpan produk" }).click();
+    await expect(addProduct).toHaveCount(0);
+
   } finally {
     await stop(web);
     await stop(backend);

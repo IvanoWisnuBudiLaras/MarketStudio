@@ -157,9 +157,10 @@ export default function Studio({
 
   useEffect(() => {
     if (!workspaceCapabilities) return;
-    const productAccess = workspaceCapabilities["products.read"] === true;
-    const purchaseAccess = productAccess && workspaceCapabilities["transactions.create"] === true && workspaceCapabilities["inventory.write"] === true;
-    const inventoryAccess = productAccess && workspaceCapabilities["inventory.read"] === true && workspaceCapabilities["finance.read"] === true;
+    const productRead = workspaceCapabilities["products.read"] === true;
+    const productAccess = productRead || workspaceCapabilities["products.write"] === true;
+    const purchaseAccess = productRead && workspaceCapabilities["transactions.create"] === true && workspaceCapabilities["inventory.write"] === true;
+    const inventoryAccess = productRead && workspaceCapabilities["inventory.read"] === true && workspaceCapabilities["finance.read"] === true;
     if ((businessSub === "produk" && !productAccess) || (businessSub === "pembelian" && !purchaseAccess) || (businessSub === "persediaan" && !inventoryAccess)) setBusinessSub("ringkasan");
   }, [workspaceCapabilities, businessSub]);
   useEffect(() => {
@@ -418,7 +419,7 @@ export default function Studio({
     ? activeProfile.has_inventory || activeProfile.has_raw_materials
     : true;
   const visibleBusinessSubmenus = BUSINESS_SUBMENUS.filter((sub) => {
-    if (sub.id === "produk" && workspaceCapabilities?.["products.read"] !== true) return false;
+    if (sub.id === "produk" && workspaceCapabilities?.["products.read"] !== true && workspaceCapabilities?.["products.write"] !== true) return false;
     if (sub.id === "pembelian") return showPembelianSub && workspaceCapabilities?.["products.read"] === true && workspaceCapabilities?.["transactions.create"] === true && workspaceCapabilities?.["inventory.write"] === true;
     if (sub.id === "persediaan") return showPersediaanSub && workspaceCapabilities?.["products.read"] === true && workspaceCapabilities?.["inventory.read"] === true && workspaceCapabilities?.["finance.read"] === true;
     return true;
@@ -997,7 +998,7 @@ export default function Studio({
                       },
                     ]
                   : []),
-                ...(workspaceCapabilities?.["products.read"] && workspaceCapabilities?.["products.write"] ? [{
+                ...(workspaceCapabilities?.["products.write"] ? [{
                   key: "act-add",
                   label: "Aksi Cepat → Tambah Produk / Jasa",
                   run: () => {
@@ -1309,6 +1310,7 @@ function WorkspaceView({
   if (businessSub === "produk") {
     return (
       <ProdukSubmenuView
+        canRead={canReadProducts}
         canWrite={canWriteProducts}
         offerings={offerings}
         archivedOfferings={archivedOfferings}

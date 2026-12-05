@@ -946,6 +946,7 @@ export function ProdukSubmenuView({
   save,
   onReload,
   canWrite = true,
+  canRead = true,
 }: {
   offerings: Offering[];
   archivedOfferings: Offering[];
@@ -953,6 +954,7 @@ export function ProdukSubmenuView({
   save: (endpoint: string, body: object) => Promise<void>;
   onReload: () => void;
   canWrite?: boolean;
+  canRead?: boolean;
 }) {
   const [filter, setFilter] = useState<"active" | "goods" | "service" | "archived">("active");
   const [statusFilter, setStatusFilter] = useState<"active" | "archived">("active");
@@ -1081,7 +1083,7 @@ export function ProdukSubmenuView({
 
       {actionErr && <p role="alert" className="auth-alert error">{actionErr}</p>}
 
-      <Panel title="Daftar Katalog Produk Usaha">
+      {canRead ? <Panel title="Daftar Katalog Produk Usaha">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="segmented-toggle" role="tablist" aria-label="Status produk">
@@ -1215,7 +1217,7 @@ export function ProdukSubmenuView({
             </table>
           </div>
         )}
-      </Panel>
+      </Panel> : <p>Anda dapat menambah produk, tetapi tidak memiliki akses untuk melihat katalog.</p>}
 
       {showAddModal && (
         <div
