@@ -86,6 +86,9 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByText("Pengaturan ini dibaca dari konfigurasi server dan tidak dapat diubah melalui halaman ini.")).toBeVisible();
     await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("link", { name: "Log Center" }).click();
+    await page.getByLabel("Kategori").selectOption("security");
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
+    await expect(page.getByText("security.entitlement_updated").first()).toBeVisible();
     await page.getByLabel("Aksi", { exact: true }).fill("security.entitlement_updated");
     await page.getByRole("button", { name: "Filter", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "peristiwa audit" })).toBeVisible();
