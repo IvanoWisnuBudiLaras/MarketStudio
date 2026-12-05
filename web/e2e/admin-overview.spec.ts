@@ -71,6 +71,11 @@ test("provisioned administrator reaches protected overview without a workspace",
     await expect(page.getByText("Terjangkau", { exact: true })).toHaveCount(2);
     await expect(page.getByText("Not configured", { exact: true })).toHaveCount(2);
     await page.getByRole("link", { name: "Overview" }).click();
+    await page.getByRole("link", { name: "Keamanan AI", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Keamanan AI" })).toBeVisible();
+    await expect(page.getByText("Lingkungan nonpublik")).toBeVisible();
+    await expect(page.getByText("Not configured", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("link", { name: "Log Center" }).click();
     await page.getByLabel("Aksi", { exact: true }).fill("security.entitlement_updated");
     await page.getByRole("button", { name: "Filter", exact: true }).click();
