@@ -72,8 +72,8 @@ Regresi Business pada run lokal pertama menerima HTTP 502 saat simulasi retry pe
 
 ## Manajemen akun demo privat
 
-Product Owner mensyaratkan enam akun demo privat pada PostgreSQL production, penugasan reviewer, kontrol sesi dan status, reset aman, serta metadata koneksi yang terbatas pada Super Admin dengan MFA. Implementasi belum tersedia. Tabel sesi saat ini memakai token sebagai primary key. Jangan mengirim token tersebut ke UI atau audit. Jalur proxy saat ini hanya meneruskan identitas IP untuk registrasi trial. Metadata IP login belum tersedia dan tidak boleh berasal dari header klien yang dapat dipalsukan.
+Migrasi aditif `0019` menambah binding enam slot ke akun dan workspace. CLI provisioning memakai layanan pembuatan profil, produk, pembelian dan penjualan. Akun produk tetap dimulai dari database tanpa transaksi. Slot dapat ditugaskan setelah seeding selesai. CLI membuat alias baru dan berhenti saat ada konflik dengan akun existing.
 
-Sebelum release, review end-to-end harus mencakup penugasan dan expiry, pencabutan sesi, reset satu kali, tenant isolation, retensi metadata yang ditegakkan, masking, privacy notice, audit pembacaan dan perubahan, serta spoofing proxy. Enam akun production belum diprovisikan.
+Panel Pengguna dan Hak Akses dan API memerlukan Super Admin dengan sesi TOTP yang masih berlaku. Undangan memiliki digest di database, berlaku sekali, dan disampaikan oleh Product Owner melalui kanal privat. Penugasan ulang, pencabutan dan penonaktifan mengakhiri kredensial dan sesi terkait. IP berasal dari header platform Vercel yang dipetakan oleh proxy autentik melalui HTTPS. IP disamarkan di daftar sesi dan pembukaan alamat lengkap dicatat. Pembersihan metadata berjalan saat startup serta setiap menit dan diuji pada PostgreSQL 17.
 
-Product Owner menetapkan Vercel sebagai satu-satunya ingress IP tepercaya dan retensi metadata koneksi 30 hari. Pembersihan terikat waktu, masking dan perlindungan header tetap perlu diimplementasikan serta diuji.
+Bukti lokal mencakup enam akun melalui Chromium dan API mode production dengan PostgreSQL 17 terisolasi, SMTP loopback untuk registrasi reviewer, serta browser yang memakai emulasi ingress Vercel. Verifikasi deployment dan akun production tetap menunggu persetujuan cutover. [Checklist dan kriteria penerimaan](release-task-list.md)

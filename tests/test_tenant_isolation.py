@@ -293,6 +293,7 @@ class PostgresTenantIsolationIntegrationTest(unittest.TestCase):
     """PostgreSQL 17 tenant isolation verification (Issue #6)."""
 
     _DOMAIN_TABLES = (
+        "private_demo_accounts",
         "creative_assets",
         "creative_image_attempts",
         "poster_drafts",

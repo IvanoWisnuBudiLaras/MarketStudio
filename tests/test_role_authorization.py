@@ -446,6 +446,7 @@ class PostgresRoleAuthorizationTest(unittest.TestCase):
     """PostgreSQL 17 live integration test for Issue #31 role authorization and state invariance."""
 
     _DOMAIN_TABLES = (
+        "private_demo_accounts",
         "creative_assets",
         "creative_image_attempts",
         "poster_drafts",

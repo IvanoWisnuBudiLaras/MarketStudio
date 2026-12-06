@@ -41,6 +41,14 @@ from app.db import (
     db_transaction,
     resolve_db_config,
 )
+from app.private_demo import (
+    INVITE_PREFIX,
+    SESSION_DIGEST_PREFIX,
+    demo_account,
+    require_demo_access,
+    reset_token_key,
+    session_digest,
+)
 from app.policies import BASELINE_USER_CAPABILITIES, CAPABILITIES, effective_workspace_capability, is_workspace_role
 from app.domain import (
     DEFAULT_TAX_REASON,
@@ -407,10 +415,10 @@ class BaselineService:
             raise DomainError(401, "unauthenticated", "Session token wajib disertakan.")
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT actor_id, revoked_at, created_at FROM sessions WHERE token = ?",
-                (token,),
+                "SELECT token, actor_id, revoked_at, created_at FROM sessions WHERE token IN (?, ?)",
+                (token, session_digest(token)),
             ).fetchone()
-            if not row or row["revoked_at"] is not None:
+            if token.startswith(SESSION_DIGEST_PREFIX) or not row or row["revoked_at"] is not None:
                 raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
             if row["created_at"]:
                 created_ts = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
@@ -428,6 +436,16 @@ class BaselineService:
                 ).fetchone()
                 if not user or user["status"] != "active" or (not bool(user["is_email_verified"]) and not self._can_access_unverified(conn, actor_id)):
                     raise DomainError(401, "unauthenticated", "Session tidak valid atau akun belum terverifikasi.")
+                if self.backend == "postgres":
+                    demo = demo_account(conn, actor_id)
+                    require_demo_access(demo, status_code=401)
+                    if demo:
+                        activity_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+                        conn.execute("""
+                            UPDATE sessions SET demo_last_activity = ?
+                            WHERE token = ? AND demo_session_id IS NOT NULL AND revoked_at IS NULL
+                                AND demo_last_activity <= ?
+                        """, (_utc_now(), row["token"], activity_cutoff))
             return actor_id
 
     def require_admin_mfa(self, token: str | None, principal: str) -> None:
@@ -447,12 +465,12 @@ class BaselineService:
 
     def revoke_session(self, token: str) -> None:
         """Revoke active session token."""
-        if not token:
+        if not token or token.startswith(SESSION_DIGEST_PREFIX):
             return
         with self._tx(immediate=True) as conn:
             conn.execute(
-                "UPDATE sessions SET revoked_at = ? WHERE token = ? AND revoked_at IS NULL",
-                (_utc_now(), token),
+                "UPDATE sessions SET revoked_at = ? WHERE token IN (?, ?) AND revoked_at IS NULL",
+                (_utc_now(), token, session_digest(token)),
             )
 
     def _update_rate_limit(
@@ -628,6 +646,7 @@ class BaselineService:
         password: str,
         workspace_name: str | None = None,
         business_type: str = "hybrid",
+        demo_slot: int | None = None,
     ) -> dict[str, Any]:
         """Provision a verified active admin user via server-side CLI without SMTP or public auto-verification."""
         clean_name, npwp_digits, npwp_masked, clean_email, valid_password = validate_registration_input(
@@ -671,6 +690,8 @@ class BaselineService:
                     """,
                     (f"tax_{uuid.uuid4().hex[:12]}", user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
                 )
+            if demo_slot is not None:
+                conn.execute("INSERT INTO private_demo_accounts (slot, user_id) VALUES (?, ?)", (demo_slot, user_id))
             _record_audit(
                 conn,
                 "system",
@@ -678,7 +699,7 @@ class BaselineService:
                 "auth.admin_provisioned",
                 "user",
                 user_id,
-                {"email": clean_email, "npwp_masked": npwp_masked},
+                {"email": clean_email, "npwp_masked": npwp_masked} if demo_slot is None else {},
             )
 
         workspace_info: dict[str, Any] | None = None
@@ -751,7 +772,9 @@ class BaselineService:
                 "session_token": session_token,
             }
 
-    def login_user(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def login_user(
+        self, payload: dict[str, Any], *, connection: tuple[str | None, str | None] = (None, None),
+    ) -> dict[str, Any]:
         """Authenticate user via email and password with rate-limiting."""
         email_raw = payload.get("email")
         password_raw = payload.get("password")
@@ -782,6 +805,8 @@ class BaselineService:
                 )
 
             user_id = str(user["user_id"])
+            demo = demo_account(conn, user_id) if self.backend == "postgres" else None
+            require_demo_access(demo)
             mfa_verified_at = None
             if _is_production_env() and conn.execute(
                 "SELECT 1 FROM user_security_roles WHERE user_id = ? AND global_role = 'SUPER_ADMIN'", (user_id,),
@@ -803,10 +828,17 @@ class BaselineService:
             self._clear_rate_limit(conn, rate_key)
             token = f"sess_{uuid.uuid4().hex}"
             now = _utc_now()
+            stored_token = session_digest(token) if demo else token
             conn.execute(
                 "INSERT INTO sessions (token, actor_id, created_at, revoked_at, admin_mfa_verified_at) VALUES (?, ?, ?, NULL, ?)",
-                (token, user_id, now, mfa_verified_at),
+                (stored_token, user_id, now, mfa_verified_at),
             )
+
+            if demo:
+                conn.execute("""
+                    UPDATE sessions SET demo_session_id = ?, demo_ip = ?, demo_user_agent = ?, demo_last_activity = ?
+                    WHERE token = ?
+                """, (uuid.uuid4().hex, *connection, now, stored_token))
 
             # Get user tax identity masked
             tax = conn.execute("SELECT npwp_masked FROM tax_identities WHERE user_id = ?", (user_id,)).fetchone()
@@ -822,7 +854,8 @@ class BaselineService:
                 """,
                 (user_id,),
             ).fetchall()
-            ws_membership = next((row for row in memberships if is_workspace_role(row["role"])), None)
+            ws_membership = next((row for row in memberships if is_workspace_role(row["role"])
+                                  and (not demo or row["workspace_id"] == demo["workspace_id"])), None)
 
             workspace_info = None
             if ws_membership:
@@ -869,23 +902,17 @@ class BaselineService:
         with self._tx(immediate=True) as conn:
             user = conn.execute("SELECT user_id, full_name FROM users WHERE email = ? AND status = 'active'", (email,)).fetchone()
             token = None
-            if user:
-                user_id = str(user["user_id"])
+            if user and not (self.backend == "postgres" and demo_account(conn, user["user_id"])):
                 token = secrets.token_urlsafe(32)
                 now = _utc_now()
                 expires_at = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-                conn.execute(
-                    """
+                conn.execute("""
                     INSERT INTO password_reset_tokens (token, user_id, expires_at, consumed_at, created_at)
                     VALUES (?, ?, ?, NULL, ?)
-                    """,
-                    (token, user_id, expires_at, now),
-                )
+                """, (token, user["user_id"], expires_at, now))
                 if smtp_cfg is not None:
                     subject, text_body = build_password_reset_email(
-                        full_name=str(user["full_name"]),
-                        token=token,
-                        app_base_url=smtp_cfg.app_base_url,
+                        full_name=str(user["full_name"]), token=token, app_base_url=smtp_cfg.app_base_url,
                     )
                     send_auth_email(smtp_cfg, to_email=email, subject=subject, text_body=text_body)
             expose_test_token = (
@@ -898,9 +925,9 @@ class BaselineService:
                 **({"reset_token": token} if expose_test_token else {}),
             }
 
-    def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def reset_password(self, payload: dict[str, Any], *, demo_invitation: bool = False) -> dict[str, Any]:
         """Reset password using valid reset token."""
-        if self._active_registration_mode() == "closed" or not self.runtime_setting("registration"):
+        if not demo_invitation and (self._active_registration_mode() == "closed" or not self.runtime_setting("registration")):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -910,12 +937,31 @@ class BaselineService:
         password_raw = payload.get("new_password", payload.get("password"))
         if not isinstance(token_raw, str) or not token_raw.strip():
             raise DomainError(422, "validation_error", "Token reset password wajib diisi.")
-        clean_token = token_raw.strip()
+        invitation_token = token_raw.strip()
+        if invitation_token.startswith(INVITE_PREFIX) != demo_invitation or (demo_invitation and self.backend != "postgres"):
+            raise DomainError(404, "token_not_found", "Token reset password tidak valid atau tidak ditemukan.")
+        if demo_invitation:
+            self._enforce_rate_limits(("demo_invite:global", 40, 60, 60))
+        clean_token = reset_token_key(invitation_token)
         new_password = validate_password_strength(password_raw)
         new_hash = _hash_password(new_password)
 
         with self._tx(immediate=True) as conn:
             lock = " FOR UPDATE" if self.backend == "postgres" else ""
+            if self.backend == "postgres":
+                # Take the user lock before the token lock, as demo reassignments do.
+                owner = conn.execute("""
+                    SELECT u.user_id, u.status FROM users u
+                    JOIN password_reset_tokens t ON t.user_id = u.user_id
+                    WHERE t.token = ? FOR UPDATE OF u
+                """, (clean_token,)).fetchone()
+                if owner:
+                    demo = demo_account(conn, owner["user_id"])
+                    if bool(demo) != demo_invitation:
+                        raise DomainError(404, "token_not_found", "Token reset password tidak valid atau tidak ditemukan.")
+                    require_demo_access(demo)
+                    if demo and owner["status"] != "active":
+                        raise DomainError(403, "account_suspended", "Akun Anda telah dinonaktifkan.")
             row = conn.execute(
                 """
                 SELECT token, user_id, expires_at, consumed_at
@@ -961,6 +1007,7 @@ class BaselineService:
                 (user_id,),
             ).fetchall()
 
+            demo = demo_account(conn, user_id) if self.backend == "postgres" else None
             return {
                 "user_id": user["user_id"],
                 "full_name": user["full_name"],
@@ -971,7 +1018,8 @@ class BaselineService:
                     "validation_status": tax["validation_status"] if tax else None,
                     "issuing_country": tax["issuing_country"] if tax else "ID",
                 } if tax else None,
-                "workspaces": [_row_to_workspace(w) for w in workspaces if is_workspace_role(w["role"])],
+                "workspaces": [_row_to_workspace(w) for w in workspaces if is_workspace_role(w["role"])
+                               and (not demo or w["workspace_id"] == demo["workspace_id"])],
             }
 
     def complete_business_onboarding(
@@ -979,12 +1027,17 @@ class BaselineService:
         user_id: str,
         payload: dict[str, Any],
         post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
+        *,
+        private_demo: bool = False,
     ) -> dict[str, Any]:
         """Onboard business workspace bound to user (One Account, One Business)."""
         b_name, b_category, b_type, country, currency = validate_business_onboarding_input(payload)
 
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"onboarding:{user_id}")
+            demo = demo_account(conn, user_id) if self.backend == "postgres" else None
+            if bool(demo) != private_demo:
+                raise DomainError(403, "demo_workspace_restricted", "Workspace demo ditetapkan saat provisioning.")
             user = conn.execute("SELECT user_id, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
             if not user:
                 raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
@@ -1022,6 +1075,9 @@ class BaselineService:
                 (workspace_id, user_id, created_at),
             )
 
+            if demo:
+                conn.execute("UPDATE workspaces SET is_demo = ? WHERE workspace_id = ?", (True, workspace_id))
+                conn.execute("UPDATE private_demo_accounts SET workspace_id = ? WHERE user_id = ?", (workspace_id, user_id))
             result = {
                 "workspace_id": workspace_id,
                 "name": b_name,
@@ -1030,7 +1086,7 @@ class BaselineService:
                 "country": country,
                 "currency": currency,
                 "timezone": "Asia/Jakarta",
-                "is_demo": False,
+                "is_demo": bool(demo),
                 "created_at": created_at,
             }
             if post_insert_hook is not None:
@@ -1113,7 +1169,9 @@ class BaselineService:
                 """,
                 (actor_id,),
             ).fetchall()
-            return [_row_to_workspace(r) for r in rows if is_workspace_role(r["membership_role"])]
+            demo = demo_account(conn, actor_id) if self.backend == "postgres" else None
+            return [_row_to_workspace(r) for r in rows if is_workspace_role(r["membership_role"])
+                    and (not demo or r["workspace_id"] == demo["workspace_id"])]
 
     def create_workspace(
         self,
@@ -1126,6 +1184,8 @@ class BaselineService:
 
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"principal:{actor}")
+            if self.backend == "postgres" and demo_account(conn, actor):
+                raise DomainError(403, "demo_workspace_restricted", "Akun demo hanya dapat memakai workspace demo sendiri.")
             if idempotency_key:
                 existing = conn.execute(
                     """
@@ -1476,6 +1536,8 @@ class BaselineService:
             raise DomainError(422, "validation_error", "ID pengguna tidak valid.")
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock("security:super_admin")
+            if self.backend == "postgres" and demo_account(conn, user_id):
+                raise DomainError(403, "demo_super_admin_forbidden", "Akun demo tidak dapat menjadi Super Admin.")
             user = conn.execute("SELECT user_id, status, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
             if not user or user["status"] != "active" or not user["is_email_verified"]:
                 raise DomainError(404, "eligible_user_not_found", "Pengguna aktif terverifikasi tidak ditemukan.")
@@ -1499,6 +1561,12 @@ class BaselineService:
             "SELECT workspace_id FROM workspaces WHERE workspace_id = ?",
             (workspace_id,),
         ).fetchone()
+        demo = demo_account(conn, actor_id) if self.backend == "postgres" else None
+        private_owner = conn.execute(
+            "SELECT user_id FROM private_demo_accounts WHERE workspace_id = ?", (workspace_id,),
+        ).fetchone() if self.backend == "postgres" else None
+        if (demo and demo["workspace_id"] != workspace_id) or (private_owner and private_owner["user_id"] != actor_id):
+            raise DomainError(404, "workspace_not_found", "Workspace tidak ditemukan atau akses ditolak.")
         membership = conn.execute(
             """
             SELECT role, revoked_at FROM workspace_memberships

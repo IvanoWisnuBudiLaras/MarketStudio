@@ -141,7 +141,7 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
@@ -177,6 +177,7 @@ class PostgresIntegrationTest(unittest.TestCase):
     """Full end-to-end verification against an isolated local PostgreSQL 17 database."""
 
     _DOMAIN_TABLES = (
+        "private_demo_accounts",
         "runtime_settings",
         "creative_assets",
         "creative_image_attempts",
@@ -338,7 +339,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "ai.chat"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "ai.review"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -356,7 +357,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "products.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "products.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -373,7 +374,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Transaksi", email="transaction-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "transactions.create"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016", "0017", "0018"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "transactions.create")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -388,7 +389,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Persediaan", email="inventory-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "inventory.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016", "0017", "0018"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016", "0017", "0018", "0019"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.write")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -403,7 +404,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Spreadsheet", email="spreadsheet-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "spreadsheet.read"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016", "0017", "0018"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016", "0017", "0018", "0019"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "spreadsheet.read")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -736,7 +737,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "finance.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.read"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0016", "0017", "0018"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0016", "0017", "0018", "0019"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -754,7 +755,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "creative.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "creative.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016", "0017", "0018"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016", "0017", "0018", "0019"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -768,10 +769,10 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0019", "0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -785,7 +786,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -796,7 +797,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
@@ -848,13 +849,13 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # Keep migration 0001, verify RLS is rolled back, then re-apply the rest.
         rolled_one = rollback_migrations(self.pg_url, steps=len(discover_migrations()) - 1)
-        self.assertEqual(rolled_one, ["0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
+        self.assertEqual(rolled_one, ["0019", "0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg
@@ -1629,6 +1630,211 @@ class PostgresIntegrationTest(unittest.TestCase):
             results = list(pool.map(register, range(8)))
         self.assertEqual(results.count("ok"), 5, results)
         self.assertEqual(results.count("rate_limited"), 3, results)
+
+    def test_private_demo_production_lifecycle_and_retention(self):
+        from base64 import b32encode
+        import secrets
+        import time
+        from zoneinfo import ZoneInfo
+
+        import psycopg
+        from fastapi.testclient import TestClient
+        from app.admin_auth import _totp
+        from app.private_demo import reset_token_key, session_digest
+        from app.v3 import app
+        from scripts.provision_private_demos import SCENARIOS, _seed_account
+
+        operator = self.server.service
+        password = "FixtureReviewer123!"
+        admin = operator.provision_admin_user(full_name="Admin fixture", email="admin@fixture.example", password=password)
+        operator.provision_super_admin(admin["user_id"])
+        for slot, scenario in enumerate(SCENARIOS, 1):
+            _seed_account(operator, slot, scenario)
+            _seed_account(operator, slot, scenario)
+
+        role = f"demo_runtime_{secrets.token_hex(4)}"
+        role_password = secrets.token_hex(20)
+        runtime_dsn = _replace_dsn_credentials(self.pg_url, role, role_password)
+        with db_transaction(database_url=self.pg_url) as conn:
+            conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{role_password}' NOSUPERUSER NOBYPASSRLS")
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM sales").fetchone()["n"], 186)
+
+        def drop_role():
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute(f"DROP OWNED BY {role}")
+                conn.execute(f"DROP ROLE {role}")
+
+        self.addCleanup(drop_role)
+        self.assertIn("private_demo_accounts", grant_runtime_privileges(self.pg_url, role_name=role))
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            with db_transaction(database_url=runtime_dsn) as conn:
+                conn.execute("UPDATE private_demo_accounts SET workspace_id = NULL")
+
+        # Backdate a demo metadata row to exercise the startup purge. The clock
+        # is also advanced below by moving a fresh row across the cutoff.
+        with db_transaction(database_url=self.pg_url) as conn:
+            uid = conn.execute("SELECT user_id FROM private_demo_accounts WHERE slot = 1").fetchone()["user_id"]
+            stale = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+            conn.execute("""
+                INSERT INTO sessions (token, actor_id, created_at, demo_session_id, demo_ip,
+                                      demo_user_agent, demo_last_activity)
+                VALUES ('fixture_stale', ?, ?, 'fixture_stale_id', '203.0.113.8', 'Fixture', ?)
+            """, (uid, stale, stale))
+
+        secret = secrets.token_bytes(20)
+        proxy_secret = secrets.token_hex(32)
+        via_proxy = {"x-marketstudio-proxy-secret": proxy_secret, "x-forwarded-proto": "https"}
+        production = {
+            "DATABASE_URL": runtime_dsn, "MARKETSTUDIO_DB_BACKEND": "postgres",
+            "MARKETSTUDIO_ENV": "production", "MARKETSTUDIO_PUBLIC_MODE": "1",
+            "MARKETSTUDIO_AUTO_MIGRATE": "0", "MARKETSTUDIO_REGISTRATION_MODE": "open",
+            "MARKETSTUDIO_ALLOWED_ORIGINS": "https://marketstudio.example",
+            "MARKETSTUDIO_APP_BASE_URL": "https://marketstudio.example",
+            "MARKETSTUDIO_SMTP_HOST": "127.0.0.1", "MARKETSTUDIO_SMTP_FROM": "auth@fixture.example",
+            "MARKETSTUDIO_PROXY_SECRET": proxy_secret,
+            "MARKETSTUDIO_ADMIN_TOTP_SECRET": b32encode(secret).decode(),
+        }
+        with mock.patch.dict(os.environ, production, clear=True),                 mock.patch("app.service.send_auth_email") as mail,                 mock.patch("app.private_demo.PURGE_INTERVAL_SECONDS", 0.05):
+            def assert_cleared(stored_token):
+                with db_transaction(database_url=self.pg_url) as conn:
+                    row = conn.execute("""
+                        SELECT demo_ip, demo_user_agent, demo_last_activity FROM sessions WHERE token = ?
+                    """, (stored_token,)).fetchone()
+                    return row and all(row[key] is None for key in ("demo_ip", "demo_user_agent", "demo_last_activity"))
+
+            with TestClient(app, base_url="https://marketstudio.example") as client:
+                def post(path, body, headers=via_proxy, status=200):
+                    result = client.post(path, json=body, headers=headers)
+                    self.assertEqual(result.status_code, status, result.json().get("code"))
+                    return result.json()
+
+                def headers(token):
+                    return {**via_proxy, "Authorization": f"Bearer {token}"}
+
+                def get(path, auth, status=200):
+                    response = client.get(path, headers=auth)
+                    self.assertEqual(response.status_code, status, response.json().get("code"))
+                    return response.json()
+
+                self.assertTrue(assert_cleared("fixture_stale"))
+                logins = "/v1/auth/login"
+                admin_credentials = {"email": admin["email"], "password": password}
+                post(logins, admin_credentials, status=403)
+                credentials = {**admin_credentials, "totp_code": _totp(secret, int(time.time()) // 30)}
+                admin_auth = headers(post(logins, credentials)["item"]["token"])
+                post(logins, credentials, status=403)
+
+                # Public reviewer goes through email verification and normal onboarding.
+                registered = post("/v1/auth/register", {
+                    "full_name": "Reviewer Real", "email": "reviewer@fixture.example",
+                    "password": password, "npwp": "01.234.567.4-901.000",
+                }, status=201)["item"]
+                self.assertNotIn("verification_token", registered)
+                code = mail.call_args.kwargs["text_body"].split("\n\n")[2].strip()
+                verified = post("/v1/auth/verify-email", {"token": code})["item"]
+                reviewer = headers(verified["session_token"])
+                real = post("/v1/auth/onboarding", {"business_name": "Usaha Baru", "business_type": "goods"},
+                            reviewer, 201)["item"]["workspace_id"]
+                self.assertEqual(get(f"/v1/workspaces/{real}/offerings", reviewer)["items"], [])
+                self.assertEqual(get(f"/v1/workspaces/{real}/reports/daily", reviewer)["report"]["revenue_idr"], 0)
+                accounts_path = "/v1/admin/demo-accounts"
+                get(accounts_path, reviewer, 403)
+                accounts = get(accounts_path, admin_auth)["item"]["accounts"]
+                self.assertEqual([a["assignment_status"] for a in accounts], ["unassigned"] * 6)
+                self.assertEqual(len({a["workspace_id"] for a in accounts}), 6)
+                expires = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+
+                for account, scenario in zip(accounts, SCENARIOS):
+                    with self.subTest(slot=account["slot"]):
+                        uid, wid = account["user_id"], account["workspace_id"]
+                        path = f"{accounts_path}/{uid}"
+                        login_headers = {**via_proxy, "x-marketstudio-demo-ip": "2001:db8:abcd:1234::1",
+                                         "x-marketstudio-demo-user-agent": "Firefox/126.0 Linux",
+                                         "x-forwarded-for": "192.0.2.66"}
+                        post(path, {"action": "reset"}, admin_auth, 403)
+                        post(path, {"action": "assign", "reviewer": "Reviewer Real", "expires_at": expires}, admin_auth)
+                        invitation = post(path, {"action": "reset"}, admin_auth)["item"]
+                        token = invitation["invitation"]
+                        accept = "/v1/auth/accept-demo"
+                        post(accept, {"token": reset_token_key(token), "new_password": password}, status=404)
+                        post(accept, {"token": token, "new_password": password})
+                        post(accept, {"token": token, "new_password": password}, status=409)
+                        demo_credentials = {"email": invitation["email"], "password": password}
+                        post(logins, demo_credentials, {"x-marketstudio-demo-ip": "192.0.2.67"}, 403)
+                        first = post(logins, demo_credentials, login_headers)["item"]
+                        second = post(logins, demo_credentials)["item"]
+                        self.assertEqual(first["workspace"]["workspace_id"], wid)
+                        demo_auth = headers(first["token"])
+                        get(accounts_path, demo_auth, 403)
+                        get(f"/v1/workspaces/{real}/offerings", demo_auth, 404)
+                        get(f"/v1/workspaces/{wid}/offerings", reviewer, 404)
+                        get(f"/v1/workspaces/{wid}/workbook", demo_auth)
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            report_day = conn.execute("SELECT MAX(occurred_at) AS last_sale FROM sales WHERE workspace_id = ?", (wid,)).fetchone()["last_sale"]
+                        today = datetime.fromisoformat(report_day).astimezone(ZoneInfo("Asia/Jakarta")).date()
+                        summary = get(f"/v1/workspaces/{wid}/reports/daily?date={today}", demo_auth)["report"]
+                        products = scenario[3]
+                        final_items = (products[30 % len(products)], products[31 % len(products)])
+                        self.assertEqual(summary["revenue_idr"], sum(item[1] * 2 for item in final_items))
+                        self.assertEqual(summary["cogs_idr"], sum(item[2] * 2 for item in final_items))
+                        self.assertEqual(summary["gross_profit_idr"], summary["revenue_idr"] - summary["cogs_idr"])
+                        self.assertEqual(summary["cash_in_idr"], summary["revenue_idr"])
+
+                        activity = get(path, admin_auth)
+                        self.assertNotIn(first["token"], json.dumps(activity))
+                        sessions = activity["item"]["sessions"]
+                        collected = next(s for s in sessions if s["masked_ip"])
+                        self.assertEqual(collected["masked_ip"], "2001:db8:abcd::/48")
+                        self.assertEqual(collected["user_agent"], "Firefox · Linux")
+                        self.assertEqual(len(sessions), 2)
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            row = conn.execute("SELECT token FROM sessions WHERE demo_session_id = ?", (collected["id"],)).fetchone()
+                            self.assertEqual(row["token"], session_digest(first["token"]))
+                        get("/v1/auth/me", headers(session_digest(first["token"])), 401)
+                        revealed = post(f"{path}/ip", {"session_id": collected["id"]}, admin_auth)
+                        self.assertEqual(revealed["item"]["ip"], "2001:db8:abcd:1234::1")
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            event = conn.execute("""
+                                SELECT payload_json FROM audit_events
+                                WHERE action = 'security.demo_ip_revealed' AND entity_id = ?
+                            """, (uid,)).fetchone()
+                            self.assertIn(revealed["request_id"], str(event["payload_json"]))
+                            self.assertNotIn(revealed["item"]["ip"], str(event["payload_json"]))
+
+                        post(path, {"action": "revoke_session", "session_id": collected["id"]}, admin_auth)
+                        get("/v1/auth/me", demo_auth, 401)
+                        second_auth = headers(second["token"])
+                        get("/v1/auth/me", second_auth)
+                        post(path, {"action": "revoke_all"}, admin_auth)
+                        get("/v1/auth/me", second_auth, 401)
+                        fresh = post(logins, demo_credentials, login_headers)["item"]["token"]
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            conn.execute("UPDATE sessions SET demo_last_activity = ? WHERE token = ?",
+                                         ((datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat(), session_digest(fresh)))
+                        get("/v1/auth/me", headers(fresh))
+                        active_session = get(path, admin_auth)["item"]["sessions"][0]
+                        self.assertGreater(datetime.fromisoformat(active_session["last_activity"]),
+                                           datetime.now(timezone.utc) - timedelta(minutes=1))
+                        if account["slot"] == 1:
+                            with db_transaction(database_url=self.pg_url) as conn:
+                                conn.execute("UPDATE sessions SET created_at = ? WHERE token = ?", (stale, session_digest(fresh)))
+                            deadline = time.monotonic() + 3
+                            while not assert_cleared(session_digest(fresh)) and time.monotonic() < deadline:
+                                time.sleep(0.05)
+                            self.assertTrue(assert_cleared(session_digest(fresh)))
+                            fresh = post(logins, demo_credentials, login_headers)["item"]["token"]
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            conn.execute("UPDATE private_demo_accounts SET expires_at = ? WHERE slot = ?", (stale, account["slot"]))
+                        get("/v1/auth/me", headers(fresh), 401)
+                        post(path, {"action": "disable"}, admin_auth)
+                        post(logins, demo_credentials, status=401)
+                        post(path, {"action": "enable"}, admin_auth)
+                        post(path, {"action": "end"}, admin_auth)
+                        self.assertFalse(get(path, admin_auth)["item"]["sessions"])
+
+                self.assertEqual(mail.call_count, 1)
+                get(f"/v1/workspaces/{real}/offerings", admin_auth, 404)
+                self.assertEqual(get(f"/v1/workspaces/{real}/offerings", reviewer)["items"], [])
 
     def test_pg_native_separated_runtime_role_nobypassrls_auth_and_backup_restore(self) -> None:
         import psycopg

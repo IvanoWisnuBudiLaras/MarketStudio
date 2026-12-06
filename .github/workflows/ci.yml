@@ -45,7 +45,21 @@ jobs:
   v3:
     name: V3 production slice
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ms_test
+          POSTGRES_PASSWORD: ms_ci_fixture
+          POSTGRES_DB: marketstudio_pr119_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U ms_test -d marketstudio_pr119_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
@@ -58,27 +72,35 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
-      - name: Install locked API dependencies and check transport parity
+      - name: Install PostgreSQL 17 backup and restore tools
         run: |
-          python -m pip install uv
-          uv sync --locked --extra v3
-          uv run --locked --extra v3 python -m unittest tests/test_v3_transport.py tests/test_production_auth.py tests/test_public_ai_gate.py tests/test_admin_api.py tests/test_workbook_persistence.py -v
-      - name: Build, typecheck and exercise the real browser flow
-        working-directory: web
-        run: |
-          npm ci
-          npm run build
-          npm run typecheck
-          node --test tests/runtime-mode.test.mjs
-          node --test tests/artifact-schema.test.mjs
-          node --test tests/csv.test.mjs
-          node --test tests/workbook-presentation.test.mjs
           if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
             sudo sed -i 's|azure.archive.ubuntu.com|archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources
           fi
           if [ -f /etc/apt/apt-mirrors.txt ]; then
             sudo sed -i 's|azure.archive.ubuntu.com|archive.ubuntu.com|g' /etc/apt/apt-mirrors.txt
           fi
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+      - name: Run the full API regression with PostgreSQL 17
+        env:
+          MARKETSTUDIO_TEST_POSTGRES_URL: postgresql://ms_test:ms_ci_fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/marketstudio_pr119_test
+        run: |
+          python -m pip install uv
+          uv sync --locked --extra v3 --extra postgres-binary
+          uv run --locked --extra v3 --extra postgres-binary python -m unittest discover -s tests -v
+          uv run --locked --extra v3 --extra postgres-binary python -c 'import os, psycopg; c = psycopg.connect(os.environ["MARKETSTUDIO_TEST_POSTGRES_URL"], autocommit=True); c.execute("CREATE DATABASE marketstudio_demo_browser"); c.execute("CREATE DATABASE marketstudio_auth_browser"); c.close()'
+      - name: Build, typecheck and exercise the real browser flow
+        working-directory: web
+        env:
+          MARKETSTUDIO_TEST_PRIVATE_DEMO_BROWSER_URL: postgresql://ms_test:ms_ci_fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/marketstudio_demo_browser
+          MARKETSTUDIO_TEST_POSTGRES_URL: postgresql://ms_test:ms_ci_fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/marketstudio_auth_browser
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+          node --test tests/*.test.mjs
           npx playwright install --with-deps chromium
           npx playwright test
       - uses: actions/upload-artifact@v4

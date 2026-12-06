@@ -3,9 +3,9 @@ import type { NextRequest } from "next/server";
 import { isLocalAiEnabled, isLocalDevMode, isPrivateAiProxyEnabled, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
 const routes = {
-  GET: /^(?:admin\/(?:overview|system|settings|audit|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/members)?|users(?:\/usr_[a-zA-Z0-9_-]+\/entitlements)?)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
+  GET: /^(?:admin\/(?:demo-accounts(?:\/usr_[a-zA-Z0-9_-]+)?|overview|system|settings|audit|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/members)?|users(?:\/usr_[a-zA-Z0-9_-]+\/entitlements)?)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
   PUT: /^(?:admin\/settings|admin\/users\/usr_[a-zA-Z0-9_-]+\/entitlements|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|profile|creative-drafts\/[a-zA-Z0-9_-]+))$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/(?:preview|archive|restore))?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
+  POST: /^(?:admin\/demo-accounts\/usr_[a-zA-Z0-9_-]+(?:\/ip)?|sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|accept-demo|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/(?:preview|archive|restore))?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
 };
 const AI_ROUTES = {
   GET: /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/ai-review\/config)$/,
@@ -95,6 +95,13 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   headers.set("x-marketstudio-client", "browser");
   const proxySecret = (process.env.MARKETSTUDIO_PROXY_SECRET ?? "").trim();
   if (proxySecret) headers.set("x-marketstudio-proxy-secret", proxySecret);
+  if (method === "POST" && path === "auth/login" && proxySecret && process.env.VERCEL === "1"
+    && process.env.VERCEL_ENV === "production") {
+    const clientIp = (request.headers.get("x-vercel-forwarded-for") ?? "").trim();
+    if (isIP(clientIp)) headers.set("x-marketstudio-demo-ip", clientIp);
+    const agent = request.headers.get("user-agent");
+    if (agent) headers.set("x-marketstudio-demo-user-agent", agent.slice(0, 512));
+  }
 
   const hasTokenHeader = headers.has("authorization") || headers.has("x-session-token");
   const hasSessionCookie = Boolean(request.cookies.get("ms_session")?.value);

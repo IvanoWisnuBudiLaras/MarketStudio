@@ -46,7 +46,21 @@ Baseline tindak lanjut review ini `c592f68`. Suspensi AI production dimulai dari
 
 ## Manajemen akun demo privat
 
-- [ ] Identitas enam akun demo dan penugasan reviewer, masa berlaku, serta pencabutan penugasan. Akun production belum diprovisikan.
-- [ ] Super Admin dengan MFA dapat melihat sesi dan aktivitas, menonaktifkan atau mengaktifkan akun, mencabut sesi, dan memulai reset password satu kali.
-- [ ] Metadata IP hanya dari trusted proxy yang tervalidasi, informasi browser/perangkat, masking, audit akses, retensi terbatas, dan pemberitahuan privasi. IP bukan bukti identitas.
-- [ ] Acceptance tests, review keamanan dan verifikasi tenant isolation. Fitur ini belum tersedia pada HEAD saat ini.
+| Status | Acceptance criteria | Bukti |
+|---|---|---|
+| Lulus lokal | Enam akun dengan enam workspace berlabel DATA SIMULASI. Provisioning idempoten dan memakai layanan domain. | PostgreSQL 17.12 terisolasi. Pengulangan seed mempertahankan 186 penjualan. Integrasi memeriksa omzet, harga pokok penjualan (HPP), laba kotor, dan kas masuk untuk setiap jenis usaha. |
+| Lulus lokal | Reviewer mendaftar sendiri, memverifikasi email dan menyelesaikan onboarding. Workspace awal kosong. | Regresi API mode production PostgreSQL dan pengujian browser SMTP loopback. Akun reviewer biasa dan Super Admin tanpa membership ditolak pada tenant yang bukan miliknya. |
+| Lulus lokal | Satu Super Admin, TOTP dan perlindungan replay. | Tes singleton, tes login production, dan browser Chromium. Fixture memakai secret sintetis. |
+| Lulus lokal | Super Admin menugaskan reviewer, mengakhiri akses, mengaktifkan dan menonaktifkan akun, serta mencabut satu atau semua sesi. | Regresi PostgreSQL dengan role runtime NOBYPASSRLS dan browser HTTPS untuk keenam akun. |
+| Lulus lokal | Product Owner dapat menyampaikan kode sekali pakai. Penerimaan menetapkan password dan penugasan ulang membatalkan akses lama. | Integrasi API menguji replay, expiry sesi dan penyimpanan digest. Browser menguji halaman penerimaan dan login demo. |
+| Lulus lokal | Daftar sesi memakai ID opak. IP tersamar, alamat lengkap tercatat di audit tanpa menyalin IP, dan metadata koneksi dibersihkan setelah 30 hari. | Tes PostgreSQL menua-kan data dan memeriksa purge saat startup serta worker terjadwal. Browser meniru overwrite header Vercel dan FastAPI menolak request tanpa secret proxy. |
+| Lulus lokal | Pemberitahuan privasi terlihat sebelum login, pendaftaran, dan penerimaan akses demo. | Build Next.js dan pengujian browser terhadap tautan di halaman penerimaan. |
+| Ditahan sampai cutover | Validasi jalur ingress Vercel yang sebenarnya, SMTP production, inventaris akun lama, backup/restore target, migrasi dan provisioning production. | [Runbook operator](release-operator-runbook.md). |
+| Tertunda | Review independen dan hasil CI pada commit kandidat. | [PR #119](https://github.com/IvanoWisnuBudiLaras/MarketStudio/pull/119). |
+
+Perintah verifikasi kandidat lokal memakai environment fixture loopback yang terpisah dari konfigurasi production.
+
+- Backend dan backup/restore PostgreSQL 17. `MARKETSTUDIO_TEST_POSTGRES_URL=… .venv/bin/python -m unittest discover -s tests -v`.
+- Frontend. Dari `web/`, jalankan `npm run build`, `npm run typecheck`, dan `node --test tests/*.test.mjs`.
+- Browser. Dari `web/`, jalankan `npx playwright test` dengan dua DSN PostgreSQL fixture berbeda untuk registrasi dan akun demo. Variabel CI dan nama database tercantum dalam [workflow](../.github/workflows/ci.yml).
+- Pemeriksaan repo. `.venv/bin/python scripts/check_repository.py` dan `git diff --check`.

@@ -33,6 +33,7 @@ from app.db import init_db, is_postgres_dsn, is_private_or_local_pg_host
 from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
 from app.mailer import SmtpConfig, resolve_registration_mode, resolve_smtp_config
+from app import private_demo
 from app.policies import business_feature_relevance
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
 from app.workbook import (
@@ -269,8 +270,24 @@ async def lifespan(app: FastAPI):
     app.state.allowed_origins = allowed_origins
     app.state.proxy_secret = proxy_secret
     app.state.registration_mode = reg_mode
+
+    async def purge_demo_metadata():
+        while True:
+            await anyio.sleep(private_demo.PURGE_INTERVAL_SECONDS)
+            try:
+                await anyio.to_thread.run_sync(private_demo.purge_connection_metadata, service)
+            except Exception:
+                _LOGGER.error("Pembersihan metadata sesi demo gagal.")
+
     try:
-        yield
+        async with anyio.create_task_group() as workers:
+            if backend == "postgres":
+                await anyio.to_thread.run_sync(private_demo.purge_connection_metadata, service)
+                workers.start_soon(purge_demo_metadata)
+            try:
+                yield
+            finally:
+                workers.cancel_scope.cancel()
     finally:
         service.close()
 
@@ -304,6 +321,7 @@ async def request_metadata(request: Request, call_next):
             resp = JSONResponse(body.model_dump(), status_code=403)
             resp.headers["Cache-Control"] = "no-store"
             return resp
+        request.state.proxy_authenticated = True
     path = request.url.path
     if request.method in {"POST", "PUT", "PATCH", "DELETE"} and (
         path == "/v1/workspaces" or path.startswith("/v1/workspaces/")
@@ -601,7 +619,13 @@ def auth_verify_email(request: Request, data: dict = Depends(payload)):
 
 @app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password", "remember_me", "totp_code"))
 def auth_login(request: Request, data: dict = Depends(payload)):
-    result = request.app.state.service.login_user(data)
+    connection = (None, None)
+    if _is_production(request) and _is_https(request) and getattr(request.state, "proxy_authenticated", False):
+        connection = private_demo.connection_metadata(
+            request.headers.get("x-marketstudio-demo-ip", ""),
+            request.headers.get("x-marketstudio-demo-user-agent", ""),
+        )
+    result = request.app.state.service.login_user(data, connection=connection)
     result["global_role"] = request.app.state.service.get_global_role(result["user_id"])
     if result.get("workspace") is None:
         pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
@@ -684,6 +708,43 @@ def admin_update_runtime_settings(request: Request, principal: str = Depends(adm
 @app.get("/v1/admin/users", response_model=Item)
 def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0, status: str = "", global_role: str = "", principal: str = Depends(admin_actor)):
     return reply(request, 200, item=request.app.state.service.list_admin_users(principal, q, limit, offset, status, global_role))
+
+
+@app.post("/v1/auth/accept-demo", response_model=Item, openapi_extra=body_schema("token", "new_password"))
+def auth_accept_demo(request: Request, data: dict = Depends(payload)):
+    result = request.app.state.service.reset_password(data, demo_invitation=True)
+    return reply(request, 200, item=result)
+
+
+def demo_admin_actor(request: Request, principal: str = Depends(actor)):
+    request.app.state.service.require_admin_mfa(_extract_token(request)[0], principal)
+    return principal
+
+
+@app.get("/v1/admin/demo-accounts", response_model=Item)
+def admin_demo_accounts(request: Request, principal: str = Depends(demo_admin_actor)):
+    return reply(request, 200, item={"accounts": private_demo.list_accounts(request.app.state.service, principal)})
+
+
+@app.get("/v1/admin/demo-accounts/{user_id}", response_model=Item)
+def admin_demo_activity(request: Request, user_id: str, principal: str = Depends(demo_admin_actor)):
+    details = private_demo.account_activity(request.app.state.service, principal, user_id, request.state.request_id)
+    return reply(request, 200, item=details)
+
+
+@app.post("/v1/admin/demo-accounts/{user_id}/ip", response_model=Item)
+def admin_demo_reveal_ip(request: Request, user_id: str, principal: str = Depends(demo_admin_actor), data: dict = Depends(payload)):
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or len(session_id) != 32:
+        raise DomainError(422, "invalid_demo_session", "ID sesi demo tidak valid.")
+    revealed = private_demo.reveal_ip(request.app.state.service, principal, user_id, session_id, request.state.request_id)
+    return reply(request, 200, item=revealed)
+
+
+@app.post("/v1/admin/demo-accounts/{user_id}", response_model=Item)
+def admin_demo_manage(request: Request, user_id: str, principal: str = Depends(demo_admin_actor), data: dict = Depends(payload)):
+    result = private_demo.manage_account(request.app.state.service, principal, user_id, data, request.state.request_id)
+    return reply(request, 200, item=result)
 
 
 @app.get("/v1/admin/audit", response_model=Item)

@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import {
   AlertCircle,
   Building2,
@@ -516,6 +517,7 @@ export function AuthOnboardingModal({
               {mode === "reset-password" && "Masukkan token dan kata sandi baru yang aman."}
               {mode === "onboarding" && "Daftarkan unit usaha Anda untuk mengaktifkan ruang kerja."}
             </p>
+            {(mode === "login" || mode === "register") && <Link href="/privasi" target="_blank" rel="noopener">Pemberitahuan privasi</Link>}
           </div>
 
           {error && (
