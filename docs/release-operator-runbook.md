@@ -6,7 +6,7 @@ Baseline aplikasi `9a6626a6a36b7ef358e5cbcb5b0176a1d0a47c1b`. Kandidat deploy me
 
 1. Operator mencatat jendela maintenance dalam UTC dan WIB, penanggung jawab cutover, pemberi keputusan rollback, batas penghentian sementara, RPO dan RTO, serta kontak komunikasi.
 2. Cocokkan endpoint/database dengan inventaris production. Isi bukti skema dari profil libpq **read-only** yang sudah diverifikasi sebagai production. Compose development dan fixture PostgreSQL lokal tidak dipakai sebagai bukti.
-   
+
    ```sh
    psql "service=marketstudio_production_readonly" -X -v ON_ERROR_STOP=1 <<'SQL'
    BEGIN READ ONLY;
@@ -23,13 +23,13 @@ Baseline aplikasi `9a6626a6a36b7ef358e5cbcb5b0176a1d0a47c1b`. Kandidat deploy me
 
    Hentikan preflight bila ledger tidak terbaca, target tidak terverifikasi, ada checksum berbeda, atau ada versi yang tidak dikenal. Bandingkan dengan migration status pada artefak backend kandidat. Startup wajib tetap melakukan validasi versi. `MARKETSTUDIO_AUTO_MIGRATE=0` tetap aktif pada Compose production.
 3. Buat manifest pasangan rilis. Rekam SHA, deployment ID frontend, digest image backend, konfigurasi proxy/API yang sepadan, dan hasil smoke terhadap skema target. Gunakan artefak immutable, termasuk untuk rollback. Frontend PR branch masih memiliki auto-deploy Vercel nonaktif.
-   
+
    | Pasangan | Frontend | Backend | Skema dan syarat |
    |---|---|---|---|
    | Kandidat | Build production dari HEAD PR #119 | Image dari HEAD yang sama dengan Compose yang meneruskan TOTP | `0018` current dan checksum cocok. |
    | Rollback aplikasi | Frontend baseline `9a6626a` | Backend baseline `9a6626a`, dengan Compose dan secret operator yang valid | `0018`. Baseline dan kandidat memiliki kode aplikasi serta migration set yang sama. Uji pasangan yang benar-benar akan dipulihkan dan catat ID/digest-nya. |
    | Pemulihan pra-`0018` | Frontend dari pasangan production pra-cutover | Backend dari pasangan production pra-cutover | Pulihkan backup pra-cutover ke target terpisah dengan skema yang didukung backend tersebut. Backend pra-`0018` tidak dapat dipasangkan dengan database yang sudah di `0018`. |
-   
+
    Status skema aktual serta ID/digest pasangan production diisi operator sebelum persetujuan. Build lokal dan CI membuktikan baseline, bukan identitas artefak production.
 
 ## Injeksi dan rotasi TOTP
@@ -37,7 +37,7 @@ Baseline aplikasi `9a6626a6a36b7ef358e5cbcb5b0176a1d0a47c1b`. Kandidat deploy me
 1. Masukkan `MARKETSTUDIO_ADMIN_TOTP_SECRET` Base32 dari secret store operator melalui environment terlindungi yang digunakan Compose. Compose gagal merender bila key kosong atau absen. Gunakan `docker compose -f docker-compose.prod.yml config --quiet` di lingkungan operator. Jangan mencetak hasil render, menjalankan shell tracing, atau menaruh nilai di Git, perintah CLI, frontend maupun bukti review.
 2. Untuk rotasi yang disetujui, tutup akses login admin pada semua entry point dan drain request berjalan. Siapkan secret baru serta enroll authenticator melalui kanal terlindungi. Pasang secret baru di semua replika backend dalam jendela yang sama.
 3. Dalam jendela yang sama, operator berwenang menjalankan pencabutan berbasis role dengan koneksi privileged. Verifikasi target dan hitungan kandidat tanpa mengambil token. Template transaksi untuk prosedur operator berikut dijalankan hanya setelah persetujuan.
-   
+
    ```sql
    BEGIN;
    WITH revoked AS (
@@ -75,4 +75,4 @@ Jaga validasi versi dan konfigurasi suspensi production pada setiap pasangan. Mi
 
 ## Bukti drill terisolasi
 
-Compose menolak secret absen atau kosong. Secret sintetis hanya diteruskan ke backend. Mode production publik, port loopback dan auto-migrate nonaktif tetap berlaku. Sepuluh regresi auth/admin lulus. Query ledger menghasilkan `transaction_read_only=on` pada PostgreSQL 17 terisolasi. Template rotasi mencabut dua sesi admin, mempertahankan sesi member, dan mencabut nol sesi pada pengulangan.
+Compose menolak secret absen atau kosong. Secret sintetis hanya diteruskan ke backend. Mode production publik, port loopback dan auto-migrate nonaktif tetap berlaku. Backend Compose terisolasi membaca secret sintetis, berjalan sebagai UID 10001, dan lulus health check. Sepuluh regresi auth/admin lulus. Query ledger menghasilkan `transaction_read_only=on` pada PostgreSQL 17 terisolasi. Template rotasi mencabut dua sesi admin, mempertahankan sesi member, dan mencabut nol sesi pada pengulangan.
