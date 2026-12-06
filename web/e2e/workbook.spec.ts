@@ -718,10 +718,10 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       remoteFormulaRequests += 1;
       return route.fulfill({ status: 404 });
     });
-    await worksheetCanvas.dblclick({ position: { x: 157, y: 32 } });
+    await worksheetCanvas.dblclick({ position: { x: 157, y: 110 } });
     await page.keyboard.insertText(`=IMAGE("${remoteFormulaUrl}")`);
     await page.keyboard.press("Enter");
-    await worksheetCanvas.click({ position: { x: 157, y: 32 } });
+    await worksheetCanvas.click({ position: { x: 157, y: 110 } });
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("#NAME?");
     expect(remoteFormulaRequests).toBe(0);

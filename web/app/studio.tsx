@@ -45,6 +45,7 @@ import {
   api,
   ApiError,
   formatUserError,
+  retryTransient,
   type AIReviewItem,
   type DailyReport,
   type InventoryBatch,
@@ -130,7 +131,11 @@ export default function Studio({
   const [sessionError, setSessionError] = useState("");
   const [workspaces, setWorkspaces] = useState<Workspace[]>();
   const [selected, setSelected] = useState("");
-  const [workspaceCapabilities, setWorkspaceCapabilities] = useState<Record<string, boolean> | null>(null);
+  const capabilityScope = session && selected ? `${session.actor_id}:${selected}` : "";
+  const [workspaceAccess, setWorkspaceAccess] = useState<{ scope: string; grants?: Record<string, boolean>; error?: string } | null>(null);
+  const [accessAttempt, setAccessAttempt] = useState(0);
+  const scopedAccess = workspaceAccess?.scope === capabilityScope ? workspaceAccess : null;
+  const workspaceCapabilities = scopedAccess?.grants ?? null;
   const [activeProfile, setActiveProfile] = useState<WorkspaceProfile | null>(null);
   const [activeOfferings, setActiveOfferings] = useState<Offering[]>([]);
   const [error, setError] = useState("");
@@ -144,17 +149,26 @@ export default function Studio({
   const [creativeSub, setCreativeSub] = useState<"aset" | "draft">("draft");
 
   useEffect(() => {
-    let active = true;
-    setWorkspaceCapabilities(null);
     setActiveProfile(null);
     setActiveOfferings([]);
-    if (session && selected) {
-      api<{ item: Record<string, boolean> }>(`workspaces/${encodeURIComponent(selected)}/capabilities`, session.token)
-        .then((response) => { if (active) setWorkspaceCapabilities(response.item); })
-        .catch(() => { if (active) setWorkspaceCapabilities({}); });
-    }
-    return () => { active = false; };
-  }, [selected, session]);
+  }, [capabilityScope]);
+
+  useEffect(() => {
+    if (!session || !capabilityScope) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setWorkspaceAccess(null);
+    const load = () => api<{ item: Record<string, boolean> }>(
+      `workspaces/${encodeURIComponent(selected)}/capabilities`, session.token, undefined, undefined, "GET", { signal },
+    );
+    retryTransient(load, signal).then(
+      (response) => { if (!signal.aborted) setWorkspaceAccess({ scope: capabilityScope, grants: response.item }); },
+      (failure) => {
+        if (!signal.aborted) setWorkspaceAccess({ scope: capabilityScope, error: formatUserError(failure, "Izin ruang kerja gagal dimuat.") });
+      },
+    );
+    return () => controller.abort();
+  }, [accessAttempt, capabilityScope, selected, session]);
 
   useEffect(() => {
     if (!workspaceCapabilities) return;
@@ -304,7 +318,7 @@ export default function Studio({
 
   const signOut = useCallback(async () => {
     try {
-      await api("auth/logout", session?.token ?? "", {});
+      await retryTransient(() => api("auth/logout", session?.token ?? "", {}));
     } catch (failure) {
       if (!(failure instanceof ApiError && failure.status === 401)) {
         setError(formatUserError(failure, "Gagal keluar. Silakan coba lagi."));
@@ -858,7 +872,12 @@ export default function Studio({
             </>
           )}
 
-          {isWorksheet && workspaces?.length === 0 ? (
+          {workspace && scopedAccess?.error && activeStudio !== "settings" ? (
+            <Panel title="Izin ruang kerja gagal dimuat">
+              <p role="alert">{scopedAccess.error}</p>
+              <button type="button" onClick={() => setAccessAttempt((attempt) => attempt + 1)}>Coba lagi</button>
+            </Panel>
+          ) : isWorksheet && workspaces?.length === 0 ? (
             <Panel title="Siapkan ruang kerja">
               <p className="mb-3 text-sm">Buat profil usaha di Business Studio untuk memakai lembar kerja.</p>
               <Link className="text-link" href="/app">

@@ -221,6 +221,9 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       .evaluateAll((els) => els.map((e) => ({ value: (e as HTMLOptionElement).value, text: e.textContent })));
     const wsA2 = wsOptions.find((o) => o.text === "Roti A2")!.value;
 
+    await page.route(`**/api/workspaces/${wsA2}/capabilities`, (route) => route.fulfill({
+      status: 502, json: { code: "upstream_unavailable", message: "Akses uji belum tersedia." },
+    }), { times: 1 });
     await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
     await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await expect(chatPanel.getByText("Tanya A1 kedua")).toHaveCount(0);
@@ -272,7 +275,11 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     expect(idbCheck.count).toBe(1);
     expect(idbCheck.hasTokenField).toBe(false);
 
-    // 4. Two accounts in same browser context: logout A -> register B -> strict isolation
+    // 4. Two accounts in the same browser. A transient gateway failure during
+    // logout is retried before the application clears the current session.
+    await page.route("**/api/auth/logout", (route) => route.fulfill({
+      status: 502, json: { code: "upstream_unavailable", message: "Logout uji belum tersedia." },
+    }), { times: 1 });
     await page.getByRole("button", { name: "Keluar" }).click();
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
 

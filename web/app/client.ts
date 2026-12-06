@@ -234,6 +234,16 @@ export function formatUserError(err: unknown, fallback = "Terjadi kendala saat m
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+export async function retryTransient<T>(request: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try {
+    return await request();
+  } catch (failure) {
+    if (signal?.aborted || !(failure instanceof TypeError ||
+      (failure instanceof ApiError && [502, 503, 504].includes(failure.status)))) throw failure;
+    return request();
+  }
+}
+
 export async function api<T>(
   path: string,
   token = "",
