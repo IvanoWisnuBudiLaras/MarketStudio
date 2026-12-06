@@ -1680,6 +1680,8 @@ class PostgresIntegrationTest(unittest.TestCase):
                                       demo_user_agent, demo_last_activity)
                 VALUES ('fixture_stale', ?, ?, 'fixture_stale_id', '203.0.113.8', 'Fixture', ?)
             """, (uid, stale, stale))
+            conn.execute("INSERT INTO sessions (token, actor_id, created_at) VALUES ('fixture_regular_stale', ?, ?)",
+                         (admin["user_id"], stale))
 
         secret = secrets.token_bytes(20)
         proxy_secret = secrets.token_hex(32)
@@ -1695,12 +1697,9 @@ class PostgresIntegrationTest(unittest.TestCase):
             "MARKETSTUDIO_ADMIN_TOTP_SECRET": b32encode(secret).decode(),
         }
         with mock.patch.dict(os.environ, production, clear=True),                 mock.patch("app.service.send_auth_email") as mail,                 mock.patch("app.private_demo.PURGE_INTERVAL_SECONDS", 0.05):
-            def assert_cleared(stored_token):
+            def session_exists(stored_token):
                 with db_transaction(database_url=self.pg_url) as conn:
-                    row = conn.execute("""
-                        SELECT demo_ip, demo_user_agent, demo_last_activity FROM sessions WHERE token = ?
-                    """, (stored_token,)).fetchone()
-                    return row and all(row[key] is None for key in ("demo_ip", "demo_user_agent", "demo_last_activity"))
+                    return conn.execute("SELECT 1 FROM sessions WHERE token = ?", (stored_token,)).fetchone() is not None
 
             with TestClient(app, base_url="https://marketstudio.example") as client:
                 def post(path, body, headers=via_proxy, status=200):
@@ -1716,7 +1715,8 @@ class PostgresIntegrationTest(unittest.TestCase):
                     self.assertEqual(response.status_code, status, response.json().get("code"))
                     return response.json()
 
-                self.assertTrue(assert_cleared("fixture_stale"))
+                self.assertFalse(session_exists("fixture_stale"))
+                self.assertTrue(session_exists("fixture_regular_stale"))
                 logins = "/v1/auth/login"
                 admin_credentials = {"email": admin["email"], "password": password}
                 post(logins, admin_credentials, status=403)
@@ -1819,9 +1819,9 @@ class PostgresIntegrationTest(unittest.TestCase):
                             with db_transaction(database_url=self.pg_url) as conn:
                                 conn.execute("UPDATE sessions SET created_at = ? WHERE token = ?", (stale, session_digest(fresh)))
                             deadline = time.monotonic() + 3
-                            while not assert_cleared(session_digest(fresh)) and time.monotonic() < deadline:
+                            while session_exists(session_digest(fresh)) and time.monotonic() < deadline:
                                 time.sleep(0.05)
-                            self.assertTrue(assert_cleared(session_digest(fresh)))
+                            self.assertFalse(session_exists(session_digest(fresh)))
                             fresh = post(logins, demo_credentials, login_headers)["item"]["token"]
                         with db_transaction(database_url=self.pg_url) as conn:
                             conn.execute("UPDATE private_demo_accounts SET expires_at = ? WHERE slot = ?", (stale, account["slot"]))

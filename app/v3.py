@@ -728,7 +728,7 @@ def admin_demo_accounts(request: Request, principal: str = Depends(demo_admin_ac
 
 @app.get("/v1/admin/demo-accounts/{user_id}", response_model=Item)
 def admin_demo_activity(request: Request, user_id: str, principal: str = Depends(demo_admin_actor)):
-    details = private_demo.account_activity(request.app.state.service, principal, user_id, request.state.request_id)
+    details = private_demo.account_activity(request.app.state.service, principal, user_id)
     return reply(request, 200, item=details)
 
 

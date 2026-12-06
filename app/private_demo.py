@@ -64,8 +64,7 @@ def purge_connection_metadata(service):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     with service._tx() as conn:
         conn.execute("""
-            UPDATE sessions SET demo_ip = NULL, demo_user_agent = NULL, demo_last_activity = NULL
-            WHERE created_at <= ? AND (demo_ip IS NOT NULL OR demo_user_agent IS NOT NULL OR demo_last_activity IS NOT NULL)
+            DELETE FROM sessions WHERE demo_session_id IS NOT NULL AND created_at <= ?
         """, (cutoff,))
 
 
@@ -120,7 +119,7 @@ def _audit(conn, principal, user_id, action, request_id, **details):
                   {"request_id": request_id, **details})
 
 
-def account_activity(service, principal, user_id, request_id):
+def account_activity(service, principal, user_id):
     now = datetime.now(timezone.utc)
     with service._tx() as conn:
         account = _get_account(service, conn, principal, user_id)
@@ -135,7 +134,7 @@ def account_activity(service, principal, user_id, request_id):
             SELECT event_id, action, created_at FROM audit_events
             WHERE workspace_id = 'system' AND entity_type = 'user' AND entity_id = ?
               AND action LIKE 'security.demo_%'
-              AND action NOT IN ('security.demo_ip_revealed', 'security.demo_activity_viewed')
+              AND action <> 'security.demo_ip_revealed'
             ORDER BY created_at DESC, event_id DESC LIMIT 20
         """, (user_id,)).fetchall()
         available = account["status"] == "active" and (account["expires_at"] or "") > now.isoformat()
@@ -210,7 +209,7 @@ def manage_account(service, principal, user_id, data, request_id):
         elif action == "reset":
             require_demo_access(account)
             if account["status"] != "active":
-                raise DomainError(409, "demo_suspended", "Aktifkan akun sebelum mengirim reset.")
+                raise DomainError(409, "demo_suspended", "Aktifkan akun sebelum membuat undangan.")
             _invalidate_reset_tokens(conn, user_id, now.isoformat())
             invitation = INVITE_PREFIX + secrets.token_urlsafe(32)
             expiry = min(account["expires_at"], (now + timedelta(hours=1)).isoformat())

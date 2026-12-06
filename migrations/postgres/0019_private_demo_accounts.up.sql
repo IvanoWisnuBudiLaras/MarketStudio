@@ -15,7 +15,7 @@ ALTER TABLE sessions ADD COLUMN demo_session_id TEXT UNIQUE;
 ALTER TABLE sessions ADD COLUMN demo_ip TEXT;
 ALTER TABLE sessions ADD COLUMN demo_user_agent TEXT;
 ALTER TABLE sessions ADD COLUMN demo_last_activity TEXT;
-CREATE INDEX sessions_demo_metadata_idx ON sessions (created_at) WHERE demo_ip IS NOT NULL OR demo_user_agent IS NOT NULL OR demo_last_activity IS NOT NULL;
+CREATE INDEX sessions_demo_metadata_idx ON sessions (created_at) WHERE demo_session_id IS NOT NULL;
 CREATE INDEX sessions_demo_actor_idx ON sessions (actor_id, created_at) WHERE demo_session_id IS NOT NULL;
 
 ALTER TABLE private_demo_accounts ENABLE ROW LEVEL SECURITY;
