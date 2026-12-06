@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -409,40 +410,50 @@ class BaselineService:
                 (_utc_now(), token),
             )
 
-    def _check_rate_limit(self, conn: Any, key: str, max_attempts: int = 5, window_seconds: int = 300, block_seconds: int = 900) -> None:
+    def _update_rate_limit(
+        self, conn: Any, key: str, max_attempts: int, window_seconds: int, block_seconds: int,
+    ) -> DomainError | None:
         conn.acquire_write_lock(f"rate:{key}")
-        now_dt = datetime.now(timezone.utc)
-        now_str = now_dt.isoformat()
-        row = conn.execute("SELECT attempt_count, last_attempt_at, blocked_until FROM auth_rate_limits WHERE key = ?", (key,)).fetchone()
+        now = datetime.now(timezone.utc)
+        row = conn.execute(
+            "SELECT attempt_count, last_attempt_at, blocked_until FROM auth_rate_limits WHERE key = ?", (key,),
+        ).fetchone()
+        count = 1
         if row:
             if row["blocked_until"]:
-                blocked_until_dt = datetime.fromisoformat(row["blocked_until"].replace("Z", "+00:00"))
-                if now_dt < blocked_until_dt:
-                    diff_seconds = int((blocked_until_dt - now_dt).total_seconds())
-                    raise DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Silakan coba lagi dalam {diff_seconds} detik.")
-            last_dt = datetime.fromisoformat(row["last_attempt_at"].replace("Z", "+00:00"))
-            if (now_dt - last_dt).total_seconds() > window_seconds:
-                conn.execute(
-                    "UPDATE auth_rate_limits SET attempt_count = 1, last_attempt_at = ?, blocked_until = NULL WHERE key = ?",
-                    (now_str, key),
-                )
+                until = datetime.fromisoformat(row["blocked_until"])
+                if now < until:
+                    seconds = int((until - now).total_seconds()) + 1
+                    return DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Coba lagi dalam {seconds} detik.")
+            elif now - datetime.fromisoformat(row["last_attempt_at"]) < timedelta(seconds=window_seconds):
+                count = int(row["attempt_count"]) + 1
+
+        blocked = count >= max_attempts
+        until = (now + timedelta(seconds=block_seconds)).isoformat() if blocked else None
+        conn.execute(
+            """INSERT INTO auth_rate_limits (key, attempt_count, last_attempt_at, blocked_until) VALUES (?, ?, ?, ?)
+               ON CONFLICT (key) DO UPDATE SET attempt_count = excluded.attempt_count,
+                   last_attempt_at = excluded.last_attempt_at, blocked_until = excluded.blocked_until""",
+            (key, count, now.isoformat(), until),
+        )
+        if blocked:
+            return DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Coba lagi dalam {block_seconds} detik.")
+        return None
+
+    def _enforce_rate_limits(self, *limits: tuple[str, int, int, int]) -> None:
+        with self._tx(immediate=True) as conn:
+            for limit in limits:
+                error = self._update_rate_limit(conn, *limit)
+                if error is not None:
+                    break
             else:
-                new_count = int(row["attempt_count"]) + 1
-                blocked_until = (now_dt + timedelta(seconds=block_seconds)).isoformat() if new_count >= max_attempts else None
-                conn.execute(
-                    "UPDATE auth_rate_limits SET attempt_count = ?, last_attempt_at = ?, blocked_until = ? WHERE key = ?",
-                    (new_count, now_str, blocked_until, key),
-                )
-                if new_count >= max_attempts:
-                    raise DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Akun terkunci sementara selama {block_seconds // 60} menit.")
-        else:
-            conn.execute(
-                "INSERT INTO auth_rate_limits (key, attempt_count, last_attempt_at, blocked_until) VALUES (?, 1, ?, NULL)",
-                (key, now_str),
-            )
+                return
+        # Commit the decision before returning a denial to the caller.
+        raise error
 
     def _clear_rate_limit(self, conn: Any, key: str) -> None:
-        conn.execute("DELETE FROM auth_rate_limits WHERE key = ?", (key,))
+        conn.acquire_write_lock(f"rate:{key}")
+        conn.execute("DELETE FROM auth_rate_limits WHERE key = ? AND blocked_until IS NULL", (key,))
 
     def register_user(
         self,
@@ -655,12 +666,13 @@ class BaselineService:
         clean_token = token.strip()
 
         with self._tx(immediate=True) as conn:
+            lock = " FOR UPDATE" if self.backend == "postgres" else ""
             row = conn.execute(
                 """
                 SELECT token, user_id, email, expires_at, consumed_at
                 FROM email_verification_tokens
                 WHERE token = ?
-                """,
+                """ + lock,
                 (clean_token,),
             ).fetchone()
             if not row:
@@ -670,7 +682,7 @@ class BaselineService:
 
             now_dt = datetime.now(timezone.utc)
             expires_dt = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
-            if now_dt > expires_dt:
+            if now_dt >= expires_dt:
                 raise DomainError(410, "token_expired", "Token verifikasi telah kedaluwarsa. Silakan minta token baru.")
 
             now = _utc_now()
@@ -703,11 +715,12 @@ class BaselineService:
         email = email_raw.strip().lower()
 
         rate_key = f"login:{email}"
-        with self._tx(immediate=True) as rl_conn:
-            self._check_rate_limit(rl_conn, rate_key, max_attempts=5, window_seconds=300, block_seconds=900)
+        self._enforce_rate_limits((rate_key, 5, 300, 900))
 
         with self._tx(immediate=True) as conn:
-            user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            # Serialize authentication with a password reset updating the same user row.
+            lock = " FOR UPDATE" if self.backend == "postgres" else ""
+            user = conn.execute("SELECT * FROM users WHERE email = ?" + lock, (email,)).fetchone()
             if not user or not _verify_password(password_raw, user["password_hash"]):
                 raise DomainError(401, "invalid_credentials", "Email atau password salah.")
 
@@ -802,6 +815,9 @@ class BaselineService:
         if not isinstance(email_raw, str) or not email_raw.strip():
             raise DomainError(422, "validation_error", "Email wajib diisi.", {"email": "Email wajib diisi."})
         email = email_raw.strip().lower()
+        if len(email) > 254:
+            raise DomainError(422, "validation_error", "Alamat email terlalu panjang.")
+        self._enforce_rate_limits((f"password_reset:account:{email}", 4, 300, 900), ("password_reset:global", 31, 60, 60))
 
         with self._tx(immediate=True) as conn:
             user = conn.execute("SELECT user_id, full_name FROM users WHERE email = ? AND status = 'active'", (email,)).fetchone()
@@ -852,12 +868,13 @@ class BaselineService:
         new_hash = _hash_password(new_password)
 
         with self._tx(immediate=True) as conn:
+            lock = " FOR UPDATE" if self.backend == "postgres" else ""
             row = conn.execute(
                 """
                 SELECT token, user_id, expires_at, consumed_at
                 FROM password_reset_tokens
                 WHERE token = ?
-                """,
+                """ + lock,
                 (clean_token,),
             ).fetchone()
             if not row:
@@ -867,7 +884,7 @@ class BaselineService:
 
             now_dt = datetime.now(timezone.utc)
             expires_dt = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
-            if now_dt > expires_dt:
+            if now_dt >= expires_dt:
                 raise DomainError(410, "token_expired", "Token reset password telah kedaluwarsa.")
 
             now = _utc_now()
@@ -1135,8 +1152,8 @@ class BaselineService:
         ).fetchall()
         return {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
 
-    def get_workspace_capabilities(self, workspace_id: str, user_id: str) -> dict[str, bool]:
-        with self._tx() as conn:
+    def get_workspace_capabilities(self, workspace_id: str, user_id: str, *, connection: Any = None) -> dict[str, bool]:
+        with (self._tx() if connection is None else nullcontext(connection)) as conn:
             role = self._assert_workspace_access(conn, workspace_id, user_id)
             grants = self._workspace_grants_tx(conn, user_id)
             return {capability: effective_workspace_capability(role, capability, grants) for capability in CAPABILITIES}
@@ -1156,12 +1173,11 @@ class BaselineService:
         return role
 
     def admit_private_ai(self, workspace_id: str, principal: str, capability: str, operation: str) -> None:
-        with self._tx(immediate=True) as conn:
-            self._assert_workspace_capability_tx(conn, workspace_id, principal, capability)
-            self._check_rate_limit(conn, f"private_ai:{operation}:{principal}", max_attempts=7 if operation == "chat" else 3,
-                                   window_seconds=60, block_seconds=60)
-            self._check_rate_limit(conn, f"private_ai:{operation}:global", max_attempts=25 if operation == "chat" else 9,
-                                   window_seconds=60, block_seconds=60)
+        self.require_workspace_capability(workspace_id, principal, capability)
+        self._enforce_rate_limits(
+            (f"private_ai:{operation}:{principal}", 7 if operation == "chat" else 3, 60, 60),
+            (f"private_ai:{operation}:global", 25 if operation == "chat" else 9, 60, 60),
+        )
 
     def record_private_ai_event(self, workspace_id: str, principal: str, request_id: str, operation: str, outcome: str) -> None:
         with self._tx(immediate=True) as conn:
@@ -1516,8 +1532,10 @@ class BaselineService:
         actor_id: str | None,
         status: str | None = None,
         actor_status: str | None = None,
+        *,
+        connection: Any = None,
     ) -> list[dict[str, Any]]:
-        with self._tx() as conn:
+        with (self._tx() if connection is None else nullcontext(connection)) as conn:
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             query = """
                 SELECT o.*, p.qty_on_hand AS pool_qty_on_hand, p.total_value_idr AS pool_total_value_idr
@@ -2296,8 +2314,10 @@ class BaselineService:
         actor_id: str | None,
         date_str: str | None = None,
         actor_status: str | None = None,
+        *,
+        connection: Any = None,
     ) -> dict[str, Any]:
-        with self._tx() as conn:
+        with (self._tx() if connection is None else nullcontext(connection)) as conn:
             for capability in ("finance.read", "inventory.read", "products.read"):
                 self._assert_workspace_capability_tx(conn, workspace_id, actor_id, capability)
 

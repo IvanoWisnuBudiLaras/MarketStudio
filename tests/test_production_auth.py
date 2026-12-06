@@ -126,6 +126,53 @@ class ProductionAuthServiceTests(unittest.TestCase):
             app_base_url="https://app.marketstudio.test",
         )
 
+    def test_login_block_persists_across_service_instances_and_recovers(self):
+        from datetime import datetime, timedelta, timezone
+
+        from app.db import init_db
+
+        service = BaselineService(self.db_path)
+        init_db(service.db_config)
+        email = "rate@example.test"
+        service.provision_admin_user(full_name="Rate Test", email=email, password="Correct123")
+        for _ in range(4):
+            with self.assertRaises(DomainError) as failure:
+                service.login_user({"email": email, "password": "Wrong123"})
+            self.assertEqual(failure.exception.code, "invalid_credentials")
+        with self.assertRaises(DomainError) as blocked:
+            service.login_user({"email": email, "password": "Wrong123"})
+        self.assertEqual(blocked.exception.code, "rate_limited")
+        service.close()
+
+        restarted = BaselineService(self.db_path)
+        self.addCleanup(restarted.close)
+        with restarted._tx(immediate=True) as conn:
+            row = conn.execute("SELECT * FROM auth_rate_limits WHERE key = ?", (f"login:{email}",)).fetchone()
+            self.assertEqual(row["attempt_count"], 5)
+            self.assertEqual(datetime.fromisoformat(row["blocked_until"]) - datetime.fromisoformat(row["last_attempt_at"]), timedelta(seconds=900))
+        with self.assertRaises(DomainError) as still_blocked:
+            restarted.login_user({"email": email, "password": "Correct123"})
+        self.assertEqual(still_blocked.exception.code, "rate_limited")
+        with restarted._tx(immediate=True) as conn:
+            conn.execute("UPDATE auth_rate_limits SET blocked_until = ?", ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),))
+        self.assertTrue(restarted.login_user({"email": email, "password": "Correct123"})["token"])
+
+    def test_password_reset_email_rate_limit(self):
+        from app.db import init_db
+
+        service = BaselineService(self.db_path, registration_mode="open", smtp_config=self.smtp_cfg)
+        self.addCleanup(service.close)
+        init_db(service.db_config)
+        email = "mail-rate@example.test"
+        service.provision_admin_user(full_name="Rate Test", email=email, password="Correct123")
+        absent = service.request_password_reset({"email": "unknown@example.test"})
+        for _ in range(3):
+            self.assertEqual(service.request_password_reset({"email": email}), absent)
+        with self.assertRaises(DomainError) as blocked:
+            service.request_password_reset({"email": email})
+        self.assertEqual(blocked.exception.code, "rate_limited")
+        self.assertEqual(len(self.smtp.messages), 3)
+
     def test_trial_registration_without_npwp_and_email_verification(self):
         from app.db import init_db
 

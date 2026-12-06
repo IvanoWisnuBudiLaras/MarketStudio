@@ -1069,10 +1069,7 @@ def db_transaction(
             try:
                 if config.statement_timeout_ms is not None:
                     with pg_conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT set_config('statement_timeout', %s, true)",
-                            (str(config.statement_timeout_ms),),
-                        )
+                        cur.execute(f"SET LOCAL statement_timeout = {int(config.statement_timeout_ms)}")
                 yield _PostgresConnectionAdapter(pg_conn)
                 pg_conn.commit()
             except Exception:
@@ -1085,10 +1082,7 @@ def db_transaction(
     try:
         if config.statement_timeout_ms is not None:
             with pg_conn.cursor() as cur:
-                cur.execute(
-                    "SELECT set_config('statement_timeout', %s, true)",
-                    (str(config.statement_timeout_ms),),
-                )
+                cur.execute(f"SET LOCAL statement_timeout = {int(config.statement_timeout_ms)}")
         yield _PostgresConnectionAdapter(pg_conn)
         pg_conn.commit()
     except Exception:

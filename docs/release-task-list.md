@@ -17,3 +17,17 @@ Baseline tindak lanjut review ini `c592f68`. SHA kandidat adalah commit terakhir
 
 - [x] Konteks chat berada di pesan pengguna. Pengujian HTTP loopback dengan PostgreSQL memverifikasi jalur privat untuk chat dan gambar, consent, isolasi tenant, entitlement, batas permintaan, audit, serta MFA admin.
 - [ ] Verifikasi provider live dengan kredensial dan persetujuan yang sesuai.
+
+## Remediasi review `a87d2d6`
+
+- [x] A1. Rate limit persisten, throttling email reset, konsumsi token atomik.
+- [ ] A2. Audit lanjutan enforcement RBAC/PBAC lintas transport.
+- [x] B1. Autosave CAS mengantrekan perubahan saat request aktif. Playwright menahan respons hingga debounce kedua lewat.
+- [x] B2. Sinkronisasi snapshot sumber, izin editor langsung, pemulihan proyeksi saat gagal, dan pemberitahuan truncation.
+- [x] B3. Batasi formula eksternal dan validasi paket XLSX. Verifikasi browser, parser XML, dan matriks aksesibilitas final masih perlu dilengkapi.
+- [ ] C1. AI privat dengan consent, model/provider, audit, preferensi, dan IndexedDB.
+- [ ] D1. Expected values Business, template HPP/BEP, dan gap Creative.
+- [ ] E1. Pengaturan admin, monitoring AI, dan Log Center.
+- [ ] F1. Docker reproducible.
+- [ ] G1. Verifikasi final, CI SHA kandidat, handoff, dan prosedur deployment.
+- [ ] E2. Provider live, TOTP production, screen reader. PENDING EXTERNAL VERIFICATION.

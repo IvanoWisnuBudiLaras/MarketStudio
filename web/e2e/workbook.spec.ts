@@ -643,6 +643,57 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Versi Server Baru");
     expect(ledgerSnapshot()).toEqual(ledgerAfterSale2);
 
+    // Hold the first autosave response after commit, then edit another cell.
+    const autosavePath = `**/api/workspaces/${workspaceId}/workbook`;
+    let releaseFirstSave!: () => void;
+    const held = new Promise<void>((resolve) => { releaseFirstSave = resolve; });
+    let saveRequests = 0;
+    await page.route(autosavePath, async (route) => {
+      if (route.request().method() !== "PUT" || ++saveRequests !== 1) return route.continue();
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    try {
+      await worksheetCanvas.dblclick({ position: { x: 64, y: 50 } });
+      await page.keyboard.insertText("Edit autosave pertama");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => saveRequests, { timeout: 20_000 }).toBe(1);
+
+      await worksheetCanvas.dblclick({ position: { x: 64, y: 70 } });
+      await page.keyboard.insertText("Edit autosave kedua");
+      await page.keyboard.press("Enter");
+      await expect(page.getByText("Perubahan lokal", { exact: true })).toBeVisible();
+      // The second debounce expires while the first request is still in flight.
+      await page.waitForTimeout(15_100);
+      expect(saveRequests).toBe(1);
+      const firstSave = page.waitForResponse((response) => response.url().endsWith("/workbook") && response.request().method() === "PUT");
+      releaseFirstSave();
+      expect((await firstSave).ok()).toBe(true);
+      await expect(page.getByText("Perubahan lokal", { exact: true })).toBeVisible();
+
+      await expect(page.getByText("Tersimpan", { exact: true })).toBeVisible({ timeout: 20_000 });
+      expect(saveRequests).toBe(2);
+      const stored = sql(db, "SELECT workbook_json FROM v3_workbooks");
+      expect(JSON.stringify(stored)).toContain("Edit autosave pertama");
+      expect(JSON.stringify(stored)).toContain("Edit autosave kedua");
+    } finally {
+      releaseFirstSave();
+      await page.unroute(autosavePath);
+    }
+
+    // Refresh applies a permission change while preserving the same workbook.
+    await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-sync-probe", "same-workbook"));
+    const membership = `WHERE workspace_id = '${workspaceId}' AND actor_id = 'owner-wb'`;
+    sql(db, `UPDATE workspace_memberships SET role = 'member' ${membership}`);
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByText("Baca saja.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
+    await expect(worksheetCanvas).toHaveAttribute("data-sync-probe", "same-workbook");
+    sql(db, `UPDATE workspace_memberships SET role = 'owner' ${membership}`);
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
+
     // Create a second workspace -> must NOT see first workspace's legacy sheet or button
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
     await page.getByRole("button", { name: "Pengaturan" }).click();

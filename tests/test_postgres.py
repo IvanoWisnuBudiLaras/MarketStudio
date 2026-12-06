@@ -1445,6 +1445,74 @@ class PostgresIntegrationTest(unittest.TestCase):
         self.assertEqual(d_past_rep["report"]["net_cash_flow_idr"], -150000)
         self.assertEqual(d_past_rep["report"]["ending_inventory"]["total_value_idr"], 174000)
 
+    def test_auth_tokens_consumed_once_and_reset_revokes_sessions(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        service = BaselineService(database_url=self.pg_url, registration_mode="open")
+        self.addCleanup(service.close)
+        email = "concurrent-auth@example.test"
+        account = service.provision_admin_user(full_name="Test User", email=email, password="Original123")
+        with service._tx() as conn:
+            conn.execute("UPDATE users SET is_email_verified = 0 WHERE user_id = ?", (account["user_id"],))
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+            conn.execute(
+                "INSERT INTO email_verification_tokens (token, user_id, email, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+                ("verification", account["user_id"], email, expires, expires),
+            )
+            conn.execute(
+                "INSERT INTO password_reset_tokens (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+                ("reset", account["user_id"], expires, expires),
+            )
+
+        def submit_concurrently(operation):
+            start = threading.Barrier(8)
+
+            def run(_):
+                start.wait()
+                try:
+                    return operation()
+                except DomainError as exc:
+                    return exc.code
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(run, range(8)))
+            self.assertEqual(results.count("token_consumed"), 7)
+            return next(result for result in results if result != "token_consumed")
+
+        verified = submit_concurrently(lambda: service.verify_email("verification"))
+        extra = service.login_user({"email": email, "password": "Original123"})
+        submit_concurrently(lambda: service.reset_password({"token": "reset", "password": "Replacement123"}))
+        for token in (verified["session_token"], extra["token"]):
+            with self.assertRaises(DomainError):
+                service.resolve_session(token)
+        with service._tx() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM sessions WHERE actor_id = ?", (account["user_id"],)).fetchone()["n"], 2)
+
+    def test_shared_rate_limits_persist_under_concurrency(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        start = threading.Barrier(8)
+
+        def run(index):
+            service = BaselineService(database_url=self.pg_url)
+            start.wait()
+            try:
+                service._enforce_rate_limits((f"test:account:{index}", 3, 60, 60), ("test:global", 5, 60, 90))
+                return "accepted"
+            except DomainError as error:
+                return error.code
+            finally:
+                service.close()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(run, range(8)))
+        self.assertEqual(outcomes.count("accepted"), 4)
+        self.assertEqual(outcomes.count("rate_limited"), 4)
+        with db_transaction(database_url=self.pg_url) as conn:
+            row = conn.execute("SELECT * FROM auth_rate_limits WHERE key = ?", ("test:global",)).fetchone()
+            self.assertEqual(row["attempt_count"], 5)
+            self.assertEqual(datetime.fromisoformat(row["blocked_until"]) - datetime.fromisoformat(row["last_attempt_at"]), timedelta(seconds=90))
+
     def test_trial_rate_limit_is_atomic_under_concurrency(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
 

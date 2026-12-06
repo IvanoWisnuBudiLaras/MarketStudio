@@ -46,3 +46,5 @@ Tool lain ditolak. Server lama menggunakan service yang sama untuk workspace, ka
 | `GET /katalog/{token}` dan aset landing | Publik hanya untuk katalog yang diterbitkan dengan token aktif, serta aset branding |
 
 Migrasi `0016–0017` diuji secara terisolasi. Review independen dan smoke test rilis tetap diperlukan.
+
+Workbook GET mengevaluasi membership, entitlement, dokumen dan proyeksi sumber dalam satu snapshot database. Sinkronkan menerapkan ulang izin tulis terbaru dan mengosongkan sel proyeksi yang tak tersedia. Data yang sebelumnya disalin atau diekspor tetap berada di luar kendali aplikasi.

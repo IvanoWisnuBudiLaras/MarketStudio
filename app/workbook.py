@@ -638,6 +638,59 @@ def _validate_styles(raw_styles: Any) -> dict[str, Any]:
     return normalized
 
 
+# The exporter emits no external relationships or defined names. Limit formulas
+# opened by downstream spreadsheet applications to known local calculations.
+_XLSX_FUNCTIONS = frozenset("""
+ABS ACOS ACOSH AND ASIN ASINH ATAN ATAN2 ATANH AVERAGE AVERAGEIF AVERAGEIFS
+CEILING CEILING.MATH CHOOSE CONCAT CONCATENATE COS COSH COUNT COUNTA COUNTBLANK
+COUNTIF COUNTIFS DATE DATEDIF DATEVALUE DAY DAYS EDATE EOMONTH EVEN EXACT EXP
+FALSE FILTER FIND FLOOR FLOOR.MATH FV HLOOKUP IF IFERROR IFNA IFS INDEX INT
+IRR ISBLANK ISERROR ISNA ISNUMBER ISTEXT LEFT LEN LN LOG LOG10 LOWER MATCH
+MAX MAXIFS MEDIAN MID MIN MINIFS MOD MONTH MROUND NA NETWORKDAYS NOT NOW NPER
+NPV ODD OR PI PMT POWER PRODUCT PROPER PV RATE REPLACE REPT RIGHT ROUND
+ROUNDDOWN ROUNDUP SEARCH SIGN SIN SINH SORT SQRT STDEV STDEV.P STDEV.S
+SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH TAN TANH TEXT TEXTJOIN
+TIME TODAY TRANSPOSE TRIM TRUE TRUNC UNIQUE UPPER VALUE VLOOKUP WEEKDAY
+XLOOKUP XMATCH XOR YEAR
+""".split())
+_XLSX_LITERALS = re.compile(r""" "(?:""|[^"])*" | '(?:''|[^'])*' """, re.VERBOSE)
+_XLSX_FUNCTION_CALL = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(")
+_XLSX_INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_XLSX_INVALID_NAME = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
+
+
+def validate_xlsx_formula(formula: Any) -> str:
+    if not isinstance(formula, str) or not formula.startswith("=") or not 2 <= len(formula) <= MAX_CELL_TEXT_LEN:
+        raise _invalid_workbook("Rumus XLSX tidak valid.")
+    if _XLSX_INVALID_XML.search(formula):
+        raise _invalid_workbook("Rumus XLSX mengandung karakter yang tidak valid.")
+    tokens = _XLSX_LITERALS.sub(
+        lambda match: "!" if match[0].startswith("'") and not _XLSX_INVALID_NAME.search(match[0]) else
+        ("[" if match[0].startswith("'") else '""'),
+        formula[1:],
+    )
+    if re.search(r"[\[\]|\\']", tokens) or any(
+        name.upper() not in _XLSX_FUNCTIONS for name in _XLSX_FUNCTION_CALL.findall(tokens)
+    ):
+        raise _invalid_workbook("Ekspor XLSX memerlukan rumus lokal. Periksa fungsi dan referensi eksternal.")
+    return formula[1:]
+
+
+def xlsx_text(value: str) -> str:
+    # Escape Excel's literal escape marker before encoding XML control characters.
+    value = re.sub(r"_x[0-9A-Fa-f]{4}_", lambda match: "_x005F_" + match[0][1:], value)
+    return _XLSX_INVALID_XML.sub(lambda match: f"_x{ord(match[0]):04X}_", value)
+
+
+def valid_xlsx_sheet_name(name: Any) -> bool:
+    return (
+        isinstance(name, str) and 1 <= len(name) <= 31 and bool(name.strip())
+        and not name.startswith("'") and not name.endswith("'")
+        and not _XLSX_INVALID_XML.search(name) and not _XLSX_INVALID_NAME.search(name)
+        and name.casefold() != "history"
+    )
+
+
 def _validate_cell(cell: Any) -> dict[str, Any]:
     if not isinstance(cell, dict) or not cell or (cell.keys() - _CELL_KEYS):
         raise _invalid_workbook("Struktur cell workbook tidak valid.")
@@ -849,16 +902,18 @@ def register_workbook_routes(
         service = request.app.state.service
         date_param = parse_qs(request.url.query).get("date", [None])[0]
         with service._tx() as conn:
+            if service.backend == "postgres":
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             role = service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
             row = conn.execute(
                 "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
                 (workspace_id,),
             ).fetchone()
-        capabilities = service.get_workspace_capabilities(workspace_id, principal)
-        report = service.get_daily_report(workspace_id, principal, date_str=date_param) if all(
-            capabilities.get(key) for key in ("finance.read", "inventory.read", "products.read")
-        ) else None
-        offerings = service.list_offerings(workspace_id, principal) if capabilities.get("products.read") else None
+            capabilities = service.get_workspace_capabilities(workspace_id, principal, connection=conn)
+            report = service.get_daily_report(workspace_id, principal, date_str=date_param, connection=conn) if all(
+                capabilities.get(key) for key in ("finance.read", "inventory.read", "products.read")
+            ) else None
+            offerings = service.list_offerings(workspace_id, principal, connection=conn) if capabilities.get("products.read") else None
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0
         linked_sheets = build_linked_sheets_metadata(report, offerings)

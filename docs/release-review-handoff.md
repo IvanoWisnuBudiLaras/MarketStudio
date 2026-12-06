@@ -21,3 +21,14 @@ Log Center menampilkan operasi, hasil, dan request ID untuk permintaan AI privat
 Super Admin production memerlukan secret Base32 unik pada `MARKETSTUDIO_ADMIN_TOTP_SECRET`. Simpan secret melalui konfigurasi server yang terlindungi dan daftarkan authenticator melalui operator tepercaya sebelum cutover. Password dan TOTP harus valid untuk membuat sesi administratif. Kode hanya bisa dipakai sekali dan bukti MFA berlaku delapan jam. Sesi lama wajib login ulang. Cabut sesi administratif saat merotasi secret. Jangan menyalin secret atau kode ke PR dan log.
 
 Persediaan menampilkan stok akhir dan nilai stok dari laporan pada tanggal workspace. Keuangan menampilkan arus kas bersih harian kumulatif sejak awal hari, tanpa menyatakannya sebagai saldo rekening. Sinkronkan menulis ulang proyeksi server ke lembar terhubung tanpa mengubah lembar kustom, revisi, atau instance Univer.
+
+## Remediasi review `a87d2d6`
+
+| ID | Severity | Status | Sumber, akar masalah, dan bukti |
+|---|---|---|---|
+| A1-RATE | P1 | FIXED | `app/service.py`. Tes login SQLite mereproduksi hitungan 4 dan blokir kosong setelah penolakan kelima. Keputusan kini disimpan sebelum error dikembalikan. Regresi mencakup restart, expiry, pemulihan, throttling SMTP, dan konkurensi global PostgreSQL 17. |
+| A1-TOKEN | P1 | FIXED | `app/service.py`. Delapan permintaan verifikasi paralel pada PostgreSQL 17 mereproduksi konsumsi ganda. Row lock kini mengurutkan verifikasi dan reset; login mengunci baris akun saat menerbitkan sesi. Uji PostgreSQL memeriksa satu sukses per token dan pencabutan sesi. |
+| B1-SAVE | P1 | FIXED | `web/app/worksheet/editor.tsx`. Debounce yang berakhir saat PUT aktif tidak memicu antrean. Playwright menahan PUT pertama, melewatkan debounce setelah edit kedua, lalu memeriksa kedua edit di database dan status tersimpan setelah PUT kedua. |
+| B2-SYNC | P1 | FIXED | `app/workbook.py`, `web/app/worksheet/editor.tsx`. Pembacaan satu snapshot, stage dan rollback linked cells, serta perubahan permission setelah refresh. Playwright memeriksa perubahan role dan identitas canvas. Pengujian injeksi kegagalan proyeksi masih tertunda. |
+| B3-XLSX | P1 | FIXED | `app/v3.py`, `app/workbook.py`. Rumus XLSX dibatasi pada kalkulasi lokal dan sheet name, tipe sel, serta data XML divalidasi. Tes membaca seluruh XML paket dan memeriksa formula, teks literal, nilai non-finite serta penolakan nama duplikat. Univer 1.6.2 menyediakan IMAGE dan HYPERLINK; preset menonaktifkan keduanya di editor. |
+| B3-XML | P2 | FALSE POSITIVE | `app/v3.py`, `app/workbook.py`. `xml.sax.saxutils.escape` melakukan encoding XML keluaran. |

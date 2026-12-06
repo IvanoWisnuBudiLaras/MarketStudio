@@ -14,7 +14,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { createUniver, LocaleType, type IWorkbookData } from "@univerjs/presets";
-import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
+import { BaseFunction, ErrorType, ErrorValueObject, UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import enUS from "@univerjs/preset-sheets-core/locales/en-US";
 import "@univerjs/preset-sheets-core/lib/index.css";
 import { api, ApiError } from "../client";
@@ -49,6 +49,12 @@ type ConfirmTarget = "legacy" | "workbook" | null;
 
 const AUTOSAVE_DEBOUNCE_MS = 15_000;
 
+class DisabledExternalFormula extends BaseFunction {
+  calculate() {
+    return ErrorValueObject.create(ErrorType.NAME);
+  }
+}
+
 export default function Worksheet({
   path,
   token,
@@ -62,11 +68,13 @@ export default function Worksheet({
   const hostRef = useRef<HTMLDivElement>(null);
   const univerApiRef = useRef<ReturnType<typeof createUniver>["univerAPI"] | null>(null);
   const snapshotRef = useRef<(() => Promise<IWorkbookData>) | null>(null);
-  const syncLinkedSheetsRef = useRef<(() => Promise<void>) | null>(null);
+  const syncLinkedSheetsRef = useRef<(() => Promise<string>) | null>(null);
   const syncingRef = useRef(false);
   const linkedIdsRef = useRef<Set<string>>(new Set());
   const revisionRef = useRef<number>(0);
   const savingRef = useRef(false);
+  const changeGenerationRef = useRef(0);
+  const persistedGenerationRef = useRef(0);
   const baselineRef = useRef("");
   const sessionSeqRef = useRef(0);
   const activeSessionRef = useRef(0);
@@ -96,6 +104,7 @@ export default function Worksheet({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [unavailableSheets, setUnavailableSheets] = useState<string[]>([]);
+  const [truncationNotices, setTruncationNotices] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [saveState, setSaveState] = useState<SpreadsheetSaveState>("idle");
@@ -116,10 +125,24 @@ export default function Worksheet({
     }
   }, []);
 
+  const scheduleAutosave = useCallback((sessionId: number) => {
+    clearAutosaveTimer();
+    saveTimerRef.current = setTimeout(() => {
+      if (activeSessionRef.current !== sessionId || savingRef.current || conflictRef.current || confirmSwitchRef.current) return;
+      void saveRef.current({ isAutosave: true });
+    }, AUTOSAVE_DEBOUNCE_MS);
+  }, [clearAutosaveTimer]);
+
+  const markDirty = useCallback((sessionId: number) => {
+    changeGenerationRef.current += 1;
+    setSaveState("unsaved");
+    scheduleAutosave(sessionId);
+  }, [scheduleAutosave]);
+
   const save = useCallback(
     async (opts?: { isAutosave?: boolean }) => {
-      clearAutosaveTimer();
       if (savingRef.current || !snapshotRef.current || !canEditRef.current) return;
+      clearAutosaveTimer();
       const sessionId = activeSessionRef.current;
       const expectedRevision = revisionRef.current;
       const targetPath = isLegacyMode ? legacyPath : apiPath;
@@ -127,6 +150,7 @@ export default function Worksheet({
       const linkedIdsAtStart = linkedIdsRef.current;
       const snapFn = snapshotRef.current;
 
+      const generation = changeGenerationRef.current;
       savingRef.current = true;
       setBusy(true);
       setSaveState("saving");
@@ -147,8 +171,14 @@ export default function Worksheet({
         if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
         revisionRef.current = item.revision;
         baselineRef.current = savedBaseline;
-        setSaveState("saved");
-        if (!opts?.isAutosave) setMessage("Lembar kerja tersimpan.");
+        persistedGenerationRef.current = generation;
+        if (changeGenerationRef.current === generation) {
+          setSaveState("saved");
+          if (!opts?.isAutosave) setMessage("Lembar kerja tersimpan.");
+        } else {
+          setSaveState("unsaved");
+          scheduleAutosave(sessionId);
+        }
       } catch (failure) {
         if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
         setSaveState("error");
@@ -163,11 +193,13 @@ export default function Worksheet({
           );
         }
       } finally {
-        savingRef.current = false;
-        if (mountedRef.current) setBusy(false);
+        if (activeSessionRef.current === sessionId && mountedRef.current) {
+          savingRef.current = false;
+          setBusy(false);
+        }
       }
     },
-    [apiPath, clearAutosaveTimer, isLegacyMode, legacyPath, token],
+    [apiPath, clearAutosaveTimer, isLegacyMode, legacyPath, scheduleAutosave, token],
   );
 
   const saveRef = useRef(save);
@@ -202,6 +234,11 @@ export default function Worksheet({
     setSheetSelector(null);
     setSheetListOpen(false);
     setUnavailableSheets([]);
+    setTruncationNotices([]);
+    changeGenerationRef.current = 0;
+    persistedGenerationRef.current = 0;
+    savingRef.current = false;
+    setBusy(false);
     setConflict(false);
     setConfirmSwitch(null);
     setLegacyProbeError("");
@@ -220,6 +257,7 @@ export default function Worksheet({
           locales: { [LocaleType.EN_US]: enUS },
           presets: [
             UniverSheetsCorePreset({
+              formula: { function: [[DisabledExternalFormula, "IMAGE"], [DisabledExternalFormula, "HYPERLINK"]] },
               container,
               header: false,
               toolbar: false,
@@ -242,12 +280,7 @@ export default function Worksheet({
         });
         const valueSub = univerAPI.addEvent(univerAPI.Event.SheetValueChanged, () => {
           if (!isCurrent() || !item.can_edit) return;
-          setSaveState("unsaved");
-          clearAutosaveTimer();
-          saveTimerRef.current = setTimeout(() => {
-            if (!isCurrent() || savingRef.current || conflictRef.current || confirmSwitchRef.current) return;
-            void saveRef.current({ isAutosave: true });
-          }, AUTOSAVE_DEBOUNCE_MS);
+          markDirty(sessionId);
         });
         dispose = () => {
           clearAutosaveTimer();
@@ -304,6 +337,7 @@ export default function Worksheet({
         locales: { [LocaleType.EN_US]: enUS },
         presets: [
           UniverSheetsCorePreset({
+              formula: { function: [[DisabledExternalFormula, "IMAGE"], [DisabledExternalFormula, "HYPERLINK"]] },
             container,
             header: true,
             toolbar: true,
@@ -336,7 +370,8 @@ export default function Worksheet({
 
       workbook.setEditable(item.can_edit);
 
-      const canUnhide = (id: string) => item.can_edit && !linkedIds.has(id)
+      canEditRef.current = item.can_edit;
+      const canUnhide = (id: string) => canEditRef.current && !linkedIds.has(id)
         && workbook.getWorkbookPermission().getPoint(univerAPI.Enum.WorkbookPermissionPoint.HideSheet);
       const selectSheet = (id: string) => {
         if (!isCurrent()) return;
@@ -383,9 +418,9 @@ export default function Worksheet({
         }
         const params = event.params as { subUnitId?: string } | undefined;
         const targetSheetId = params?.subUnitId ?? workbook.getActiveSheet()?.getSheetId();
-        if (isProtectedLinkedCommand(event.id, targetSheetId, linkedIds, item.can_edit)) {
+        if (isProtectedLinkedCommand(event.id, targetSheetId, linkedIds, canEditRef.current)) {
           event.cancel = true;
-          if (isCurrent() && item.can_edit && targetSheetId && isLinkedSheetId(targetSheetId, linkedIds)) {
+          if (isCurrent() && canEditRef.current && targetSheetId && isLinkedSheetId(targetSheetId, linkedIds)) {
             setMessage("Sheet terhubung Business Studio bersifat baca-saja.");
           }
         }
@@ -393,13 +428,8 @@ export default function Worksheet({
 
       let applyingLinkedProjection = false;
       const valueSub = univerAPI.addEvent(univerAPI.Event.SheetValueChanged, () => {
-        if (!isCurrent() || applyingLinkedProjection || !item.can_edit) return;
-        setSaveState("unsaved");
-        clearAutosaveTimer();
-        saveTimerRef.current = setTimeout(() => {
-          if (!isCurrent() || savingRef.current || conflictRef.current || confirmSwitchRef.current) return;
-          void saveRef.current({ isAutosave: true });
-        }, AUTOSAVE_DEBOUNCE_MS);
+        if (!isCurrent() || applyingLinkedProjection || !canEditRef.current) return;
+        markDirty(sessionId);
       });
 
       dispose = () => {
@@ -434,34 +464,95 @@ export default function Worksheet({
         }
         return workbook.save();
       };
+      const updateLinkedNotices = (doc: WorkbookDocumentResponse) => {
+        setUnavailableSheets(doc.linked_sheets.filter((sheet) => !sheet.materialized).map((sheet) => sheet.name));
+        setTruncationNotices(doc.linked_sheets.filter((sheet) => sheet.truncated).map(
+          (sheet) => `${sheet.name}: ${sheet.returned_rows} dari ${sheet.total_rows} baris`,
+        ));
+      };
+      updateLinkedNotices(item);
+
       syncLinkedSheetsRef.current = async () => {
-        const { item: latest } = await api<{ item: WorkbookDocumentResponse }>(apiPath, token);
-        if (!isCurrent()) return;
+        const { item: latest } = await api<{ item: WorkbookDocumentResponse }>(apiPath, token).catch((failure) => {
+          if (isCurrent() && failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
+            canEditRef.current = false;
+            clearAutosaveTimer();
+            workbook.setEditable(false);
+            setCanEdit(false);
+            syncSheetSelector();
+          }
+          throw failure;
+        });
+        if (!isCurrent()) return "";
+        let uncommittedEdit = false;
+        if (!latest.can_edit && workbook.isCellEditing()) {
+          uncommittedEdit = !(await workbook.endEditingAsync());
+          if (!isCurrent()) return "";
+        }
+        canEditRef.current = latest.can_edit;
+        if (!latest.can_edit) clearAutosaveTimer();
+        workbook.setEditable(latest.can_edit);
+        setCanEdit(latest.can_edit);
+        syncSheetSelector();
+
         const next = buildUniverWorkbookFromResponse(latest);
-        const previous = workbook.save();
-        applyingLinkedProjection = true;
-        try {
-          for (const sheetId of linkedIds) {
-            const sheet = workbook.getSheetBySheetId(sheetId);
-            const nextSheet = next.sheets?.[sheetId];
-            if (!sheet || !nextSheet) continue;
-            const cellValue: Record<string, Record<string, unknown>> = {};
-            for (const [row, cells] of Object.entries(previous.sheets?.[sheetId]?.cellData ?? {})) {
-              cellValue[row] = Object.fromEntries(Object.keys(cells).map((col) => [col, null]));
+        const previous = structuredClone(workbook.save());
+        const updates = Array.from(linkedIds, (sheetId) => {
+          const sheet = workbook.getSheetBySheetId(sheetId);
+          const nextSheet = next.sheets?.[sheetId];
+          if (!sheet || !nextSheet) throw new Error("Proyeksi lembar terhubung tidak lengkap.");
+          const before = previous.sheets?.[sheetId]?.cellData ?? {};
+          const after = nextSheet.cellData ?? {};
+          const replace = (from: typeof before, to: typeof after) => {
+            const cells: Record<string, Record<string, unknown>> = {};
+            for (const [row, values] of Object.entries(from)) {
+              cells[row] = Object.fromEntries(Object.keys(values).map((col) => [col, null]));
             }
-            for (const [row, cells] of Object.entries(nextSheet.cellData ?? {})) {
-              cellValue[row] = { ...cellValue[row], ...cells };
-            }
-            if (nextSheet.rowCount && sheet.getMaxRows() < nextSheet.rowCount) sheet.setRowCount(nextSheet.rowCount);
-            // Apply server-owned cells directly to the linked sheet. User-facing edit commands remain guarded.
+            for (const [row, values] of Object.entries(to)) cells[row] = { ...cells[row], ...values };
+            return cells;
+          };
+          const apply = (cellValue: ReturnType<typeof replace>) => {
             if (!univerAPI.syncExecuteCommand("sheet.mutation.set-range-values", {
               unitId: workbook.getId(), subUnitId: sheetId, cellValue, isOverrideStyle: true,
             })) throw new Error("Proyeksi lembar terhubung gagal diperbarui.");
+          };
+          const staged = replace(before, after);
+          const restore = replace(after, before);
+          return {
+            apply() {
+              if (nextSheet.rowCount && sheet.getMaxRows() < nextSheet.rowCount) sheet.setRowCount(nextSheet.rowCount);
+              apply(staged);
+            },
+            rollback() { apply(restore); },
+          };
+        });
+        let applied = 0;
+        applyingLinkedProjection = true;
+        try {
+          for (const update of updates) {
+            applied += 1;
+            update.apply();
           }
+        } catch (failure) {
+          let rollbackFailed = false;
+          while (applied > 0) {
+            try {
+              updates[--applied].rollback();
+            } catch {
+              rollbackFailed = true;
+            }
+          }
+          if (rollbackFailed) throw new Error("Data terhubung mungkin belum lengkap. Sinkronkan ulang sebelum menggunakannya.");
+          throw failure;
         } finally {
           applyingLinkedProjection = false;
         }
-        setUnavailableSheets(latest.linked_sheets.filter((sheet) => !sheet.materialized).map((sheet) => sheet.name));
+        updateLinkedNotices(latest);
+        if (uncommittedEdit) return "Izin tulis dicabut. Edit sel belum tersimpan.";
+        if (!latest.can_edit && changeGenerationRef.current > persistedGenerationRef.current) {
+          return "Izin tulis dicabut. Perubahan lokal belum tersimpan.";
+        }
+        return "Data terhubung diperbarui.";
       };
       setSyncState("connected");
       baselineRef.current = JSON.stringify(
@@ -482,6 +573,7 @@ export default function Worksheet({
     });
     return () => {
       active = false;
+      activeSessionRef.current = 0;
       clearAutosaveTimer();
       univerApiRef.current = null;
       snapshotRef.current = null;
@@ -492,7 +584,7 @@ export default function Worksheet({
         container.remove();
       });
     };
-  }, [apiPath, clearAutosaveTimer, legacyPath, token, attempt, isLegacyMode]);
+  }, [apiPath, clearAutosaveTimer, legacyPath, markDirty, token, attempt, isLegacyMode]);
 
   useEffect(() => {
     const univerAPI = univerApiRef.current;
@@ -573,15 +665,15 @@ export default function Worksheet({
     setSyncState("syncing");
     setNotice("");
     try {
-      await sync();
+      const result = await sync();
       if (activeSessionRef.current === sessionId) {
         setSyncState("connected");
-        setNotice("Data terhubung diperbarui.");
+        setNotice(result);
       }
     } catch (failure) {
       if (activeSessionRef.current === sessionId) {
         setSyncState("error");
-        setNotice(failure instanceof ApiError ? failure.message : "Sinkronisasi gagal. Coba lagi.");
+        setNotice(failure instanceof Error ? failure.message : "Sinkronisasi gagal. Coba lagi.");
       }
     } finally {
       if (activeSessionRef.current === sessionId) syncingRef.current = false;
@@ -815,6 +907,12 @@ export default function Worksheet({
       {ready && !isLegacyMode && unavailableSheets.length > 0 && (
         <p role="status" className="m-0 px-3 py-1.5 text-xs text-[var(--text-muted)]">
           Data sheet {unavailableSheets.join(", ")} belum terhubung; header tidak menunjukkan stok atau keuangan aktual.
+        </p>
+      )}
+
+      {ready && !isLegacyMode && truncationNotices.length > 0 && (
+        <p role="status" className="m-0 px-3 py-1.5 text-xs text-[var(--text-muted)]">
+          {truncationNotices.join(" · ")}. Rumus yang memakai baris ini dapat berbeda dari agregat laporan server.
         </p>
       )}
 

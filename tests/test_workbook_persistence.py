@@ -106,6 +106,38 @@ class WorkbookPersistenceTest(unittest.TestCase):
         too_large = {"snapshot": {"sheets": {}, "padding": "x" * 1_048_577}}
         self.assertEqual(self.client.post(path, headers=headers_a, json=too_large).status_code, 400)
 
+    def test_xlsx_exports_local_formulas_and_literal_text(self) -> None:
+        headers = self._headers_for("tenant_a")
+        workspace = self._create_workspace(headers, "Ekspor Formula")
+        path = f"/v1/workspaces/{workspace}/worksheet/export"
+        snapshot = {"sheetOrder": ["custom"], "sheets": {"custom": {"name": "Lembar", "cellData": {
+            "0": {"0": {"v": "=3+4\u0001"}, "1": {"f": "=SUM(2,3)", "v": 5}, "2": {"v": True}},
+        }}}}
+        response = self.client.post(path, headers=headers, json={"snapshot": snapshot})
+        self.assertEqual(response.status_code, 200, response.text)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            for name in archive.namelist():
+                ET.fromstring(archive.read(name))
+            root = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        self.assertEqual(root.find(".//s:c[@r='A1']/s:is/s:t", ns).text, "=3+4_x0001_")
+        self.assertEqual(root.find(".//s:c[@r='B1']/s:f", ns).text, "SUM(2,3)")
+        self.assertEqual(root.find(".//s:c[@r='C1']", ns).attrib["t"], "b")
+        cell = snapshot["sheets"]["custom"]["cellData"]["0"]["1"]
+        for formula in ('=IMAGE("fixture")', "='[External.xlsx]Sheet'!A1", '=_xlfn.WEBSERVICE("fixture")'):
+            cell["f"] = formula
+            self.assertEqual(self.client.post(path, headers=headers, json={"snapshot": snapshot}).status_code, 422)
+        cell["f"] = "=2+3"
+        cell["v"] = float("inf")
+        response = self.client.post(path, headers=headers, content=json.dumps({"snapshot": snapshot}))
+        self.assertEqual(response.status_code, 422)
+        cell["v"] = 5
+        snapshot["sheetOrder"].append("duplicate")
+        snapshot["sheets"]["duplicate"] = {"name": "lembar", "cellData": {}}
+        self.assertEqual(self.client.post(path, headers=headers, json={"snapshot": snapshot}).status_code, 422)
+        with db_transaction(self.db_path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM v3_workbooks").fetchone()["n"], 0)
+
     def test_two_tenants_isolation_and_authorization(self) -> None:
         headers_a = self._headers_for("tenant_a")
         headers_b = self._headers_for("tenant_b")

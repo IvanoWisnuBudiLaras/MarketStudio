@@ -33,7 +33,10 @@ from app.image_9router import generate_9router_image, list_image_models
 from app.mailer import SmtpConfig, resolve_registration_mode, resolve_smtp_config
 from app.policies import business_feature_relevance
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
-from app.workbook import LINKED_SHEET_DEFS, MAX_COLUMNS, MAX_CUSTOM_SHEETS, MAX_ROWS, ensure_workbook_table, register_workbook_routes
+from app.workbook import (
+    LINKED_SHEET_DEFS, MAX_CELL_TEXT_LEN, MAX_COLUMNS, MAX_CUSTOM_SHEETS, MAX_ROWS,
+    ensure_workbook_table, register_workbook_routes, valid_xlsx_sheet_name, validate_xlsx_formula, xlsx_text,
+)
 
 
 class Item(BaseModel):
@@ -1591,20 +1594,31 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
 
     if len(sheets_map) > MAX_CUSTOM_SHEETS + len(LINKED_SHEET_DEFS):
         raise DomainError(422, "invalid_worksheet", "Jumlah sheet melebihi batas.")
+    seen_names: set[str] = set()
     for sheet in sheets_map.values():
         if not isinstance(sheet, dict) or not isinstance(sheet.get("cellData", {}), dict):
             raise DomainError(422, "invalid_worksheet", "Struktur sheet tidak valid.")
+        name = sheet.get("name")
+        if not valid_xlsx_sheet_name(name) or name.casefold() in seen_names:
+            raise DomainError(422, "invalid_worksheet", "Nama sheet XLSX tidak valid atau duplikat.")
+        seen_names.add(name.casefold())
         for row_key, row in sheet.get("cellData", {}).items():
-            if not isinstance(row_key, str) or not row_key.isascii() or not row_key.isdigit() or len(row_key) > 3 or int(row_key) >= MAX_ROWS or not isinstance(row, dict):
+            if not isinstance(row_key, str) or not row_key.isascii() or not row_key.isdigit() or len(row_key) > 3 or str(int(row_key)) != row_key or int(row_key) >= MAX_ROWS or not isinstance(row, dict):
                 raise DomainError(422, "invalid_worksheet", "Baris sheet di luar batas.")
             for col_key, cell in row.items():
-                if not isinstance(col_key, str) or not col_key.isascii() or not col_key.isdigit() or len(col_key) > 2 or int(col_key) >= MAX_COLUMNS or not isinstance(cell, dict):
+                if not isinstance(col_key, str) or not col_key.isascii() or not col_key.isdigit() or len(col_key) > 2 or str(int(col_key)) != col_key or int(col_key) >= MAX_COLUMNS or not isinstance(cell, dict):
                     raise DomainError(422, "invalid_worksheet", "Kolom sheet di luar batas.")
+                value = cell.get("v")
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise DomainError(422, "invalid_worksheet", "Nilai numerik XLSX harus terbatas.")
+                if value is not None and type(value) not in (float, int, bool, str):
+                    raise DomainError(422, "invalid_worksheet", "Tipe nilai XLSX tidak didukung.")
+                if isinstance(value, str) and len(value) > MAX_CELL_TEXT_LEN:
+                    raise DomainError(422, "invalid_worksheet", "Teks sel XLSX terlalu panjang.")
 
     order = snapshot.get("sheetOrder") if isinstance(snapshot.get("sheetOrder"), list) else list(sheets_map.keys())
-    if any(not isinstance(sid, str) for sid in order) or len(order) > MAX_CUSTOM_SHEETS + len(LINKED_SHEET_DEFS):
+    if any(not isinstance(sid, str) for sid in order) or len(order) != len(sheets_map) or set(order) != set(sheets_map):
         raise DomainError(422, "invalid_worksheet", "Urutan sheet tidak valid.")
-    sheet_ids = [sid for sid in order if sid in sheets_map] or list(sheets_map.keys())
 
     def col_letter(idx: int) -> str:
         res = ""
@@ -1625,9 +1639,9 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
         ]
         wb_sheets = []
         wb_rels = []
-        for s_idx, sid in enumerate(sheet_ids, start=1):
+        for s_idx, sid in enumerate(order, start=1):
             sh = sheets_map[sid] or {}
-            sname = xml_escape(str(sh.get("name") or f"Sheet{s_idx}")[:31], {'"': '&quot;'})
+            sname = xml_escape(xlsx_text(sh["name"]), {'"': '&quot;'})
             wb_sheets.append(f'<sheet name="{sname}" sheetId="{s_idx}" r:id="rId{s_idx}"/>')
             wb_rels.append(f'<Relationship Id="rId{s_idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{s_idx}.xml"/>')
             content_types.append(f'<Override PartName="/xl/worksheets/sheet{s_idx}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')
@@ -1647,14 +1661,16 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
                     ref = f"{col_letter(int(c_key))}{r_num}"
                     f_str = cell.get("f")
                     v_val = cell.get("v")
-                    if isinstance(f_str, str) and f_str.startswith("="):
-                        f_tag = f"<f>{xml_escape(f_str[1:])}</f>"
-                        v_tag = f"<v>{xml_escape(str(v_val))}</v>" if isinstance(v_val, (int, float)) else ""
+                    if f_str is not None:
+                        f_tag = f"<f>{xml_escape(validate_xlsx_formula(f_str))}</f>"
+                        v_tag = f"<v>{v_val}</v>" if type(v_val) in (int, float) else ""
                         c_xml.append(f'<c r="{ref}">{f_tag}{v_tag}</c>')
-                    elif isinstance(v_val, (int, float)) and not isinstance(v_val, bool):
+                    elif isinstance(v_val, bool):
+                        c_xml.append(f'<c r="{ref}" t="b"><v>{int(v_val)}</v></c>')
+                    elif isinstance(v_val, (int, float)):
                         c_xml.append(f'<c r="{ref}"><v>{v_val}</v></c>')
                     elif v_val is not None and str(v_val) != "":
-                        c_xml.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(str(v_val))}</t></is></c>')
+                        c_xml.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{xml_escape(xlsx_text(v_val))}</t></is></c>')
                 if c_xml:
                     row_xml.append(f'<row r="{r_num}">{"".join(c_xml)}</row>')
             zf.writestr(
