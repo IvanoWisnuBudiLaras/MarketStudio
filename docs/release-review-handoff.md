@@ -46,6 +46,8 @@ Persediaan menampilkan stok akhir dan nilai stok dari laporan pada tanggal works
 
 ## Gerbang operator dan reviewer
 
+Gunakan [runbook cutover dan rollback](release-operator-runbook.md) untuk secret TOTP, schema gate, maintenance window, backup, dan keputusan pemulihan setelah produksi menerima tulisan.
+
 - Provider live (**DEFERRED BY PRODUCT OWNER**, di luar gerbang rilis ini). Setelah suspensi dicabut dan pengujian disetujui, di lingkungan terisolasi dengan konfigurasi 9Router dan akun yang disetujui, uji chat, stream, batas waktu, pembatalan, dua read-only tools, gambar, caption dan review. Gunakan data sintetis. Cocokkan request ID dengan audit. Pastikan jalur tanpa consent, tanpa entitlement, dan mode publik menolak sebelum provider dipanggil. Matikan `private_ai` setelah hasil tool siap pada chat uji. Catat error `ai_public_disabled` dan pastikan provider hanya menerima putaran pertama.
 - TOTP production (PENDING EXTERNAL VERIFICATION). Provision akun dan enroll secret unik melalui operator. Uji kredensial sah, kode salah, replay, kedaluwarsa, pencabutan sesi dan rotasi secret dengan sesi lama dicabut. Jangan salin secret/kode ke log.
 - Screen reader (PENDING EXTERNAL VERIFICATION). Dengan pembaca layar nyata, uji semua kontrol Univer dan Astryx dalam tema terang/gelap, khususnya nama kontrol, status, pergantian sheet, fokus kembali, dan aksi sheet dengan akses read-only.
