@@ -2,6 +2,8 @@
 
 Kandidat manajemen demo privat memakai skema `0019`. Kandidat deploy menggunakan frontend dan backend dari HEAD PR #119 yang telah lulus CI. AI production tetap dinonaktifkan. Gerbang review keamanan, TOTP production, dan pembaca layar nyata tetap berlaku.
 
+Lihat [manifest final dan jalur transfer SQLite](release-deployment-manifest.md) sebelum cutover.
+
 ## Preflight production
 
 1. Operator mencatat jendela maintenance dalam UTC dan WIB, penanggung jawab cutover, pemberi keputusan rollback, batas penghentian sementara, RPO dan RTO, serta kontak komunikasi.
