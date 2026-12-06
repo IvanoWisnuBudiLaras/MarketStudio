@@ -1,6 +1,6 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -91,6 +91,24 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
   try {
     await expect.poll(async () => (await fetch(`${upstream}/health`).catch(() => undefined))?.status).toBe(200);
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
+
+    // Report a failure after the real Univer command has changed its cells.
+    // Instrument only the workbook chunk served to this test browser.
+    const chunks = join(process.cwd(), ".next", "static", "chunks");
+    const workbookChunks = readdirSync(chunks).filter((file) =>
+      file.endsWith(".js") && readFileSync(join(chunks, file), "utf8").includes("Proyeksi lembar terhubung gagal diperbarui."),
+    );
+    expect(workbookChunks).toHaveLength(1);
+    await page.route(`**/_next/static/chunks/${workbookChunks[0]}`, async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const command = /([\w$]+)\.syncExecuteCommand\(("sheet\.mutation\.set-range-values"),/g;
+      expect([...source.matchAll(command)]).toHaveLength(1);
+      const instrumented = source.replace(command,
+        '((id, params) => { const result = $1.syncExecuteCommand(id, params); return globalThis.__testLinkedMutation?.(params.subUnitId, result, () => $1.getActiveWorkbook().getSheetBySheetId(params.subUnitId).getMaxRows()) ?? result; })($2,',
+      );
+      await route.fulfill({ response, body: instrumented });
+    });
 
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
@@ -449,6 +467,53 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     }, workspaceId);
     expect(newSale).toBe(201);
     const ledgerAfterSale2 = ledgerSnapshot();
+    // Fail after both linked sheets changed. The rollback must restore the old
+    // formula result, keep an unsaved custom edit, and retain permission revocation.
+    await worksheetCanvas.dblclick({ position: { x: 64, y: 110 } });
+    await page.keyboard.insertText("Edit lokal saat rollback");
+    await page.keyboard.press("Enter");
+    const ownerMembership = `WHERE workspace_id = '${workspaceId}' AND actor_id = 'owner-wb'`;
+    sql(db, `UPDATE workspace_memberships SET role = 'member' ${ownerMembership}`);
+    await page.route(syncPath, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.item.linked_sheets[0].rowCount = 35;
+      body.item.linked_sheets[1].cellData["1"]["5"].v = 1;
+      await route.fulfill({ response, json: body });
+    }, { times: 1 });
+    await page.evaluate(() => {
+      const mutations: { id: string; applied: boolean; rows: number }[] = [];
+      let summaryRows: (() => number) | undefined;
+      Object.assign(globalThis, {
+        __testLinkedMutations: mutations,
+        __testSummaryRows: () => summaryRows?.(),
+        __testLinkedMutation(id: string, applied: boolean, readRows: () => number) {
+          if (id === "ringkasan") summaryRows = readRows;
+          mutations.push({ id, applied, rows: readRows() });
+          return mutations.length === 2 ? false : applied;
+        },
+      });
+    });
+
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByText("Proyeksi lembar terhubung gagal diperbarui.")).toBeVisible();
+    expect(await page.evaluate(() => Reflect.get(globalThis, "__testLinkedMutations"))).toEqual([
+      { id: "ringkasan", applied: true, rows: 35 }, { id: "produk-jasa", applied: true, rows: 20 },
+      { id: "produk-jasa", applied: true, rows: 20 }, { id: "ringkasan", applied: true, rows: 35 },
+    ]);
+    await expect(page.getByText("Baca saja.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
+    for (const [y, value] of [[30, "43500"], [110, "Edit lokal saat rollback"]] as const) {
+      await worksheetCanvas.click({ position: { x: 64, y } });
+      await page.keyboard.press("Control+c");
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
+    }
+    await expect(worksheetCanvas).toHaveAttribute("data-sync-probe", "same-workbook");
+    expect(sql(db, "SELECT workbook_json FROM v3_workbooks")).not.toContain("Edit lokal saat rollback");
+    expect(await page.evaluate(() => Reflect.get(globalThis, "__testSummaryRows")())).toBe(20);
+    sql(db, `UPDATE workspace_memberships SET role = 'owner' ${ownerMembership}`);
+    await page.evaluate(() => Reflect.deleteProperty(globalThis, "__testLinkedMutation"));
+
     await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
     await expect(page.getByText("Data terhubung diperbarui.")).toBeVisible();
     await expect(worksheetCanvas).toHaveAttribute("data-sync-probe", "same-workbook");
@@ -456,6 +521,8 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("72500");
     expect(ledgerSnapshot()).toEqual(ledgerAfterSale2);
+    await worksheetCanvas.click({ position: { x: 64, y: 110 } });
+    await page.keyboard.press("Delete");
 
     // Revision conflict (409): simulate concurrent PUT before clicking Save in UI
     const concurrentStatus = await page.evaluate(async (wsId) => {

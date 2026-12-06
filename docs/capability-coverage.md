@@ -44,7 +44,7 @@ Tool lain ditolak. Server lama menggunakan service yang sama untuk workspace, ka
 | Route server lama | Otorisasi |
 |---|---|
 | `POST /v1/workspaces/demo` | Sesi pengembang dan gate demo; dilarang pada mode production |
-| `GET,PUT /v1/workspaces/{id}/creative-drafts/{draft_id}` | Membership, lookup draft pada workspace yang diminta, izin Creative menurut aksi, dan izin produk untuk konten yang terikat |
+| `GET,PATCH /v1/workspaces/{id}/creative-drafts/{draft_id}` | Membership, lookup draft pada workspace yang diminta, izin Creative menurut aksi, dan izin produk untuk konten yang terikat |
 | `POST /v1/workspaces/{id}/creative-drafts/{sample,{draft_id}/export}` | Hak tulis Creative, validasi draft atau pratinjau, dan izin produk jika aksi memakai produk |
 | `POST /v1/workspaces/{id}/creative-images/{asset_id}/{generate,cancel}` | Membership, izin Creative. Generate juga memerlukan gate AI, izin generasi, dan izin baca produk. Cancel dibatasi pada pembuat percobaan |
 | `GET /katalog/{token}` dan aset landing | Publik hanya untuk katalog yang diterbitkan dengan token aktif, serta aset branding |
@@ -52,3 +52,11 @@ Tool lain ditolak. Server lama menggunakan service yang sama untuk workspace, ka
 Migrasi `0016–0018` diuji secara terisolasi. Review independen dan smoke test rilis tetap diperlukan.
 
 Workbook GET mengevaluasi membership, entitlement, dokumen dan proyeksi sumber dalam satu snapshot database. Sinkronkan menerapkan ulang izin tulis terbaru dan mengosongkan sel proyeksi yang tak tersedia. Data yang sebelumnya disalin atau diekspor tetap berada di luar kendali aplikasi.
+
+## A2. Audit lintas transport
+
+- FastAPI dan server lama menyelesaikan identitas dari sesi backend. FastAPI juga memeriksa CSRF saat menerima cookie. Server lama menerima token eksplisit melalui header. Keduanya memeriksa membership dan capability di service untuk produk, transaksi, laporan, simulasi, benchmark, dan Creative.
+- Tes `test_entitlement_changes_apply_to_reads_writes_and_replays_on_both_transports` memakai akun terdaftar. Super Admin tanpa membership menerima 404 pada produk, laporan, dan draft. Pencabutan `finance.read` menyembunyikan biaya produk dan angka finansial pada replay, serta menolak laporan. Pencabutan `transactions.create` menolak replay berikutnya. Ledger tetap memiliki satu penjualan. Pencabutan `creative.read` menolak akses langsung ke draft.
+- FastAPI memproyeksikan capability dan worksheet dari keputusan service. Tes yang sama memeriksa proyeksi laporan tidak tersedia setelah `finance.read` dicabut serta akses workbook dan ekspor ditolak setelah `spreadsheet.read` dicabut. Next hanya meneruskan rute yang diizinkan. Visibilitas frontend mengikuti capability backend.
+- Worksheet, chat, dan admin merupakan jalur FastAPI. Server lama memiliki detail, pratinjau, dan ekspor poster yang tetap memeriksa scope produk terikat. Pada server lama mode publik menolak provider AI. FastAPI dapat menerima AI privat dengan guard yang terdokumentasi. Endpoint chat membaca ulang setting runtime `private_ai` dan izin chat sebelum setiap putaran provider. Kedua AI tool baca tetap memerlukan izin tool dan izin data domain.
+- Aksi tulis tanpa entitlement dan resource lintas tenant tercakup dalam `tests/test_role_authorization.py`, `tests/test_tenant_isolation.py`, dan tes parity. Preview desain tetap terisolasi dari backend. Review independen atas pemetaan ini masih menjadi gerbang rilis.

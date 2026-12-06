@@ -506,6 +506,7 @@ export default function Worksheet({
           const sheet = workbook.getSheetBySheetId(sheetId);
           const nextSheet = next.sheets?.[sheetId];
           if (!sheet || !nextSheet) throw new Error("Proyeksi lembar terhubung tidak lengkap.");
+          const rowCount = sheet.getMaxRows();
           const before = previous.sheets?.[sheetId]?.cellData ?? {};
           const after = nextSheet.cellData ?? {};
           const replace = (from: typeof before, to: typeof after) => {
@@ -523,12 +524,23 @@ export default function Worksheet({
           };
           const staged = replace(before, after);
           const restore = replace(after, before);
+          const resize = (rows: number) => {
+            if (!univerAPI.syncExecuteCommand("sheet.mutation.set-worksheet-row-count", {
+              unitId: workbook.getId(), subUnitId: sheetId, rowCount: rows,
+            })) throw new Error("Ukuran lembar terhubung gagal diperbarui.");
+          };
           return {
             apply() {
-              if (nextSheet.rowCount && sheet.getMaxRows() < nextSheet.rowCount) sheet.setRowCount(nextSheet.rowCount);
+              if (nextSheet.rowCount && rowCount < nextSheet.rowCount) resize(nextSheet.rowCount);
               apply(staged);
             },
-            rollback() { apply(restore); },
+            rollback() {
+              try {
+                apply(restore);
+              } finally {
+                if (sheet.getMaxRows() !== rowCount) resize(rowCount);
+              }
+            },
           };
         });
         let applied = 0;

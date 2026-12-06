@@ -631,8 +631,10 @@ class ChatStreamSession:
         cancel_event: threading.Event,
         request_id: str,
         initial_resp: Any,
+        private_access: bool,
     ) -> None:
         self._service = service
+        self._private_access = private_access
         self._workspace_id = workspace_id
         self._principal = principal
         self._target_url = target_url
@@ -851,7 +853,9 @@ class ChatStreamSession:
 
                 resp = self._active_resp
                 if resp is None:
-                    self._service.require_workspace_capability(self._workspace_id, self._principal, "ai.chat")
+                    self._service.require_workspace_capability(
+                        self._workspace_id, self._principal, "ai.chat", private_ai=self._private_access,
+                    )
                     resp = _open_upstream_turn(
                         target_url=self._target_url,
                         api_key=self._api_key,
@@ -961,7 +965,7 @@ def open_9router_chat_stream(
     private_access: bool = False,
 ) -> ChatStreamSession:
     """Authorize workspace, validate payload/config, and open Turn 1 upstream stream."""
-    service.require_workspace_capability(workspace_id, principal, "ai.chat")
+    service.require_workspace_capability(workspace_id, principal, "ai.chat", private_ai=private_access)
 
     target_url, exact_model, api_key, timeout_seconds = require_configured_9router_chat(private_access=private_access)
     validated = validate_chat_payload(payload, configured_model=exact_model)
@@ -1003,6 +1007,7 @@ def open_9router_chat_stream(
         cancel_event=ev,
         request_id=request_id,
         initial_resp=initial_resp,
+        private_access=private_access,
     )
 
 
@@ -1017,7 +1022,7 @@ def chat_9router_completion(
     private_access: bool = False,
 ) -> dict[str, Any]:
     """Run non-streaming bounded 9Router chat completion with real error propagation."""
-    service.require_workspace_capability(workspace_id, principal, "ai.chat")
+    service.require_workspace_capability(workspace_id, principal, "ai.chat", private_ai=private_access)
 
     target_url, exact_model, api_key, timeout_seconds = require_configured_9router_chat(private_access=private_access)
     validated = validate_chat_payload(payload, configured_model=exact_model)
@@ -1036,7 +1041,7 @@ def chat_9router_completion(
         for iteration in range(MAX_TOOL_ITERATIONS + 1):
             if ev.is_set():
                 raise DomainError(499, "chat_cancelled", "Permintaan chat dibatalkan.")
-            service.require_workspace_capability(workspace_id, principal, "ai.chat")
+            service.require_workspace_capability(workspace_id, principal, "ai.chat", private_ai=private_access)
             resp = _open_upstream_turn(
                 target_url=target_url,
                 api_key=api_key,

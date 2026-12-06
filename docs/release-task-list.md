@@ -21,11 +21,11 @@ Baseline tindak lanjut review ini `c592f68`. SHA kandidat adalah commit terakhir
 ## Remediasi review `a87d2d6`
 
 - [x] A1. Rate limit persisten, throttling email reset, konsumsi token atomik.
-- [ ] A2. Audit lanjutan enforcement RBAC/PBAC lintas transport.
+- [x] A2. Audit RBAC/PBAC lintas transport. Matriks dan regresi mencakup pencabutan izin, proyeksi, replay, akses Super Admin tanpa membership, dan ekspor FastAPI.
 - [x] B1. Autosave CAS mengantrekan perubahan saat request aktif. Playwright menahan respons hingga debounce kedua lewat.
-- [x] B2. Sinkronisasi snapshot sumber, izin editor langsung, pemulihan proyeksi saat gagal, dan pemberitahuan truncation.
+- [x] B2. Sinkronisasi snapshot sumber, izin editor langsung, pemulihan proyeksi saat gagal, dan pemberitahuan truncation. Playwright menginjeksikan gagal setelah mutasi sheet kedua dan memeriksa formula, jumlah baris, izin, serta edit lokal.
 - [x] B3. Batasi formula eksternal dan validasi paket XLSX. Verifikasi browser, parser XML, dan matriks aksesibilitas final masih perlu dilengkapi.
-- [x] C1. AI privat melalui consent UI, pemilihan model sesuai entitlement workspace, preferensi sebagai pesan pengguna, dan penyimpanan artefak setelah commit IndexedDB. Jalur provider live dan alur browser produksi penuh tetap perlu verifikasi eksternal.
+- [x] C1. AI privat melalui consent UI, pemilihan model sesuai entitlement workspace, preferensi sebagai pesan pengguna, dan penyimpanan artefak setelah commit IndexedDB. Putaran provider berikutnya ditolak setelah `private_ai` dimatikan. Provider live dan alur produksi tetap perlu verifikasi eksternal.
 - [x] D1. HPP/BEP terhubung ke data otoritatif. Tes menghitung contoh HPP Rp12.000/unit dan BEP 4 unit dengan omzet Rp58.000.
 - [x] D2. Creative menambah pilihan brief, produk, platform, gaya, aspek, tone caption, hashtag, edit, pencarian, serta arsip/pemulihan draft dengan alasan. Riwayat gambar generatif tetap browser-local.
 - [x] E1. Runtime settings allowlist dan audit perubahan dengan MFA. Log Center memuat status dan severity AI, sinyal dugaan, latensi, model, token yang dilaporkan provider, dan perubahan sistem. Telemetri worker tetap `Not configured`.

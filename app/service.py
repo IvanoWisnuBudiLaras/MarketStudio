@@ -1212,9 +1212,13 @@ class BaselineService:
                 for capability in CAPABILITIES
             }
 
-    def require_workspace_capability(self, workspace_id: str, user_id: str, capability: str) -> None:
+    def require_workspace_capability(
+        self, workspace_id: str, user_id: str, capability: str, *, private_ai: bool = False,
+    ) -> None:
         with self._tx() as conn:
             self._assert_workspace_capability_tx(conn, workspace_id, user_id, capability)
+            if private_ai and not self._runtime_setting_tx(conn, "private_ai"):
+                raise DomainError(403, "ai_public_disabled", "Akses AI privat dinonaktifkan.")
 
     def _assert_workspace_capability_tx(self, conn: Any, workspace_id: str, user_id: str | None, capability: str) -> str:
         role = self._assert_workspace_access(conn, workspace_id, user_id)

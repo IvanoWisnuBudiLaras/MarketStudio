@@ -36,6 +36,7 @@ class TransportParity(unittest.TestCase):
         context.start()
         self.new = self.enterContext(TestClient(app, raise_server_exceptions=False))
         legacy = create_server(port=0, db_path=str(root / "legacy.sqlite"), quiet_logs=True)
+        self.legacy_service = legacy.service
         worker = threading.Thread(target=legacy.serve_forever, daemon=True)
         worker.start()
         self.addCleanup(worker.join)
@@ -88,6 +89,74 @@ class TransportParity(unittest.TestCase):
 
         legacy_actor, legacy_password = next(iter(SYNTHETIC_PRINCIPALS.items()))
         self.assertEqual(run(self.old, legacy_actor, legacy_password), run(self.new, "authorized", self.credentials["authorized"]))
+
+    def test_entitlement_changes_apply_to_reads_writes_and_replays_on_both_transports(self):
+        for name, client, service in (
+            ("legacy", self.old, self.legacy_service), ("v3", self.new, app.state.service),
+        ):
+            with self.subTest(transport=name):
+                def actor_headers(account):
+                    return {"X-Session-Token": service.login_user({
+                        "email": account["email"], "password": "ParityOnly123",
+                    })["token"]}
+
+                owner = service.provision_admin_user(
+                    full_name="Workspace Owner", email="owner@parity.test", password="ParityOnly123",
+                    workspace_name="Transport Audit",
+                )
+                admin = service.provision_admin_user(
+                    full_name="Super Admin", email="admin@parity.test", password="ParityOnly123",
+                )
+                owner_id, admin_id = owner["user_id"], admin["user_id"]
+                service.provision_super_admin(admin_id)
+                headers, admin_headers = actor_headers(owner), actor_headers(admin)
+                path = f"/v1/workspaces/{owner['workspace']['workspace_id']}"
+                product = {"name": "Layanan Uji", "offering_type": "service", "unit": "layanan",
+                           "unit_price_idr": 15000, "service_cost_idr": 5000}
+                created = client.post(f"{path}/offerings", json=product, headers=headers)
+                self.assertEqual(created.status_code, 201, created.text)
+                offering = created.json()["item"]["offering_id"]
+                sale = {"lines": [{"offering_id": offering, "qty": "2", "total_price_idr": 30000}]}
+                request_headers = {**headers, "Idempotency-Key": "transport-entitlement"}
+                first = client.post(f"{path}/sales", json=sale, headers=request_headers)
+                self.assertEqual(first.status_code, 201, first.text)
+                self.assertEqual(first.json()["item"]["total_revenue_idr"], 30000)
+                for route in ("offerings", "reports/daily", "creative-drafts"):
+                    self.assertEqual(client.get(f"{path}/{route}", headers=admin_headers).status_code, 404)
+
+                service.set_user_entitlement(admin_id, owner_id, "finance.read", False, "Transport audit")
+                service.set_user_entitlement(admin_id, owner_id, "ai.review", False, "Transport audit")
+                disclosed = client.get(f"{path}/offerings", headers=headers)
+                self.assertEqual(disclosed.status_code, 200, disclosed.text)
+                self.assertIsNone(disclosed.json()["items"][0]["service_cost_idr"])
+                self.assertEqual(client.get(f"{path}/reports/daily", headers=headers).status_code, 403)
+                self.assertEqual(client.get(f"{path}/ai-review/config", headers=headers).status_code, 403)
+                replay = client.post(f"{path}/sales", json=sale, headers=request_headers)
+                self.assertEqual(replay.status_code, 201, replay.text)
+                item = replay.json()["item"]
+                self.assertEqual(item["sale_id"], first.json()["item"]["sale_id"])
+                self.assertIsNone(item["total_revenue_idr"])
+                self.assertIsNone(item["lines"][0]["revenue_idr"])
+                self.assertIsNone(item["lines"][0]["cogs_idr"])
+                service.set_user_entitlement(admin_id, owner_id, "transactions.create", False, "Transport audit")
+                self.assertEqual(client.post(f"{path}/sales", json=sale, headers=request_headers).status_code, 403)
+                if name == "v3":
+                    capabilities = client.get(f"{path}/capabilities", headers=headers).json()["item"]
+                    self.assertTrue(capabilities["products.read"])
+                    self.assertFalse(capabilities["finance.read"])
+                    self.assertFalse(capabilities["transactions.create"])
+                    workbook = client.get(f"{path}/workbook", headers=headers)
+                    self.assertEqual(workbook.status_code, 200, workbook.text)
+                    projection = {sheet["id"]: sheet for sheet in workbook.json()["item"]["linked_sheets"]}
+                    self.assertFalse(projection["ringkasan"]["materialized"])
+                    self.assertTrue(projection["produk-jasa"]["materialized"])
+                    service.set_user_entitlement(admin_id, owner_id, "spreadsheet.read", False, "Transport audit")
+                    self.assertEqual(client.get(f"{path}/workbook", headers=headers).status_code, 403)
+                    self.assertEqual(client.post(f"{path}/worksheet/export", json={}, headers=headers).status_code, 403)
+                service.set_user_entitlement(admin_id, owner_id, "creative.read", False, "Transport audit")
+                self.assertEqual(client.get(f"{path}/creative-drafts", headers=headers).status_code, 403)
+                with service._tx() as conn:
+                    self.assertEqual(conn.execute("SELECT COUNT(*) AS count FROM sales").fetchone()["count"], 1)
 
     def test_ai_review_tenant_isolation_and_auth(self):
         def headers_for(identity):
