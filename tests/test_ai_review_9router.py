@@ -25,6 +25,7 @@ from app.service import BaselineService
 
 class _Mock9RouterHandler(BaseHTTPRequestHandler):
     mode = "valid"
+    redirect_url = "http://example.invalid/collect"
     received_requests: list[dict] = []
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
@@ -39,6 +40,21 @@ class _Mock9RouterHandler(BaseHTTPRequestHandler):
             "headers": dict(self.headers),
             "body": parsed_body,
         })
+
+        if _Mock9RouterHandler.mode == "redirect":
+            self.send_response(302)
+            self.send_header("Location", self.redirect_url)
+            self.end_headers()
+            return
+
+        if _Mock9RouterHandler.mode == "oversized_response":
+            self.send_response(200)
+            self.end_headers()
+            try:
+                self.wfile.write(b"x" * 1_048_577)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
 
         if _Mock9RouterHandler.mode == "timeout":
             time.sleep(0.5)
@@ -407,6 +423,27 @@ class NineRouterContractTest(unittest.TestCase):
             res = self.service.run_daily_ai_review(self.ws_id, self.owner, payload={})
             self.assertEqual(res["status"], "fallback")
             self.assertEqual(res["fallback_reason"], "provider_error")
+
+    def test_explicit_provider_url_cannot_bypass_loopback_validation(self) -> None:
+        with mock.patch.dict(os.environ, {"MARKETSTUDIO_PUBLIC_MODE": "0", "MARKETSTUDIO_ENV": "test"}):
+            with mock.patch("urllib.request.build_opener") as opener:
+                for target in ("http://192.168.1.1/path", "file:///etc/passwd", "http://127.0.0.1@evil.test/"):
+                    self.assertEqual(call_9router_json("test", "model", url=target), (None, "provider_error"))
+                opener.assert_not_called()
+
+    def test_provider_does_not_follow_redirects(self) -> None:
+        _Mock9RouterHandler.mode = "redirect"
+        _Mock9RouterHandler.redirect_url = f"http://127.0.0.1:{self.port}/redirect-target"
+        with mock.patch.dict(os.environ, {"MARKETSTUDIO_PUBLIC_MODE": "0", "MARKETSTUDIO_ENV": "test"}):
+            with mock.patch.object(_Mock9RouterHandler, "do_GET", create=True) as redirected:
+                self.assertEqual(call_9router_json("test", "model", url=self.server_url), (None, "provider_error"))
+                redirected.assert_not_called()
+        self.assertEqual(len(_Mock9RouterHandler.received_requests), 1)
+
+    def test_provider_response_size_is_bounded(self) -> None:
+        _Mock9RouterHandler.mode = "oversized_response"
+        with mock.patch.dict(os.environ, {"MARKETSTUDIO_PUBLIC_MODE": "0", "MARKETSTUDIO_ENV": "test"}):
+            self.assertEqual(call_9router_json("test", "model", url=self.server_url), (None, "provider_error"))
 
     def test_9router_unsafe_xss_content_rejected_to_deterministic_fallback(self) -> None:
         _Mock9RouterHandler.mode = "unsafe_xss"

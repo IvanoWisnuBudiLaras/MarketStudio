@@ -7,15 +7,18 @@ import enUS from "@univerjs/preset-sheets-core/locales/en-US";
 import "@univerjs/preset-sheets-core/lib/index.css";
 import { useTheme } from "../theme";
 import { buildUniverTheme } from "../worksheet/univer-theme";
+import { artifactCell } from "./artifact-schema";
+import { labelUniverControls } from "../worksheet/univer-accessibility";
 
 export interface EmbeddedSheetProps {
   sheetId: string;
   sheetName: string;
   columns?: string[];
   rows?: (string | number)[][];
+  minimal?: boolean;
 }
 
-export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows = [] }: EmbeddedSheetProps) {
+export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows = [], minimal = false }: EmbeddedSheetProps) {
   const { preset, resolvedMode } = useTheme();
   const hostRef = useRef<HTMLDivElement>(null);
   const univerApiRef = useRef<ReturnType<typeof createUniver>["univerAPI"] | null>(null);
@@ -29,19 +32,20 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
     container.style.width = "100%";
     container.style.position = "relative";
     hostRef.current?.append(container);
+    const stopLabeling = hostRef.current ? labelUniverControls(hostRef.current) : undefined;
 
     const cellData: Record<number, Record<number, ICellData>> = {};
     if (columns.length > 0) {
       cellData[0] = {};
       columns.forEach((col, cIdx) => {
-        cellData[0][cIdx] = { v: col, s: { bl: 1 } };
+        cellData[0][cIdx] = { ...artifactCell(col), s: { bl: 1 } };
       });
     }
     rows.forEach((r, rIdx) => {
       const targetRow = columns.length > 0 ? rIdx + 1 : rIdx;
       cellData[targetRow] = {};
       r.forEach((val, cIdx) => {
-        cellData[targetRow][cIdx] = { v: val };
+        cellData[targetRow][cIdx] = artifactCell(val);
       });
     });
 
@@ -51,9 +55,9 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
       presets: [
         UniverSheetsCorePreset({
           container,
-          header: true,
-          toolbar: true,
-          footer: {
+          header: !minimal,
+          toolbar: !minimal,
+          footer: minimal ? false : {
             sheetBar: true,
             statisticBar: true,
             menus: true,
@@ -68,7 +72,7 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
     univerAPI.setTheme(buildUniverTheme(preset));
     univerAPI.toggleDarkMode(resolvedMode === "dark");
 
-    univerAPI.createWorkbook({
+    const workbook = univerAPI.createWorkbook({
       id: `intel-${sheetId}`,
       name: sheetName,
       sheetOrder: [sheetId],
@@ -82,12 +86,15 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
         },
       },
     });
+    // Artifact storage currently persists the supplied cells, not Univer edits.
+    workbook.setEditable(false);
 
     dispose = () => univer.dispose();
     if (active) setReady(true);
 
     return () => {
       active = false;
+      stopLabeling?.();
       univerApiRef.current = null;
       queueMicrotask(() => {
         dispose?.();
@@ -95,7 +102,7 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
       });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sheetId]);
+  }, [sheetId, minimal]);
 
   useEffect(() => {
     const api = univerApiRef.current;
@@ -106,6 +113,7 @@ export default function EmbeddedSheet({ sheetId, sheetName, columns = [], rows =
 
   return (
     <div className="relative w-full h-full min-h-[380px] rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+      <p className="sr-only">Spreadsheet artefak ini baca-saja; pengeditan belum didukung.</p>
       {!ready && (
         <div className="absolute inset-0 z-10 p-4 bg-[var(--surface)] flex flex-col gap-2" aria-busy="true">
           <div className="skeleton h-7 w-full rounded" />

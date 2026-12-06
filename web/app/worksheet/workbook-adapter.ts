@@ -44,6 +44,7 @@ export type WorkbookSheetData = {
   rowCount?: number;
   columnCount?: number;
   tabColor?: string;
+  hidden?: IWorksheetData["hidden"];
   cellData?: Record<string, Record<string, WorkbookCellData>>;
 };
 
@@ -72,6 +73,7 @@ export type LinkedSheetDescriptor = {
   max_rows?: number;
   truncated?: boolean;
   limit_notice?: string;
+  template_widths?: number[];
 };
 
 export type WorkbookDocumentResponse = {
@@ -93,6 +95,7 @@ const STRUCTURAL_WRITE_COMMANDS: ReadonlySet<string> = new Set([
   "sheet.command.set-worksheet-name",
   "sheet.command.set-worksheet-order",
   "sheet.command.set-worksheet-hidden",
+  "sheet.command.set-worksheet-show",
   "sheet.command.set-tab-color",
   "sheet.command.set-workbook-name",
 ]);
@@ -102,6 +105,7 @@ const SHEET_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
   "sheet.command.set-worksheet-name",
   "sheet.command.set-worksheet-order",
   "sheet.command.set-worksheet-hidden",
+  "sheet.command.set-worksheet-show",
   "sheet.command.set-tab-color",
   "sheet.command.set-range-values",
   "sheet.command.clear-selection-all",
@@ -265,6 +269,18 @@ function buildHeaderCells(columns: string[]): Record<string, Record<string, ICel
   return { "0": row0 };
 }
 
+/** Apply presentation only; keep every authoritative value and coordinate unchanged. */
+function styleLinkedHeaders(cells: Record<number, Record<number, ICellData>>): Record<number, Record<number, ICellData>> {
+  const header = cells[0];
+  if (!header) return cells;
+  const styled: Record<number, ICellData> = {};
+  for (const [column, cell] of Object.entries(header)) {
+    const existing = cell.s && typeof cell.s === "object" ? cell.s : {};
+    styled[Number(column)] = { ...cell, s: { ...existing, bl: 1, bg: { rgb: "#DCEFF1" }, cl: { rgb: "#102E3B" } } };
+  }
+  return { ...cells, 0: styled };
+}
+
 export function getFirstCustomSheetId(doc: WorkbookDocumentResponse): string | null {
   const linkedIds = collectLinkedSheetIds(doc);
   for (const sid of doc.workbook?.sheetOrder ?? []) {
@@ -304,7 +320,13 @@ export function buildUniverWorkbookFromResponse(
       rowCount: linked.rowCount ?? 20,
       columnCount: Math.max(linked.columnCount ?? 0, linked.columns?.length ?? 0, 6),
       ...(options?.tabColors?.linkedTab ? { tabColor: options.tabColors.linkedTab } : {}),
-      cellData,
+      cellData: styleLinkedHeaders(cellData),
+      ...(linked.template_widths ? {
+        columnData: Object.fromEntries(linked.template_widths.map((width, index) => [index, { w: width }])),
+        rowData: { 0: { h: 32 } },
+        defaultRowHeight: 24,
+      } : {}),
+      freeze: { xSplit: 0, ySplit: 1, startRow: 1, startColumn: 0 },
     };
   }
 
@@ -319,6 +341,7 @@ export function buildUniverWorkbookFromResponse(
       name: raw.name,
       rowCount: raw.rowCount ?? 100,
       columnCount: raw.columnCount ?? 26,
+      hidden: raw.hidden,
       ...(raw.tabColor
         ? { tabColor: raw.tabColor }
         : options?.tabColors?.customTab
@@ -462,6 +485,7 @@ export function extractCustomWorkbookForSave(
       columnCount,
       cellData,
     };
+    if (rawSheet.hidden === 1 || rawSheet.hidden === 2) sheetEntry.hidden = rawSheet.hidden;
     if (typeof rawSheet.tabColor === "string" && HEX_COLOR_RE.test(rawSheet.tabColor)) {
       sheetEntry.tabColor = rawSheet.tabColor;
     }

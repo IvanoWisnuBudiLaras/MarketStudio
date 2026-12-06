@@ -1,5 +1,6 @@
 "use client";
 
+import type { AiPreferences } from "./intelligence-chat-sse";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Calculator,
@@ -35,8 +36,6 @@ export type StudioId =
   | "intelligence"
   | "worksheet"
   | "creative"
-  | "commerce"
-  | "social"
   | "settings";
 
 export function IntelligenceStudioView({
@@ -46,6 +45,8 @@ export function IntelligenceStudioView({
   token,
   offerings,
   aiEnabled = true,
+  aiConsent = false,
+  aiPreferences,
   aiReview,
   loadingReview,
   reviewError,
@@ -58,6 +59,8 @@ export function IntelligenceStudioView({
   token: string;
   offerings: Offering[];
   aiEnabled?: boolean;
+  aiConsent?: boolean;
+  aiPreferences?: AiPreferences;
   aiReview?: AIReviewItem;
   loadingReview: boolean;
   reviewError: string;
@@ -102,7 +105,7 @@ export function IntelligenceStudioView({
     if (offerings.length && !benchOfferingId) setBenchOfferingId(offerings[0].offering_id);
   }, [offerings, simOfferingId, benchOfferingId]);
 
-  const effectiveSubmenu = !aiEnabled && submenu === "ai-review" ? "simulasi" : submenu;
+  const effectiveSubmenu = submenu;
 
   useEffect(() => {
     if (effectiveSubmenu !== "benchmark") return;
@@ -162,20 +165,17 @@ export function IntelligenceStudioView({
 
   return (
     <div className="grid gap-5">
-      <div>
-        <h1 className="m-0">Intelligence Studio</h1>
-        <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-          {aiEnabled
-            ? "Analisis AI berbasis fakta transaksi, simulasi harga & BEP, serta pembanding harga pasar (read-only)."
-            : "Simulasi harga & BEP serta pembanding harga pasar berbasis fakta transaksi (read-only)."}
-        </p>
-      </div>
+      {!aiEnabled && effectiveSubmenu === "ai-review" && (
+        <p role="status" className="text-sm text-[var(--text-muted)]">AI belum tersedia pada lingkungan ini.</p>
+      )}
 
       {aiEnabled && effectiveSubmenu === "ai-review" && (
         <IntelligenceWorkspace
           workspace={workspace}
           actorId={actorId}
           token={token}
+          aiConsent={aiConsent}
+            aiPreferences={aiPreferences}
           offerings={offerings}
           aiReview={aiReview}
           loadingReview={loadingReview}
@@ -352,6 +352,8 @@ export function CreativeStudioView({
   token,
   offerings,
   aiEnabled = true,
+  aiConsent = false,
+  canWrite,
 }: {
   submenu: "aset" | "draft";
   workspace: Workspace;
@@ -359,11 +361,21 @@ export function CreativeStudioView({
   token: string;
   offerings: Offering[];
   aiEnabled?: boolean;
+  aiConsent?: boolean;
+  canWrite: boolean;
 }) {
   const path = `workspaces/${workspace.workspace_id}`;
   const [assets, setAssets] = useState<{ asset_id: string; title: string; license_status: string; origin: string }[]>([]);
   const [drafts, setDrafts] = useState<{ draft_id: string; title: string; headline: string; caption: string; status: string; version: number }[]>([]);
   const [previewUrl, setPreviewUrl] = useState("");
+  const [draftQuery, setDraftQuery] = useState("");
+  const [draftFilter, setDraftFilter] = useState("draft");
+  const [draftAction, setDraftAction] = useState<{ id: string; action: "edit" | "archive" | "restore" } | null>(null);
+  const activeDraft = drafts.find((draft) => draft.draft_id === draftAction?.id);
+  const [copyStatus, setCopyStatus] = useState("");
+  const visibleDrafts = drafts.filter(({ title, headline, caption, status }) =>
+    status === draftFilter && `${title} ${headline} ${caption}`.toLocaleLowerCase().includes(draftQuery.trim().toLocaleLowerCase()),
+  );
   const [previewBusyId, setPreviewBusyId] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -416,13 +428,6 @@ export function CreativeStudioView({
 
   return (
     <div className="grid gap-5">
-      <div>
-        <h1 className="m-0">Creative Studio</h1>
-        <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-          Kelola aset berlisensi dan draft poster/caption promosi yang terhubung langsung dengan katalog Business Studio.
-        </p>
-      </div>
-
       {error && <p role="alert" className="auth-alert error">{error}</p>}
 
       {submenu === "aset" ? (
@@ -460,11 +465,11 @@ export function CreativeStudioView({
       ) : (
         <div className="grid gap-5">
           {aiEnabled && (
-            <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} />
+            <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} offerings={offerings} aiConsent={aiConsent} />
           )}
 
           <div className="bento-grid-12">
-          <div className="col-span-5">
+          {canWrite && <div className="col-span-5">
             <Panel title="Buat Draft Poster Promosi">
               {loading ? (
                 <p role="status" className="text-xs text-[var(--text-muted)]">Memuat aset visual…</p>
@@ -516,28 +521,82 @@ export function CreativeStudioView({
                 </ActionForm>
               )}
             </Panel>
-          </div>
+            {aiEnabled && !!offerings.length && !!assets.length && (
+              <Panel title="Caption AI">
+                <ActionForm label="Buat caption AI" onSubmit={async (fields) => {
+                  await api(`${path}/creative-drafts/caption`, token, {
+                    offering_id: String(fields.get("offering_id")),
+                    asset_id: String(fields.get("asset_id")),
+                    tone: String(fields.get("tone")),
+                  }, crypto.randomUUID(), "POST", { aiConsent });
+                  setRev((value) => value + 1);
+                }}>
+                  <label>Produk untuk caption
+                    <select name="offering_id">{offerings.map((item) => <option key={item.offering_id} value={item.offering_id}>{item.name}</option>)}</select>
+                  </label>
+                  <label>Aset untuk caption
+                    <select name="asset_id">{assets.map((item) => <option key={item.asset_id} value={item.asset_id}>{item.title}</option>)}</select>
+                  </label>
+                  <label>Gaya caption
+                    <select name="tone"><option value="friendly">Ramah</option><option value="direct">Langsung</option></select>
+                  </label>
+                </ActionForm>
+              </Panel>
+            )}
+          </div>}
 
           <div className="col-span-7 grid gap-4 content-start">
             <Panel title="Daftar Draft Creative">
-              {!drafts.length ? (
+              <label>Cari draft<input type="search" value={draftQuery} onChange={(event) => setDraftQuery(event.target.value)} /></label>
+              <label>Status draft<select value={draftFilter} onChange={(event) => setDraftFilter(event.target.value)}><option value="draft">Aktif</option><option value="archived">Arsip</option></select></label>
+              {activeDraft && draftAction && (
+                <ActionForm key={`${draftAction.id}:${draftAction.action}`} label="Simpan perubahan draft" onSubmit={async (fields) => {
+                  const base = `${path}/creative-drafts/${activeDraft.draft_id}`;
+                  if (draftAction.action === "edit") {
+                    await api(base, token, { caption: String(fields.get("caption")), expected_version: activeDraft.version }, undefined, "PUT");
+                  } else {
+                    await api(`${base}/${draftAction.action}`, token, { reason: String(fields.get("reason")) });
+                  }
+                  setDraftAction(null);
+                  setPreviewUrl("");
+                  setRev((value) => value + 1);
+                }}>
+                  <strong>{activeDraft.title}</strong>
+                  {draftAction.action === "edit"
+                    ? <label>Ubah caption dan hashtag<textarea name="caption" rows={4} maxLength={1400} defaultValue={activeDraft.caption} /></label>
+                    : <label>Alasan {draftAction.action === "archive" ? "arsip" : "pemulihan"}<textarea name="reason" required maxLength={300} /></label>}
+                  <button type="button" className="btn-secondary" onClick={() => setDraftAction(null)}>Batal</button>
+                </ActionForm>
+              )}
+              {copyStatus && <p role="status">{copyStatus}</p>}
+              {!visibleDrafts.length ? (
                 <div className="state-box empty"><p className="text-xs">Belum ada draft poster tersimpan.</p></div>
               ) : (
                 <ul className="grid gap-2.5">
-                  {drafts.map((d) => (
+                  {visibleDrafts.map((d) => (
                     <li key={d.draft_id} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)]">
                       <div>
                         <div className="text-sm font-semibold">{d.title}</div>
                         <div className="text-xs text-[var(--text-muted)]">{d.headline} · v{d.version}</div>
                       </div>
-                      <button
+                      {d.caption && <button type="button" className="btn-secondary text-xs" onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(d.caption);
+                          setCopyStatus("Caption disalin.");
+                        } catch {
+                          setCopyStatus("Caption gagal disalin.");
+                        }
+                      }}>Salin caption</button>}
+                      {canWrite && <button type="button" className="btn-secondary text-xs" onClick={() => setDraftAction({ id: d.draft_id, action: d.status === "archived" ? "restore" : "archive" })}>{d.status === "archived" ? "Pulihkan draft" : "Arsipkan draft"}</button>}
+                      {canWrite && d.status === "draft" && <button type="button" className="btn-secondary text-xs" onClick={() => setDraftAction({ id: d.draft_id, action: "edit" })}>Edit caption</button>}
+                      {canWrite && d.status === "draft" && <button
                         type="button"
                         className="btn-secondary text-xs"
                         disabled={previewBusyId === d.draft_id}
                         onClick={() => previewDraft(d.draft_id)}
                       >
                         {previewBusyId === d.draft_id ? "Memuat…" : "Pratinjau SVG"}
-                      </button>
+                      </button>}
                     </li>
                   ))}
                 </ul>
@@ -810,15 +869,27 @@ export function PengaturanView({
   profile,
   token,
   onProfileUpdated,
+  aiPreferences,
+  onAiPreferencesUpdated,
   onCreateWorkspace,
 }: {
   workspace?: Workspace;
   profile: WorkspaceProfile | null;
   token: string;
   onProfileUpdated: (p: WorkspaceProfile) => void;
+  aiPreferences?: AiPreferences;
+  onAiPreferencesUpdated?: (preferences: AiPreferences) => void;
   onCreateWorkspace: (data: FormData) => Promise<void>;
 }) {
-  const { preset, mode, resolvedMode, setPreset, setMode } = useTheme();
+  const { preset, mode, resolvedMode, setPreset, setMode, primaryColor, accentColor, setCustomColors } = useTheme();
+  const [draftPreset, setDraftPreset] = useState(preset);
+  const [draftMode, setDraftMode] = useState(mode);
+  const [draftPrimary, setDraftPrimary] = useState(primaryColor);
+  const [draftAccent, setDraftAccent] = useState(accentColor);
+  useEffect(() => { setDraftPreset(preset); setDraftMode(mode); setDraftPrimary(primaryColor); setDraftAccent(accentColor); }, [preset, mode, primaryColor, accentColor]);
+  const themeDirty = draftPreset !== preset || draftMode !== mode || draftPrimary !== primaryColor || draftAccent !== accentColor;
+  const draftPalette = THEME_PRESETS.find((item) => item.id === draftPreset)!;
+  const draftSwatches = (draftMode === "system" ? resolvedMode : draftMode) === "dark" ? draftPalette.darkSwatches : draftPalette.swatches;
   const [sector, setSector] = useState(profile?.sector ?? "F&B / Perdagangan");
   const [businessModel, setBusinessModel] = useState<"goods" | "service" | "hybrid">(profile?.business_model ?? "hybrid");
   const [hasProduction, setHasProduction] = useState(profile?.has_production ?? false);
@@ -881,6 +952,26 @@ export function PengaturanView({
         </p>
       </div>
 
+      {aiPreferences && onAiPreferencesUpdated && (
+        <Panel title="Preferensi Respons AI">
+          <ActionForm label="Simpan preferensi AI" onSubmit={async (fields) => {
+            const detail = fields.get("detail");
+            if (detail !== "simple" && detail !== "standard" && detail !== "detailed") return;
+            onAiPreferencesUpdated({ detail, instructions: String(fields.get("instructions") ?? "").trim() });
+          }}>
+            <label>Tingkat detail
+              <select name="detail" defaultValue={aiPreferences.detail}>
+                <option value="simple">Sederhana</option>
+                <option value="standard">Standar</option>
+                <option value="detailed">Mendetail</option>
+              </select>
+            </label>
+            <label>Instruksi kustom
+              <textarea name="instructions" rows={3} maxLength={1000} defaultValue={aiPreferences.instructions} />
+            </label>
+          </ActionForm>
+        </Panel>
+      )}
       <div className="bento-grid-12">
         <div className="col-span-6">
           <Panel title="Tema &amp; Tampilan Global">
@@ -898,8 +989,9 @@ export function PengaturanView({
                     <button
                       key={id}
                       type="button"
-                      className={`seg-btn ${mode === id ? "active" : ""}`}
-                      onClick={() => setMode(id)}
+                      className={`seg-btn ${draftMode === id ? "active" : ""}`}
+                      aria-pressed={draftMode === id}
+                      onClick={() => setDraftMode(id)}
                     >
                       <Icon size={13} aria-hidden /> {label}
                     </button>
@@ -911,14 +1003,15 @@ export function PengaturanView({
                 <span className="text-xs font-semibold text-[var(--text-muted)] block mb-2">Preset Tema</span>
                 <div className="grid gap-3">
                   {THEME_PRESETS.map((p) => {
-                    const active = preset === p.id;
-                    const pal = resolvedMode === "dark" ? p.darkSwatches : p.swatches;
+                    const active = draftPreset === p.id;
+                    const pal = (draftMode === "system" ? resolvedMode : draftMode) === "dark" ? p.darkSwatches : p.swatches;
                     const [sidebarHex, primaryHex, canvasHex, surfaceHex, accentHex] = pal;
                     return (
                       <button
                         key={p.id}
                         type="button"
-                        onClick={() => setPreset(p.id)}
+                        onClick={() => setDraftPreset(p.id)}
+                        aria-pressed={active}
                         className={`!flex !items-center !justify-between gap-3 !text-left !p-3 rounded-xl border transition-all ${
                           active
                             ? "!bg-[var(--selected-bg)] !border-[var(--focus-ring)] ring-2 ring-[var(--focus-ring)]/25 !text-[var(--text-primary)]"
@@ -963,6 +1056,18 @@ export function PengaturanView({
                     );
                   })}
                 </div>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <label>Warna utama <input aria-label="Warna utama" type="color" value={draftPrimary || draftSwatches[1]} onChange={(event) => setDraftPrimary(event.target.value)} /></label>
+                <label>Warna aksen <input aria-label="Warna aksen" type="color" value={draftAccent || draftSwatches[4]} onChange={(event) => setDraftAccent(event.target.value)} /></label>
+              </div>
+              <div aria-label="Pratinjau tema" className="overflow-hidden rounded-md border text-xs" style={{ background: draftSwatches[2], color: draftMode === "dark" || (draftMode === "system" && resolvedMode === "dark") ? "#ffffff" : "#111111" }}>
+                <div className="flex min-h-28"><div className="w-20 p-2 text-white" style={{ background: draftSwatches[0], textShadow: "0 1px 2px #000" }}>Sidebar</div><div className="grid flex-1 gap-2 p-2"><span>Tampilan workspace</span><div className="flex gap-2"><span className="rounded px-2 py-1" style={{ background: draftPrimary || draftSwatches[1], color: "#fff", textShadow: "0 1px 2px #000" }}>Tombol</span><span className="rounded border px-2 py-1" style={{ background: draftSwatches[3] }}>Input</span><span style={{ color: draftAccent || draftSwatches[4] }}>● Status</span></div><div className="rounded border p-1" style={{ background: draftSwatches[3] }}>Tabel　│　Nilai<br />Spreadsheet　│　A1</div></div></div>
+              </div>
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Tindakan tema">
+                <button type="button" onClick={() => { setPreset(draftPreset); setMode(draftMode); setCustomColors(draftPrimary, draftAccent); }} disabled={!themeDirty}>Terapkan tema</button>
+                <button type="button" onClick={() => { setDraftPreset(preset); setDraftMode(mode); setDraftPrimary(primaryColor); setDraftAccent(accentColor); }} disabled={!themeDirty}>Batalkan</button>
+                <button type="button" onClick={() => { setDraftPreset("ocean-blue"); setDraftMode("light"); setDraftPrimary(""); setDraftAccent(""); }}>Reset pilihan</button>
               </div>
             </div>
           </Panel>

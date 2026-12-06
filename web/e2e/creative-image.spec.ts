@@ -104,7 +104,7 @@ async function registerAndOnboard(
   );
 }
 
-test("creative studio P0 live image slice: generate, regenerate, error, download, delete, refresh & account isolation", async ({
+test("creative studio: generate, regenerate, download, archive, restore and isolate accounts", async ({
   page,
 }) => {
   const dir = mkdtempSync(join(tmpdir(), "ms-creative-image-"));
@@ -198,7 +198,7 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
     const unauthModelsRes = await fetch(`${origin}/api/models/image`);
     expect(unauthModelsRes.status).toBe(401);
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
 
     // Account A registers and opens Creative Studio
     await registerAndOnboard(page, {
@@ -216,6 +216,7 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
 
     // Generate with slow stub to verify loading state
     stubMode = "slow";
+    await imageStudio.getByRole("button", { name: "Buat Konten" }).click();
     await imageStudio.getByLabel("Prompt Gambar").fill("Poster promo es kopi susu gula aren");
     await imageStudio.getByRole("button", { name: "Buat Gambar" }).click();
     await expect(imageStudio.getByText("Sedang membuat gambar AI…")).toBeVisible();
@@ -232,6 +233,10 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
     await imageStudio.getByRole("button", { name: "Buat Ulang" }).click();
     await expect(imageStudio.getByText("Riwayat Gambar Lokal (2)")).toBeVisible();
     expect(requestCount).toBe(2);
+    await imageStudio.getByLabel("Cari gambar").fill("tidak ada kecocokan");
+    await expect(imageStudio.getByText("Tidak ada gambar yang cocok.")).toBeVisible();
+    await imageStudio.getByLabel("Cari gambar").clear();
+    await expect(imageStudio.getByText("Riwayat Gambar Lokal (2)")).toBeVisible();
 
     // Download triggers browser download
     const [download] = await Promise.all([
@@ -245,8 +250,43 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
     await page.getByRole("button", { name: "Creative Studio", exact: true }).click();
     await expect(imageStudio.getByText("Riwayat Gambar Lokal (2)")).toBeVisible();
 
-    // Delete active artifact leaves 1 artifact and persists after reload
-    await imageStudio.getByRole("button", { name: "Hapus", exact: true }).click();
+    // Archiving requires a reason, preserves the image, and supports restoration.
+    await imageStudio.getByRole("button", { name: "Arsipkan", exact: true }).click();
+    let archiveDialog = page.getByRole("dialog", { name: "Arsipkan gambar" });
+    await expect(archiveDialog.getByRole("button", { name: "Arsipkan" })).toBeDisabled();
+    await archiveDialog.getByLabel("Alasan").fill("Tidak digunakan sementara");
+    await archiveDialog.getByRole("button", { name: "Arsipkan" }).click();
+    await expect(imageStudio.getByText("Riwayat Gambar Lokal (1)")).toBeVisible();
+    const readStoredHistory = () => page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("marketstudio_creative_artifacts");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        return await new Promise<{ archived?: boolean; archiveHistory?: { action: string; reason: string }[] }[]>((resolve, reject) => {
+          const request = db.transaction("images", "readonly").objectStore("images").getAll();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+      } finally { db.close(); }
+    });
+    const storedHistory = await readStoredHistory();
+    expect(storedHistory).toHaveLength(2);
+    expect(storedHistory.some((item) => item.archiveHistory?.some((entry) => entry.reason === "Tidak digunakan sementara"))).toBe(true);
+    await imageStudio.getByRole("tab", { name: "Arsip (1)" }).click();
+    await imageStudio.getByRole("button", { name: "Pulihkan", exact: true }).click();
+    const restoreDialog = page.getByRole("dialog", { name: "Pulihkan gambar" });
+    await restoreDialog.getByLabel("Alasan").fill("Digunakan kembali");
+    await restoreDialog.getByRole("button", { name: "Pulihkan" }).click();
+    await expect(imageStudio.getByRole("tab", { name: "Aktif (2)" })).toBeVisible();
+    const restoredHistory = await readStoredHistory();
+    expect(restoredHistory.some((item) => item.archiveHistory?.some((entry) => entry.action === "restore" && entry.reason === "Digunakan kembali"))).toBe(true);
+    await imageStudio.getByRole("tab", { name: "Aktif (2)" }).click();
+    await imageStudio.getByRole("button", { name: "Arsipkan", exact: true }).click();
+    archiveDialog = page.getByRole("dialog", { name: "Arsipkan gambar" });
+    await archiveDialog.getByLabel("Alasan").fill("Disimpan untuk nanti");
+    await archiveDialog.getByRole("button", { name: "Arsipkan" }).click();
     await expect(imageStudio.getByText("Riwayat Gambar Lokal (1)")).toBeVisible();
     await page.reload();
     await page.getByRole("button", { name: "Creative Studio", exact: true }).click();
@@ -254,10 +294,12 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
 
     // Error state preserves existing artifacts and shows alert
     stubMode = "error";
+    await imageStudio.getByRole("button", { name: "Buat Konten" }).click();
     await imageStudio.getByLabel("Prompt Gambar").fill("Prompt gagal sementara");
     await imageStudio.getByRole("button", { name: "Buat Gambar" }).click();
     await expect(imageStudio.getByRole("alert")).toBeVisible();
     await expect(imageStudio.getByText("Riwayat Gambar Lokal (1)")).toBeVisible();
+    await imageStudio.getByRole("button", { name: "Batal" }).click();
 
     // Account switching: logout A -> register B -> verify B has isolated empty partition
     await page.getByRole("button", { name: "Keluar" }).click();
@@ -276,6 +318,7 @@ test("creative studio P0 live image slice: generate, regenerate, error, download
 
     // Account B generates its own artifact
     stubMode = "valid";
+    await imageStudio.getByRole("button", { name: "Buat Konten" }).click();
     await imageStudio.getByLabel("Prompt Gambar").fill("Foto roti sourdough hangat");
     await imageStudio.getByRole("button", { name: "Buat Gambar" }).click();
     await expect(imageStudio.getByText("Riwayat Gambar Lokal (1)")).toBeVisible();

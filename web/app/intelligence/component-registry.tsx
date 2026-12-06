@@ -16,6 +16,9 @@ import {
   YAxis,
 } from "recharts";
 import type { ArtifactType, WorkspaceTab } from "./types";
+import { parseArtifact } from "./artifact-schema";
+import type { Offering } from "../client";
+import { SimulationForm } from "./simulation-form";
 
 const EmbeddedSheet = dynamic(() => import("./embedded-sheet"), {
   ssr: false,
@@ -26,11 +29,13 @@ const EmbeddedSheet = dynamic(() => import("./embedded-sheet"), {
     </div>
   ),
 });
+const MermaidDiagram = dynamic(() => import("./mermaid-diagram"), { ssr: false });
 
 export const ARTIFACT_CATALOG: { type: ArtifactType; label: string }[] = [
   { type: "spreadsheet", label: "Spreadsheet (Univer)" },
   { type: "table", label: "Tabel Interaktif" },
   { type: "chart", label: "Grafik" },
+  { type: "diagram", label: "Diagram Mermaid" },
 ];
 
 const CHART_COLORS = [
@@ -41,24 +46,20 @@ const CHART_COLORS = [
   "var(--chart-5)",
 ];
 
-export function WorkspaceComponentRenderer({ tab }: { tab: WorkspaceTab }) {
-  switch (tab.type) {
+export function WorkspaceComponentRenderer({ tab, offerings, workspaceId, token }: { tab: WorkspaceTab; offerings: Offering[]; workspaceId: string; token: string }) {
+  const artifact = parseArtifact(tab.type, tab.data);
+  if (!artifact) return <p role="alert" className="p-4 text-sm">Data artefak tidak valid atau melebihi batas.</p>;
+  switch (artifact.type) {
     case "spreadsheet": {
-      const columns =
-        (tab.data.columns as string[] | undefined) ?? [
-          "Produk",
-          "Biaya bahan",
-          "Biaya lain",
-          "Jumlah",
-          "HPP/unit",
-        ];
-      const rows = (tab.data.rows as (string | number)[][] | undefined) ?? [];
-      return <EmbeddedSheet sheetId={tab.id} sheetName={tab.title} columns={columns} rows={rows} />;
+      const { columns, rows } = artifact;
+      return <div className="h-full min-h-[380px]">
+        <p role="status" className="text-xs text-[var(--text-muted)]">Spreadsheet artefak baca-saja; pengeditan belum didukung.</p>
+        <EmbeddedSheet sheetId={tab.id} sheetName={tab.title} columns={columns} rows={rows} />
+      </div>;
     }
 
     case "table": {
-      const columns = (tab.data.columns as string[] | undefined) ?? ["Kolom 1", "Kolom 2", "Kolom 3"];
-      const rows = (tab.data.rows as (string | number)[][] | undefined) ?? [];
+      const { columns, rows } = artifact;
       return (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-auto">
           {rows.length === 0 ? (
@@ -92,8 +93,7 @@ export function WorkspaceComponentRenderer({ tab }: { tab: WorkspaceTab }) {
     }
 
     case "chart": {
-      const chartKind = (tab.data.chartKind as "bar" | "line" | "pie" | undefined) ?? "bar";
-      const series = (tab.data.series as { label: string; value: number }[] | undefined) ?? [];
+      const { chartKind, series } = artifact;
       if (series.length === 0) {
         return (
           <div className="state-box empty h-full">
@@ -161,5 +161,9 @@ export function WorkspaceComponentRenderer({ tab }: { tab: WorkspaceTab }) {
         </div>
       );
     }
+    case "diagram":
+      return <MermaidDiagram source={artifact.source} />;
+    case "form":
+      return <SimulationForm key={tab.id} data={artifact} offerings={offerings} workspaceId={workspaceId} token={token} />;
   }
 }

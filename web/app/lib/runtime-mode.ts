@@ -20,6 +20,17 @@ export function isRegistrationClosed(): boolean {
   return raw === "closed";
 }
 
+// Product Owner release freeze. Re-enable with the FastAPI gate after approval.
+const PRODUCTION_AI_RELEASE_ENABLED = false;
+
+export function isPrivateAiProxyEnabled(): boolean {
+  return PRODUCTION_AI_RELEASE_ENABLED
+    && process.env.MARKETSTUDIO_PRIVATE_AI === "1"
+    && isRegistrationClosed()
+    && !["1", "true", "yes"].includes((process.env.MARKETSTUDIO_PUBLIC_MODE ?? "").trim().toLowerCase())
+    && (process.env.MARKETSTUDIO_PROXY_SECRET ?? "").trim().length >= 24;
+}
+
 export function resolveUpstreamApiBaseUrl(): string | null {
   const localRuntime = isLocalRuntime();
   const explicitUrl = (process.env.MARKETSTUDIO_V3_API_URL ?? "").trim();
@@ -33,8 +44,9 @@ export function resolveUpstreamApiBaseUrl(): string | null {
     if (parsed.username || parsed.password || parsed.search || parsed.hash) {
       return null;
     }
-    const demoPath = (process.env.MARKETSTUDIO_ISOLATED_DEMO ?? "").trim() === "1"
-      && parsed.pathname === "/marketstudio-demo";
+    const isolatedDemo = (process.env.MARKETSTUDIO_ISOLATED_DEMO ?? "").trim() === "1";
+    const demoPath = isolatedDemo && parsed.pathname === "/marketstudio-demo";
+    if (isolatedDemo && !demoPath) return null;
     if (parsed.pathname !== "/" && parsed.pathname !== "" && !demoPath) {
       return null;
     }
@@ -50,6 +62,8 @@ export function resolveUpstreamApiBaseUrl(): string | null {
   if (!localRuntime) {
     return null;
   }
+
+  if ((process.env.MARKETSTUDIO_ISOLATED_DEMO ?? "").trim() === "1") return null;
 
   const host = (process.env.MARKETSTUDIO_V3_API_HOST ?? "127.0.0.1").trim();
   const port = (process.env.MARKETSTUDIO_V3_API_PORT ?? "8101").trim();

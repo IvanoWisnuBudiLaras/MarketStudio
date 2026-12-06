@@ -74,7 +74,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     }
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
     page.on("pageerror", error => errors.push(error.message));
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await login(page, "owner-test", owner);
     await expect(page.getByRole("heading", { name: "Ruang kerja", exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("business-empty-1440.png"), fullPage: true });
@@ -86,7 +86,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     );
     const worksheetCanvas = page.getByLabel("Editor lembar kerja").locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     const openWorksheet = async () => {
-      await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
+      await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
       await expect(page).toHaveURL(`${origin}/worksheet`);
       await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
       await expect(worksheetCanvas).toBeVisible();
@@ -97,7 +97,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     expect(sql(db, "SELECT COUNT(*) FROM v3_worksheets")).toBe("[(0,)]");
     const openBusiness = async () => {
       await page.getByRole("link", { name: "Business Studio", exact: true }).click();
-      await expect(page).toHaveURL(`${origin}/`);
+      await expect(page).toHaveURL(`${origin}/app`);
     };
     await openBusiness();
     const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
@@ -269,7 +269,7 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
     for (const width of [1440, 1280, 768, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(page.getByRole("link", { name: "Business Studio", exact: true })).toHaveAttribute("aria-current", "page");
-      await expect(page.getByRole("link", { name: "Lembar kerja", exact: true })).toHaveCount(1);
+      await expect(page.getByRole("link", { name: "Spreadsheet Studio", exact: true })).toHaveCount(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await page.screenshot({ path: testInfo.outputPath(`business-${width}.png`), fullPage: true });
       if (width === 390) {
@@ -292,23 +292,18 @@ test("schema-only business journey, replay, rollback, restart and tenant isolati
         await page.getByRole("button", { name: "Ringkasan", exact: true }).first().evaluate((el) => (el as HTMLElement).click());
       }
       await page.goto(`${origin}/worksheet`);
-      if (width >= 1024) {
-        await expect(worksheetCanvas).toBeVisible();
-      } else {
-        await expect(page.getByText(/lebar minimal 1024 piksel/)).toBeVisible();
-        await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
-        await expect(page.getByLabel("Editor lembar kerja")).toHaveCount(0);
-      }
+      await expect(worksheetCanvas).toBeVisible();
+      await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await page.screenshot({ path: testInfo.outputPath(`worksheet-${width}.png`), fullPage: true });
-      if (width >= 1024) await openBusiness();
-      else await page.getByRole("link", { name: "Kembali ke Business Studio" }).click();
+      if (width < 1024) await page.getByRole("button", { name: "Buka menu navigasi" }).click();
+      await openBusiness();
       await values();
     }
 
     const other = await browser.newPage();
     try {
-      await other.goto(origin);
+      await other.goto(`${origin}/app`);
       await login(other, "outsider-test", outsider);
       await expect(other.getByRole("button", { name: "Buat ruang kerja" })).toBeVisible();
       const result = await other.evaluate(async id => {
@@ -378,7 +373,7 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
       timeout: 30_000,
     }).toBe(200);
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await login(page, "owner-4f", secret);
     await page.getByLabel("Nama usaha").fill("Usaha Uji 4F");
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();
@@ -407,6 +402,13 @@ test("daily report 503 shows unavailable and retry recovers valid zero and popul
 
     await page.getByRole("button", { name: "Ringkasan" }).first().click();
     await expect(page.getByText(/Rp\s?50\.000/).first()).toBeVisible();
+    // Unknown HPP/profit must not be drawn as zero; inventory must not show a cash-flow trend.
+    const profitCard = page.locator(".kpi-card").filter({ has: page.getByText("Laba Kotor", { exact: true }) });
+    const stockCard = page.locator(".kpi-card").filter({ has: page.getByText("Persediaan", { exact: true }) });
+    await expect(profitCard.locator("polyline")).toHaveCount(0);
+    await expect(stockCard.locator("polyline")).toHaveCount(0);
+    await page.getByRole("tab", { name: "Laba Kotor" }).click();
+    await expect(page.getByText("Sebagian laba kotor belum tersedia karena HPP belum diketahui.")).toBeVisible();
 
     const dateInput = page.locator('input[type="date"]').first();
     const todayDate = await dateInput.inputValue();

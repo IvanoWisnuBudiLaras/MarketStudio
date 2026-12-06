@@ -61,7 +61,7 @@ test("production-first auth, email verification, business onboarding, and sessio
     await expect.poll(async () => (await fetch(`${upstream}/health`).catch(() => undefined))?.status).toBe(200);
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
 
     for (const width of [1440, 1024, 768, 390]) {
@@ -99,6 +99,22 @@ test("production-first auth, email verification, business onboarding, and sessio
       "Warung Kopi Berkah",
     );
     await expect(page.getByRole("button", { name: "Keluar" })).toBeVisible();
+
+    // Demo marker comes from the workspace response and disappears for real workspaces.
+    await expect(page.getByText("DATA SIMULASI", { exact: true })).toHaveCount(0);
+    await page.route("**/api/workspaces", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const item of data.items) item.is_demo = true;
+      await route.fulfill({ response, json: data });
+    });
+    await page.reload();
+    await expect(page.getByText("DATA SIMULASI", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Notifikasi operasional" }).click();
+    await expect(page.getByRole("dialog", { name: "Notifikasi operasional" })).toContainText("data simulasi");
+    await page.unroute("**/api/workspaces");
+    await page.reload();
+    await expect(page.getByText("DATA SIMULASI", { exact: true })).toHaveCount(0);
 
     // 6. Sign out
     await page.getByRole("button", { name: "Keluar" }).click();

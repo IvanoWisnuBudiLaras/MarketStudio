@@ -44,7 +44,9 @@ export type BusinessSubmenu =
   | "pembelian"
   | "penjualan"
   | "persediaan"
-  | "keuangan";
+  | "keuangan"
+  | "simulasi"
+  | "benchmark";
 
 const currency = new Intl.NumberFormat("id-ID", {
   style: "currency",
@@ -388,7 +390,7 @@ export interface BusinessSharedProps {
   reviewError: string;
   onRunAiReview: () => void;
   onNavigateSubmenu: (sub: BusinessSubmenu) => void;
-  onNavigateStudio: (studio: "intelligence" | "worksheet" | "creative" | "commerce" | "social", sub?: string) => void;
+  onNavigateStudio: (studio: "intelligence" | "worksheet" | "creative", sub?: string) => void;
 }
 
 export function PaginationBar({
@@ -478,9 +480,10 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         )
       : "—";
 
-  const sparkRev = rangeReport?.series.map((s) => s.revenue_idr) ?? [0, 0];
-  const sparkProfit = rangeReport?.series.map((s) => s.gross_profit_idr ?? 0) ?? [0, 0];
-  const sparkCash = rangeReport?.series.map((s) => s.net_cash_flow_idr) ?? [0, 0];
+  const sparkRev = rangeReport?.series.map((s) => s.revenue_idr) ?? [];
+  const sparkProfit = rangeReport?.series.every((s) => s.gross_profit_idr !== null)
+    ? rangeReport.series.map((s) => s.gross_profit_idr as number)
+    : [];
 
   const [selectedOfferingId, setSelectedOfferingId] = useState<string | null>(null);
   const selectedOffering = offerings.find((o) => o.offering_id === selectedOfferingId) ?? null;
@@ -564,7 +567,8 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         </div>
       </div>
 
-      {/* Row 1: 4 Equal KPI Cards */}
+      {/* Daily financial metrics; the range selector above applies to trend charts. */}
+      {report && !reportError && <p className="text-xs text-[var(--text-muted)] m-0">Angka harian: {report.period.date} ({report.period.timezone}). Pilihan periode berlaku untuk grafik tren.</p>}
       {loadingReport && !report ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" aria-busy="true">
           <p role="status" className="sr-only">Memuat laporan…</p>
@@ -599,7 +603,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                 <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--danger-bg)] text-[var(--danger-text)]">
                   <ShoppingBag size={18} aria-hidden />
                 </span>
-                <MiniSparkline values={rangeReport?.series.map((s) => s.cash_out_idr) ?? [0, 0]} tone="danger" />
+                <MiniSparkline values={rangeReport?.series.map((s) => s.cash_out_idr) ?? []} tone="danger" />
               </div>
               <dt className="kpi-label-row">Pengeluaran</dt>
               <dd className="kpi-value tabular-nums">{idr(report.cash_out_idr)}</dd>
@@ -610,7 +614,6 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                 <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--success-bg)] text-[var(--success-text)]">
                   <Boxes size={18} aria-hidden />
                 </span>
-                <MiniSparkline values={sparkCash} tone="teal" />
               </div>
               <dt className="kpi-label-row">Persediaan <HelpTip term="Persediaan" /></dt>
               <dd className="kpi-value tabular-nums">
@@ -884,7 +887,10 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                     : undefined;
                   let badgeLabel = "Aman";
                   let badgeTone: "ok" | "warn" | "danger" = "ok";
-                  if (qtyNum <= 0) {
+                  if (item.qty_on_hand == null) {
+                    badgeLabel = "Akses dibatasi";
+                    badgeTone = "warn";
+                  } else if (qtyNum <= 0) {
                     badgeLabel = "Habis";
                     badgeTone = "danger";
                   } else if (expBatch?.expiry_status === "expired") {
@@ -906,7 +912,7 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
                       <div className="flex items-center gap-2 shrink-0">
                         <span className={`status-pill ${badgeTone}`}>{badgeLabel}</span>
                         <span className="text-xs font-bold tabular-nums">
-                          {qtyNum.toLocaleString("id-ID")} {item.unit}
+                          {item.qty_on_hand == null ? "—" : `${qtyNum.toLocaleString("id-ID")} ${item.unit}`}
                         </span>
                       </div>
                     </li>
@@ -939,12 +945,16 @@ export function ProdukSubmenuView({
   profile,
   save,
   onReload,
+  canWrite = true,
+  canRead = true,
 }: {
   offerings: Offering[];
   archivedOfferings: Offering[];
   profile: WorkspaceProfile | null;
   save: (endpoint: string, body: object) => Promise<void>;
   onReload: () => void;
+  canWrite?: boolean;
+  canRead?: boolean;
 }) {
   const [filter, setFilter] = useState<"active" | "goods" | "service" | "archived">("active");
   const [statusFilter, setStatusFilter] = useState<"active" | "archived">("active");
@@ -958,12 +968,31 @@ export function ProdukSubmenuView({
   const [newPrice, setNewPrice] = useState("");
   const [priceError, setPriceError] = useState("");
   const [actionErr, setActionErr] = useState("");
+  const [archiveTarget, setArchiveTarget] = useState<Offering | null>(null);
+  const [archiveReason, setArchiveReason] = useState("");
   const [busyId, setBusyId] = useState("");
   const priceRunning = useRef(false);
   const archiveRunning = useRef(false);
   const priceModalRef = useRef<HTMLDivElement>(null);
   const priceInputRef = useRef<HTMLInputElement>(null);
   const priceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const archiveModalRef = useRef<HTMLDivElement>(null);
+  const archiveInputRef = useRef<HTMLTextAreaElement>(null);
+  const archiveTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!archiveTarget) return;
+    archiveInputRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !archiveRunning.current) {
+        setArchiveTarget(null);
+        setActionErr("");
+        archiveTriggerRef.current?.focus();
+      } else trapTabKey(event, archiveModalRef.current);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [archiveTarget]);
 
   useEffect(() => {
     if (!editingPrice) return;
@@ -1018,7 +1047,9 @@ export function ProdukSubmenuView({
     setActionErr("");
     setBusyId(o.offering_id);
     try {
-      await save(`offerings/${o.offering_id}/${archive ? "archive" : "unarchive"}`, {});
+      await save(`offerings/${o.offering_id}/${archive ? "archive" : "unarchive"}`, { reason: archiveReason.trim() });
+      setArchiveTarget(null);
+      archiveTriggerRef.current?.focus();
       onReload();
     } catch (err) {
       setActionErr(formatUserError(err));
@@ -1041,18 +1072,18 @@ export function ProdukSubmenuView({
             Kelola katalog barang, jasa, harga jual, dan biaya satuan (costing WA). <HelpTip term="Costing" />
           </p>
         </div>
-        <Button
+        {canWrite && <Button
           variant="primary"
           size="md"
           icon={<Plus size={16} aria-hidden />}
           label="Tambah Produk / Jasa"
           onClick={() => setShowAddModal(true)}
-        />
+        />}
       </div>
 
       {actionErr && <p role="alert" className="auth-alert error">{actionErr}</p>}
 
-      <Panel title="Daftar Katalog Produk Usaha">
+      {canRead ? <Panel title="Daftar Katalog Produk Usaha">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="segmented-toggle" role="tablist" aria-label="Status produk">
@@ -1136,14 +1167,14 @@ export function ProdukSubmenuView({
                       {idr(o.unit_price_idr)}/{o.unit}
                     </td>
                     <td className="tabular-nums">
-                      {o.unit_cost_idr !== null ? `${idr(o.unit_cost_idr)}/${o.unit}` : "Belum dinilai"}
+                      {o.cost_status === "restricted" ? "Akses dibatasi" : o.unit_cost_idr != null ? `${idr(o.unit_cost_idr)}/${o.unit}` : "Belum dinilai"}
                     </td>
                     <td className="tabular-nums">
                       {o.margin_pct !== null && o.margin_pct !== undefined ? `${o.margin_pct}%` : "—"}
                     </td>
                     <td className="tabular-nums">
                       {o.requires_stock_movement
-                        ? `${Number(o.qty_on_hand ?? 0).toLocaleString("id-ID")} ${o.unit}`
+                        ? o.qty_on_hand == null ? "Akses dibatasi" : `${Number(o.qty_on_hand).toLocaleString("id-ID")} ${o.unit}`
                         : "Non-stok"}
                     </td>
                     <td>
@@ -1155,7 +1186,7 @@ export function ProdukSubmenuView({
                         >
                           Detail
                         </button>
-                        {!o.is_archived && (
+                        {canWrite && !o.is_archived && (
                           <button
                             type="button"
                             className="btn-secondary !px-3 text-xs"
@@ -1169,15 +1200,15 @@ export function ProdukSubmenuView({
                             <Tag size={13} aria-hidden /> Ubah Harga
                           </button>
                         )}
-                        <button
+                        {canWrite && <button
                           type="button"
                           className="btn-secondary !px-3 text-xs"
                           disabled={busyId === o.offering_id}
-                          onClick={() => toggleArchive(o, !o.is_archived)}
+                          onClick={(event) => { archiveTriggerRef.current = event.currentTarget; setArchiveReason(""); setActionErr(""); setArchiveTarget(o); }}
                         >
                           {o.is_archived ? <ArchiveRestore size={13} aria-hidden /> : <Archive size={13} aria-hidden />}
                           {o.is_archived ? "Pulihkan" : "Arsipkan"}
-                        </button>
+                        </button>}
                       </div>
                     </td>
                   </tr>
@@ -1186,7 +1217,7 @@ export function ProdukSubmenuView({
             </table>
           </div>
         )}
-      </Panel>
+      </Panel> : <p>Anda dapat menambah produk, tetapi tidak memiliki akses untuk melihat katalog.</p>}
 
       {showAddModal && (
         <div
@@ -1274,18 +1305,35 @@ export function ProdukSubmenuView({
               <div className="flex items-center justify-between py-1 border-b border-[var(--border)]">
                 <span className="text-[var(--text-muted)]">Biaya Satuan (WA)</span>
                 <span className="font-semibold tabular-nums">
-                  {detailOffering.unit_cost_idr !== null ? `${idr(detailOffering.unit_cost_idr)}/${detailOffering.unit}` : "Belum dinilai"}
+                  {detailOffering.cost_status === "restricted" ? "Akses dibatasi" : detailOffering.unit_cost_idr != null ? `${idr(detailOffering.unit_cost_idr)}/${detailOffering.unit}` : "Belum dinilai"}
                 </span>
               </div>
               <div className="flex items-center justify-between py-1">
                 <span className="text-[var(--text-muted)]">Stok</span>
                 <span className="font-semibold tabular-nums">
                   {detailOffering.requires_stock_movement
-                    ? `${Number(detailOffering.qty_on_hand ?? 0).toLocaleString("id-ID")} ${detailOffering.unit}`
+                    ? detailOffering.qty_on_hand == null ? "Akses dibatasi" : `${Number(detailOffering.qty_on_hand).toLocaleString("id-ID")} ${detailOffering.unit}`
                     : "Non-stok"}
                 </span>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {archiveTarget && (
+        <div className="modal-backdrop">
+          <div ref={archiveModalRef} role="dialog" aria-modal="true" aria-label={`${archiveTarget.is_archived ? "Pulihkan" : "Arsipkan"} ${archiveTarget.name}`} className="modal-card">
+            <h2>{archiveTarget.is_archived ? "Pulihkan" : "Arsipkan"} — {archiveTarget.name}</h2>
+            <p>Riwayat transaksi tetap tersimpan. Alasan akan dicatat dalam audit.</p>
+            <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); if (archiveReason.trim()) void toggleArchive(archiveTarget, !archiveTarget.is_archived); }}>
+              <label>Alasan<textarea ref={archiveInputRef} required maxLength={500} value={archiveReason} onChange={(event) => setArchiveReason(event.target.value)} /></label>
+              {actionErr && <p role="alert">{actionErr}</p>}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn-secondary" disabled={!!busyId} onClick={() => { setArchiveTarget(null); setActionErr(""); archiveTriggerRef.current?.focus(); }}>Batal</button>
+                <button type="submit" disabled={!!busyId || !archiveReason.trim()}>{archiveTarget.is_archived ? "Pulihkan" : "Arsipkan"}</button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -1386,6 +1434,7 @@ export function PembelianSubmenuView({
   reportError,
   onRetryReport,
   save,
+  canCreate = true,
 }: {
   offerings: Offering[];
   profile: WorkspaceProfile | null;
@@ -1394,6 +1443,7 @@ export function PembelianSubmenuView({
   reportError?: string;
   onRetryReport?: () => void;
   save: (endpoint: string, body: object) => Promise<void>;
+  canCreate?: boolean;
 }) {
   const inventoryOfferings = offerings.filter((o) => o.requires_stock_movement);
   const purchases = report?.drill_down.purchases ?? [];
@@ -1434,7 +1484,7 @@ export function PembelianSubmenuView({
             Pembelian menambah aset persediaan dan mencatat kas keluar, belum dihitung sebagai HPP sampai terjual.
           </p>
         </div>
-        {canPurchase && inventoryOfferings.length > 0 && (
+        {canCreate && canPurchase && inventoryOfferings.length > 0 && (
           <Button
             variant="primary"
             size="md"
@@ -1557,6 +1607,7 @@ export function PenjualanSubmenuView({
   reportError,
   onRetryReport,
   save,
+  canCreate = true,
 }: {
   offerings: Offering[];
   report?: DailyReport;
@@ -1564,6 +1615,7 @@ export function PenjualanSubmenuView({
   reportError?: string;
   onRetryReport?: () => void;
   save: (endpoint: string, body: object) => Promise<void>;
+  canCreate?: boolean;
 }) {
   const sales = report?.drill_down.sales ?? [];
   const [saleQuery, setSaleQuery] = useState("");
@@ -1596,7 +1648,7 @@ export function PenjualanSubmenuView({
             Mencatat omzet penjualan, kas masuk, dan otomatis menghitung HPP (Weighted Average) untuk barang berstok.
           </p>
         </div>
-        {offerings.length > 0 && (
+        {canCreate && offerings.length > 0 && (
           <Button
             variant="primary"
             size="md"

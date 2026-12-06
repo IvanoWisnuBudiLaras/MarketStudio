@@ -4,7 +4,7 @@ import json
 import os
 from typing import Any
 
-from app.ai_review import call_gemini_json, get_ai_provider_config_status
+from app.ai_review import call_9router_json, call_gemini_json, get_ai_provider_config_status
 from app.domain import DomainError
 
 PROMPT_VERSION = "creative-copy-v1"
@@ -32,13 +32,13 @@ CLOSINGS = {
 }
 
 
-def generate_copy(facts: dict[str, Any], tone: str) -> tuple[str, str, dict[str, Any]]:
+def generate_copy(facts: dict[str, Any], tone: str, *, private_access: bool = False) -> tuple[str, str, dict[str, Any]]:
     """The provider chooses phrasing IDs. Factual text is assembled server-side."""
     template_choices = {
         "opening": list(OPENINGS[tone]),
         "closing": list(CLOSINGS[tone]),
     }
-    config = get_ai_provider_config_status()
+    config = get_ai_provider_config_status(private_access=True) if private_access else get_ai_provider_config_status()
     stub = (
         os.environ.get("MARKETSTUDIO_AI_COPY_STUB")
         if os.environ.get("MARKETSTUDIO_ENV") != "production"
@@ -62,7 +62,10 @@ def generate_copy(facts: dict[str, Any], tone: str) -> tuple[str, str, dict[str,
                 "choices": template_choices,
             })
         )
-        output, reason = call_gemini_json(prompt, config["model"], 8.0)
+        if private_access:
+            output, reason = call_9router_json(prompt, config["model"], 8.0, private_access=True)
+        else:
+            output, reason = call_gemini_json(prompt, config["model"], 8.0)
     else:
         output, reason = None, "provider_unconfigured"
 
@@ -84,12 +87,14 @@ def generate_copy(facts: dict[str, Any], tone: str) -> tuple[str, str, dict[str,
     headline = opening.format(name=name if len(name) <= 110 else name[:109] + "…")
     category = CATEGORIES[facts["offering_type"]]
     price = f'Rp {facts["unit_price_idr"]:,}'.replace(",", ".")
+    hashtag = "".join(char for char in name if char.isalnum())[:45]
     unit = f' / {facts["unit"]}' if len(facts["unit"]) <= 80 else ""
     caption = "\n".join(filter(None, [
         f'{headline}.',
         f'{category} · Harga jual per satuan: {price}{unit}',
         facts["description"],
         CLOSINGS[tone][output["closing"]],
+        f"#{hashtag}" if hashtag else "",
     ]))
     return headline, caption, {
         "prompt_version": PROMPT_VERSION,

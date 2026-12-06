@@ -23,7 +23,7 @@
   --sidebar-muted: #93B4C4;
   --sidebar-bg-elevated: rgba(255, 255, 255, 0.08);
   --sidebar-border: rgba(255, 255, 255, 0.12);
-  --sidebar-active-bg: #167D8D;
+  --sidebar-active-bg: #126B79;
   --sidebar-submenu-bg: rgba(22, 125, 141, 0.18);
   --sidebar-submenu-active-bg: #E7F4F5;
   --sidebar-submenu-active-text: #071B2B;
@@ -39,7 +39,7 @@
   /* Text */
   --text-primary: #071B2B;
   --text-secondary: #526B78;
-  --text-muted: #647D8A;
+  --text-muted: #4B6370;
 
   /* Borders & Interaction */
   --border: #D5E2E6;
@@ -632,7 +632,7 @@ h2 { font-weight: 680; font-size: 1.05rem; margin-bottom: 10px; color: var(--tex
   :focus-visible { outline: 3px solid #60A5FA; outline-offset: 2px; }
   [role="alert"] { color: var(--danger-text); overflow-wrap: anywhere; }
   th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
-  th { font-weight: 600; color: var(--text-muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+  th { font-weight: 600; color: var(--text-secondary); font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
 }
 dt { color: var(--text-muted); font-size: 13px; font-weight: 550; }
 dd { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 700; color: var(--text-primary); }
@@ -669,6 +669,7 @@ button.icon-btn:hover:not(:disabled) {
 }
 .bento-grid-12 > * { min-width: 0; }
 .studio-main { display: grid; gap: 20px; width: 100%; max-width: 1400px; margin-inline: auto; padding: 22px 24px 48px; min-width: 0; }
+.studio-main-worksheet { max-width: none; padding: 8px; }
 .studio-main > * { min-width: 0; }
 .col-span-12 { grid-column: span 12 / span 12; }
 .col-span-8 { grid-column: span 8 / span 8; }
@@ -988,7 +989,7 @@ button.icon-btn:hover:not(:disabled) {
   padding: 4px 10px;
   border-radius: 9999px;
   background: var(--brand-soft);
-  color: var(--brand);
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
   border: 1px solid var(--border);
@@ -1314,8 +1315,8 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
 
 @media (min-width: 1024px) {
   .mobile-menu-btn { display: none !important; }
-  .app-shell { display: grid; grid-template-columns: 256px minmax(0, 1fr); }
-  .app-shell[data-collapsed="true"] { grid-template-columns: 68px minmax(0, 1fr); }
+  .app-shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+  .app-shell[data-collapsed="true"] { grid-template-columns: 56px minmax(0, 1fr); }
   .sidebar { position: sticky; top: 0; align-self: start; height: 100dvh; }
   [data-collapsed="true"] .sidebar { padding-inline: 8px; }
   [data-collapsed="true"] .sidebar-logo-lockup { display: none !important; }
@@ -1719,4 +1720,20 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
   [data-theme-preset="pastel-bloom"] .kpi-card:hover {
     transform: none;
   }
+}
+
+/* Local-only design surface: no product sessions or backend access. */
+.preview-banner { padding: 10px 20px; background: var(--info-bg); color: var(--info-text); border-bottom: 1px solid var(--info-border); font-size: 13px; }
+.preview-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.preview-summary p { color: var(--text-muted); margin: 0; }
+.preview-wide { grid-column: 1 / -1; }
+@media (max-width: 1023px) {
+  .preview-sidebar { position: static; transform: none; width: auto; height: auto; }
+  .preview-sidebar .sidebar-nav { display: flex; flex-wrap: wrap; }
+  .preview-sidebar .sidebar-submenu { display: flex; flex-wrap: wrap; }
+}
+
+/* Univer 1.6.2 has no separate switch for the sheet-list trigger. */
+.worksheet-editor[data-replace-sheet-list] [data-slot="dropdown-menu-trigger"]:has(> button[data-u-comp="sheet-bar-append-button"]) {
+  display: none;
 }

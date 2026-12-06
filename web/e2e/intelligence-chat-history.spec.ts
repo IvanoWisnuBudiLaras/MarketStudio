@@ -146,7 +146,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
 
     // 1. Account A registers Workspace A1
     await registerAndOnboard(page, {
@@ -221,6 +221,9 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       .evaluateAll((els) => els.map((e) => ({ value: (e as HTMLOptionElement).value, text: e.textContent })));
     const wsA2 = wsOptions.find((o) => o.text === "Roti A2")!.value;
 
+    await page.route(`**/api/workspaces/${wsA2}/capabilities`, (route) => route.fulfill({
+      status: 502, json: { code: "upstream_unavailable", message: "Akses uji belum tersedia." },
+    }), { times: 1 });
     await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
     await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await expect(chatPanel.getByText("Tanya A1 kedua")).toHaveCount(0);
@@ -272,7 +275,11 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     expect(idbCheck.count).toBe(1);
     expect(idbCheck.hasTokenField).toBe(false);
 
-    // 4. Two accounts in same browser context: logout A -> register B -> strict isolation
+    // 4. Two accounts in the same browser. A transient gateway failure during
+    // logout is retried before the application clears the current session.
+    await page.route("**/api/auth/logout", (route) => route.fulfill({
+      status: 502, json: { code: "upstream_unavailable", message: "Logout uji belum tersedia." },
+    }), { times: 1 });
     await page.getByRole("button", { name: "Keluar" }).click();
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
 
@@ -342,7 +349,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       };
     });
 
-    await heldPage.goto(origin);
+    await heldPage.goto(`${origin}/app`);
     await heldPage.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
     await heldPage.getByRole("button", { name: "Intelligence Studio" }).click();
     const heldPanel = heldPage.getByTestId("intelligence-chat-panel");
@@ -370,7 +377,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     // 5b. Two-tab cross-tab clear vs pending save in real Chromium IndexedDB
     const tab2 = await context.newPage();
     tab2.on("pageerror", (e) => errors.push(e.message));
-    await tab2.goto(origin);
+    await tab2.goto(`${origin}/app`);
     await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
     await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
     const tab2Panel = tab2.getByTestId("intelligence-chat-panel");
@@ -476,7 +483,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       };
     });
 
-    await resyncPage.goto(origin);
+    await resyncPage.goto(`${origin}/app`);
     await resyncPage.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
     await resyncPage.getByRole("button", { name: "Intelligence Studio" }).click();
     const resyncPanel = resyncPage.getByTestId("intelligence-chat-panel");
@@ -533,7 +540,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       });
     });
 
-    await errorPage.goto(origin);
+    await errorPage.goto(`${origin}/app`);
     await errorPage.getByRole("button", { name: "Intelligence Studio" }).click();
     const errPanel = errorPage.getByTestId("intelligence-chat-panel");
     await expect(errPanel.getByTestId("chat-storage-error")).toContainText("IndexedDB diblokir kebijakan browser");

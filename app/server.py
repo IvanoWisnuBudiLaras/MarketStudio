@@ -266,6 +266,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 if is_public_mode():
                     raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                 ws_id = m_ai_cfg.group(1)
+                self.service.require_workspace_capability(ws_id, actor_id, "ai.review")
                 item = self.service.get_ai_review_config(ws_id, actor_id=actor_id)
                 self._send_json(200, {"item": item, "request_id": request_id})
                 return
@@ -304,6 +305,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
         idem_key = self.headers.get("Idempotency-Key")
 
         try:
+            if path.startswith("/v1/workspaces"):
+                self.service.require_available_for_write()
             if catalog := _RE_CATALOG_ACTION.fullmatch(path):
                 workspace_id, action = catalog.groups()
                 actor = self._require_actor()
@@ -370,7 +373,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
             if m_archive:
                 actor_id = self._require_actor()
                 ws_id, off_id = m_archive.group(1), m_archive.group(2)
-                item = self.service.archive_offering(ws_id, off_id, actor_id, actor=actor_id)
+                item = self.service.archive_offering(ws_id, off_id, actor_id, actor=actor_id, reason=self._read_json_body().get("reason"))
                 self._send_json(200, {"item": item, "request_id": request_id})
                 return
 
@@ -378,7 +381,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
             if m_unarchive:
                 actor_id = self._require_actor()
                 ws_id, off_id = m_unarchive.group(1), m_unarchive.group(2)
-                item = self.service.unarchive_offering(ws_id, off_id, actor_id, actor=actor_id)
+                item = self.service.unarchive_offering(ws_id, off_id, actor_id, actor=actor_id, reason=self._read_json_body().get("reason"))
                 self._send_json(200, {"item": item, "request_id": request_id})
                 return
 
@@ -452,6 +455,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 if is_public_mode():
                     raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
                 ws_id = m_ai_rev.group(1)
+                self.service.require_workspace_capability(ws_id, actor_id, "ai.review")
                 body = self._read_json_body()
                 item = self.service.run_daily_ai_review(ws_id, actor_id=actor_id, payload=body)
                 self._send_json(200, {"item": item, "request_id": request_id})
@@ -467,6 +471,9 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                     role = self.service._assert_workspace_access(conn, ws_id, actor_id)
                 if not is_transaction_write_permitted(role):
                     raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
+                self.service.require_workspace_capability(ws_id, actor_id, "creative.read")
+                self.service.require_workspace_capability(ws_id, actor_id, "creative.write")
+                self.service.require_workspace_capability(ws_id, actor_id, "creative.generate")
                 body = self._read_json_body()
                 item = generate_9router_image(body)
                 self._send_json(200, {"item": item, "request_id": request_id})
@@ -483,6 +490,7 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 else:
                     if is_public_mode():
                         raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+                    self.service.require_workspace_capability(ws_id, actor_id, "creative.generate")
                     item = self.service.generate_creative_image(ws_id, actor_id, asset_id, self._read_json_body())
                     self._send_json(201, {"item": item, "request_id": request_id})
                 return
@@ -495,6 +503,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 if is_public_mode() and body.get("mode", "ai") != "manual":
                     raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+                if body.get("mode", "ai") != "manual":
+                    self.service.require_workspace_capability(ws_id, actor_id, "creative.generate")
                 status, item = self.service.create_caption_draft(ws_id, actor_id, body, idem_key)
                 self._send_json(status, {"item": item, "request_id": request_id})
                 return
@@ -584,6 +594,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
 
         try:
+            if path.startswith("/v1/workspaces/"):
+                self.service.require_available_for_write()
             m_cre_detail = _RE_CREATIVE_DRAFT_DETAIL.match(path)
             if m_cre_detail:
                 actor_id = self._require_actor()

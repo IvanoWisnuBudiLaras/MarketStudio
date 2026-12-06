@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { request as httpRequest } from "node:http";
 import { createServer, type Socket } from "node:net";
+import { createServer as createTlsServer } from "node:tls";
+import AxeBuilder from "@axe-core/playwright";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -29,9 +31,9 @@ async function stop(child: ChildProcess) {
   });
 }
 
-function startLoopbackSmtp() {
+function startLoopbackSmtp(tls: { key: Buffer; cert: Buffer }) {
   const messages: { to: string; body: string }[] = [];
-  const server = createServer((conn: Socket) => {
+  const server = createTlsServer(tls, (conn: Socket) => {
     conn.write("220 localhost ESMTP MarketStudio-E2E\r\n");
     let buf = "";
     let inData = false;
@@ -133,7 +135,7 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     { stdio: "ignore" },
   );
 
-  const smtp = await startLoopbackSmtp();
+  const smtp = await startLoopbackSmtp({ key: readFileSync(keyPath), cert: readFileSync(certPath) });
   const apiPort = await freePort();
   const tlsPort = await freePort();
   const webPort = await freePort();
@@ -176,7 +178,8 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     MARKETSTUDIO_PROXY_SECRET: proxySecret,
     MARKETSTUDIO_SMTP_HOST: "127.0.0.1",
     MARKETSTUDIO_SMTP_PORT: String(smtp.port),
-    MARKETSTUDIO_SMTP_SECURITY: "none",
+    MARKETSTUDIO_SMTP_SECURITY: "ssl",
+    MARKETSTUDIO_SMTP_CA_FILE: certPath,
     MARKETSTUDIO_SMTP_FROM: "no-reply@marketstudio.test",
   };
 
@@ -233,7 +236,7 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     expect((await directRes.json()).code).toBe("proxy_auth_required");
 
     // 3. Browser UI on Vercel production mode: no dev login button, no auto-filled token
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
     await expect(page.getByRole("button", { name: /Masuk dengan identitas pengembang/ })).toHaveCount(0);
 
@@ -277,6 +280,20 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
 
     const wsA = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+
+    const newAccountChecks = await page.evaluate(async (workspaceId) => {
+      const offerings = await fetch(`/api/workspaces/${workspaceId}/offerings`);
+      const batches = await fetch(`/api/workspaces/${workspaceId}/inventory/batches`);
+      const admin = await fetch("/api/admin/overview");
+      return {
+        offerings: await offerings.json(),
+        batches: await batches.json(),
+        adminStatus: admin.status,
+      };
+    }, wsA);
+    expect(newAccountChecks.offerings.items).toEqual([]);
+    expect(newAccountChecks.batches.items).toEqual([]);
+    expect(newAccountChecks.adminStatus).toBe(403);
 
     // 4. Proxy blocks dev auth & public AI + enforces CSRF origin & scheme
     const cookies = await page.context().cookies();
@@ -524,7 +541,7 @@ test("Closed registration mode (admin-only without SMTP): CLI admin provisioning
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
 
     // 1. UI shows closed-registration notice and hides Daftar / Lupa kata sandi / dev login
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
     await expect(page.getByTestId("closed-registration-notice")).toContainText("Mode akses terbatas (admin-only)");
     await expect(page.getByRole("button", { name: "Daftar", exact: true })).toHaveCount(0);
@@ -575,6 +592,35 @@ test("Closed registration mode (admin-only without SMTP): CLI admin provisioning
     expect(aiCheck.status).toBe(403);
     expect(aiCheck.body.code).toBe("ai_public_disabled");
 
+    // Simulate a private capability response in the production frontend.
+    // The real public-denial assertions above run before any interception.
+    await page.route(`**/api/workspaces/${wsA}/capabilities`, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.item["ai.chat"] = true;
+      await route.fulfill({ response, json: body });
+    });
+    let providerRequests = 0;
+    let sentConsent: string | undefined;
+    await page.route("**/api/models/chat?*", (route) => route.fulfill({ json: { configured: true, data: [{ id: "fixture/model" }] } }));
+    await page.route(`**/api/workspaces/${wsA}/chat/completions`, (route) => {
+      providerRequests += 1;
+      sentConsent = route.request().headers()["x-marketstudio-ai-consent"];
+      return route.fulfill({ status: 503, json: { code: "chat_provider_unconfigured", message: "Konfigurasi provider uji belum tersedia." } });
+    });
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(page.getByRole("button", { name: "Kirim", exact: true })).toHaveCount(0);
+    expect(providerRequests).toBe(0);
+    await page.getByRole("button", { name: "Setujui pengiriman data untuk AI" }).click();
+    await page.getByLabel("Pertanyaan asisten Intelligence Studio").fill("Data sintetis");
+    await page.getByRole("button", { name: "Kirim", exact: true }).click();
+    await expect.poll(() => providerRequests).toBe(1);
+    expect(sentConsent).toBe("1");
+    await page.getByRole("button", { name: "Cabut persetujuan AI" }).click();
+    await expect(page.getByRole("button", { name: "Kirim", exact: true })).toHaveCount(0);
+
     // 4. Logout works cleanly; Admin B logs in and cannot access Admin A's workspace (404)
     await page.getByRole("button", { name: "Keluar" }).click();
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
@@ -592,6 +638,175 @@ test("Closed registration mode (admin-only without SMTP): CLI admin provisioning
     await stop(backend);
     await stop(web);
     await new Promise<void>((res) => tlsProxy.close(() => res()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Super Admin assigns and revokes access for six private demo accounts", async ({ browser }) => {
+  const dsn = process.env.MARKETSTUDIO_TEST_PRIVATE_DEMO_BROWSER_URL;
+  test.skip(!dsn, "Requires a dedicated PostgreSQL 17 browser database");
+  test.setTimeout(180_000);
+  const fixtureDb = new URL(dsn!);
+  if (fixtureDb.pathname !== "/marketstudio_demo_browser" || fixtureDb.hostname !== "127.0.0.1") {
+    throw new Error("Use a dedicated loopback database marketstudio_demo_browser");
+  }
+  const dir = mkdtempSync(join(tmpdir(), "ms-private-demo-browser-"));
+  const keyPath = join(dir, "tls.key");
+  const certPath = join(dir, "tls.crt");
+  const password = `Fixture${randomBytes(12).toString("hex")}!9`;
+  const proxySecret = randomBytes(24).toString("hex");
+  const adminSecret = execFileSync(python, ["-c", "import base64,secrets;print(base64.b32encode(secrets.token_bytes(20)).decode())"], { encoding: "utf8" }).trim();
+  const apiPort = await freePort();
+  const tlsPort = await freePort();
+  const webPort = await freePort();
+  const ingressPort = await freePort();
+  const origin = `https://127.0.0.1:${ingressPort}`;
+  const children: ChildProcess[] = [];
+  const closeProxy: (() => Promise<void>)[] = [];
+  try {
+    execFileSync("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath,
+      "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    ], { stdio: "ignore" });
+    execFileSync(python, ["-c", `
+import os
+from app.migrations import apply_migrations
+from app.service import BaselineService
+from scripts.provision_private_demos import SCENARIOS, _seed_account
+url = os.environ["MARKETSTUDIO_TEST_PRIVATE_DEMO_BROWSER_URL"]
+apply_migrations(url)
+svc = BaselineService(database_url=url, backend="postgres", registration_mode="closed")
+try:
+    admin = svc.provision_admin_user(full_name="Admin Fixture", email="demo-admin@fixture.example",
+                                    password=os.environ["MS_BROWSER_FIXTURE_PASSWORD"])
+    svc.provision_super_admin(admin["user_id"])
+    for slot, scenario in enumerate(SCENARIOS, 1):
+        _seed_account(svc, slot, scenario)
+finally:
+    svc.close()
+`], { cwd: root, env: { ...process.env, MS_BROWSER_FIXTURE_PASSWORD: password }, stdio: "pipe" });
+
+    async function tlsForward(publicPort: number, targetPort: number, vercelIngress = false) {
+      const server = createHttpsServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (req, res) => {
+        const headers = { ...req.headers };
+        if (vercelIngress) {
+          // Emulate Vercel's overwrite of platform-owned request headers.
+          headers["x-vercel-forwarded-for"] = "203.0.113.41";
+          headers["x-forwarded-proto"] = "https";
+        }
+        const upstream = httpRequest({ hostname: "127.0.0.1", port: targetPort, path: req.url, method: req.method, headers },
+          (result) => { res.writeHead(result.statusCode ?? 502, result.headers); result.pipe(res); });
+        upstream.on("error", () => { res.statusCode = 502; res.end(); });
+        req.pipe(upstream);
+      });
+      await new Promise<void>((done) => server.listen(publicPort, "127.0.0.1", done));
+      closeProxy.push(() => new Promise<void>((done) => server.close(() => done())));
+    }
+    await tlsForward(tlsPort, apiPort);
+    await tlsForward(ingressPort, webPort, true);
+
+    children.push(spawn(python, ["-m", "uvicorn", "app.v3:app", "--host", "127.0.0.1", "--port", String(apiPort)], {
+      cwd: root, stdio: "inherit", env: {
+        ...process.env, MARKETSTUDIO_ENV: "production", MARKETSTUDIO_PUBLIC_MODE: "1",
+        MARKETSTUDIO_DB_BACKEND: "postgres", DATABASE_URL: dsn, MARKETSTUDIO_AUTO_MIGRATE: "0",
+        MARKETSTUDIO_ALLOWED_ORIGINS: origin, MARKETSTUDIO_REGISTRATION_MODE: "closed",
+        MARKETSTUDIO_PROXY_SECRET: proxySecret, MARKETSTUDIO_ADMIN_TOTP_SECRET: adminSecret,
+      },
+    }));
+    children.push(spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(webPort)], {
+      stdio: "inherit", env: {
+        ...process.env, VERCEL: "1", VERCEL_ENV: "production", MARKETSTUDIO_ENV: "production",
+        MARKETSTUDIO_PUBLIC_MODE: "1", MARKETSTUDIO_REGISTRATION_MODE: "closed",
+        MARKETSTUDIO_V3_API_URL: `https://127.0.0.1:${tlsPort}`,
+        MARKETSTUDIO_PROXY_SECRET: proxySecret, NODE_EXTRA_CA_CERTS: certPath,
+      },
+    }));
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${apiPort}/health`).catch(() => undefined))?.status).toBe(200);
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${webPort}/login`).catch(() => undefined))?.status).toBe(200);
+    const adminContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const adminPage = await adminContext.newPage();
+    await adminPage.goto(`${origin}/login`);
+    await adminPage.getByLabel("Email", { exact: true }).fill("demo-admin@fixture.example");
+    await adminPage.getByLabel("Password", { exact: true }).fill(password);
+    const submit = adminPage.getByRole("button", { name: "Masuk", exact: true });
+    await submit.click();
+    const totpField = adminPage.getByLabel("Kode authenticator administrator");
+    await expect(totpField).toBeVisible();
+    const code = execFileSync(python, ["-c", "import time;from app.admin_auth import admin_totp_secret,_totp;print(_totp(admin_totp_secret(),int(time.time())//30))"],
+      { cwd: root, env: { ...process.env, MARKETSTUDIO_ADMIN_TOTP_SECRET: adminSecret }, encoding: "utf8" }).trim();
+    await totpField.fill(code);
+    await submit.click();
+    await expect(adminPage).toHaveURL(`${origin}/admin`);
+    await adminPage.goto(`${origin}/admin/users`);
+    const demo = adminPage.getByRole("region", { name: "Akun demo privat" });
+    const names = ["Toko Sembako", "Kedai Kopi", "Studio Desain", "Bengkel Sepeda", "Laundry Kiloan", "Toko Tanaman"];
+    await expect(demo.getByRole("row")).toHaveCount(7);
+    const tags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+    expect((await new AxeBuilder({ page: adminPage }).include('[aria-labelledby="private-demo-heading"]').withTags(tags).analyze()).violations
+      .map(({ id }) => id)).toEqual([]);
+
+    for (const name of names) {
+      await demo.getByRole("button", { name: `Kelola Demo ${name}` }).click();
+      const details = demo.getByRole("region", { name: `Demo ${name}`, exact: true });
+      await details.getByLabel("Nama atau ID reviewer").fill("Reviewer fixture");
+      await details.getByLabel("Akhir akses (WIB)").fill(
+        new Date(Date.now() + 31 * 3600_000).toISOString().slice(0, 16),
+      );
+      await details.getByRole("button", { name: "Tugaskan reviewer" }).click();
+      const inviteButton = details.getByRole("button", { name: "Buat undangan sekali pakai" });
+      await expect(inviteButton).toBeEnabled();
+      await inviteButton.click();
+      const invite = details.getByRole("region", { name: "Undangan sekali pakai" });
+      const email = await invite.locator("div code").innerText();
+      const token = await invite.getByLabel("Kode undangan").inputValue();
+
+      const reviewerContext = await browser.newContext({
+        ignoreHTTPSErrors: true,
+        extraHTTPHeaders: { "x-marketstudio-demo-ip": "192.0.2.51", "x-vercel-forwarded-for": "192.0.2.52" },
+      });
+      try {
+        const reviewer = await reviewerContext.newPage();
+        await reviewer.goto(`${origin}/terima-demo`);
+        await expect(reviewer.getByRole("link", { name: "Pemberitahuan privasi" })).toHaveAttribute("href", "/privasi");
+        if (name === names[0]) {
+          expect((await new AxeBuilder({ page: reviewer }).withTags(tags).analyze()).violations.map(({ id }) => id)).toEqual([]);
+          await reviewer.keyboard.press("Tab");
+          await expect(reviewer.getByLabel("Kode undangan")).toBeFocused();
+        }
+        await reviewer.getByLabel("Kode undangan").fill(token);
+        await reviewer.getByLabel("Kata sandi baru").fill(password);
+        await reviewer.getByRole("button", { name: "Tetapkan kata sandi" }).click();
+        await reviewer.getByRole("link", { name: "Masuk dengan email akun demo Anda" }).click();
+        await reviewer.getByLabel("Email", { exact: true }).fill(email);
+        await reviewer.getByLabel("Password", { exact: true }).fill(password);
+        await reviewer.getByRole("button", { name: "Masuk", exact: true }).click();
+        await expect(reviewer.getByText("DATA SIMULASI", { exact: true })).toBeVisible();
+        const wid = await reviewer.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+        const workbook = await (await reviewer.request.get(`${origin}/api/workspaces/${wid}/workbook`)).json();
+        expect(workbook.item.workbook.sheetOrder).toEqual(["annual-snapshot", "break-even-scenario"]);
+        const drafts = await (await reviewer.request.get(`${origin}/api/workspaces/${wid}/creative-drafts`)).json();
+        expect(drafts.items).toHaveLength(2);
+
+        // Reopen detail for a fresh session snapshot.
+        await details.getByRole("button", { name: "Tutup detail" }).click();
+        await demo.getByRole("button", { name: `Kelola Demo ${name}` }).click();
+        await expect(details.getByText("203.0.113.0/24", { exact: true })).toBeVisible();
+        await details.getByRole("button", { name: "Buka IP lengkap" }).click();
+        await expect(details.getByText("203.0.113.41", { exact: true })).toBeVisible();
+        await details.getByRole("button", { name: "Cabut sesi", exact: true }).click();
+        await expect(details.getByText("Tidak ada sesi aktif.")).toBeVisible();
+        expect((await reviewer.request.get(`${origin}/api/auth/me`)).status()).toBe(401);
+        await details.getByRole("button", { name: "Cabut penugasan" }).click();
+        await expect(demo.getByRole("row", { name: new RegExp(name) })).toContainText("Belum ditugaskan");
+        await details.getByRole("button", { name: "Tutup detail" }).click();
+      } finally {
+        await reviewerContext.close();
+      }
+    }
+    await adminContext.close();
+  } finally {
+    await Promise.all(children.map(stop));
+    await Promise.all(closeProxy.map((close) => close()));
     rmSync(dir, { recursive: true, force: true });
   }
 });

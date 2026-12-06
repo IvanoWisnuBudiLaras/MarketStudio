@@ -442,6 +442,17 @@ class Chat9RouterSliceTest(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, 422)
         self.assertEqual(_Mock9RouterChatHandler.received_requests, [])
 
+    def test_preferences_remain_user_metadata(self) -> None:
+        from app.chat_9router import _build_initial_conversation, _compile_user_preferences
+
+        errors = {}
+        preferences = _compile_user_preferences({"detail": "detailed", "instructions": "Gunakan gaya formal"}, errors)
+        self.assertEqual(errors, {})
+        messages = _build_initial_conversation({"messages": [{"role": "user", "content": "Halo"}], "preferences": preferences})
+        self.assertEqual([item["role"] for item in messages], ["system", "user", "user"])
+        self.assertIn("Gunakan gaya formal", messages[1]["content"])
+        self.assertNotIn("Gunakan gaya formal", messages[0]["content"])
+
     def test_real_provider_error_propagation_and_no_redirects(self) -> None:
         with mock.patch.dict(os.environ, self._base_env(NINE_ROUTER_CHAT_TIMEOUT_SECONDS="1"), clear=True):
             for mode, expected_status, expected_code in (
@@ -499,6 +510,12 @@ class Chat9RouterSliceTest(unittest.TestCase):
             self.assertEqual(seen[0][0], "meta")
             self.assertEqual(seen[1], ("delta", {"content": "Halo "}))
             self.assertTrue(cancel_ev.is_set())
+            outbound = _Mock9RouterChatHandler.received_requests[0]["body"]["messages"]
+            self.assertEqual([message["role"] for message in outbound], ["system", "user", "user"])
+            self.assertNotIn(self.offering_id, outbound[0]["content"])
+            self.assertIn(self.offering_id, outbound[1]["content"])
+            self.assertEqual(outbound[2]["content"], "Halo")
+
 
     def test_readonly_tool_loop_minimizes_data_reauthorizes_and_bounds_iterations(self) -> None:
         _Mock9RouterChatHandler.mode = "sse_tool_snapshot"
@@ -567,6 +584,37 @@ class Chat9RouterSliceTest(unittest.TestCase):
                 )
             self.assertEqual((loop_ctx.exception.status_code, loop_ctx.exception.code), (502, "chat_tool_loop_exceeded"))
             self.assertEqual(len(_Mock9RouterChatHandler.received_requests), MAX_TOOL_ITERATIONS + 1)
+
+    def test_private_ai_disabled_between_tool_turns(self) -> None:
+        payload = {"messages": [{"role": "user", "content": "Ringkasan uji"}]}
+        def disable_private_ai(*args, **kwargs):
+            report = read_tool(*args, **kwargs)
+            with self.service._tx(immediate=True) as conn:
+                conn.execute("UPDATE runtime_settings SET enabled = 0 WHERE key = 'private_ai'")
+            return report
+
+        for stream in (False, True):
+            with self.subTest(stream=stream), mock.patch.dict(os.environ, self._base_env(), clear=True):
+                with self.service._tx(immediate=True) as conn:
+                    conn.execute(
+                        "INSERT INTO runtime_settings (key, enabled) VALUES ('private_ai', 1) "
+                        "ON CONFLICT (key) DO UPDATE SET enabled = 1",
+                    )
+                _Mock9RouterChatHandler.received_requests.clear()
+                _Mock9RouterChatHandler.mode = "sse_tool_snapshot" if stream else "json_tool_simulation"
+                tool_name = "get_daily_report" if stream else "simulate_price"
+                read_tool = getattr(self.service, tool_name)
+                with mock.patch.object(self.service, tool_name, side_effect=disable_private_ai) as tool:
+                    if stream:
+                        session = open_9router_chat_stream(self.service, self.ws_id, "owner_1", payload, private_access=True)
+                        errors = [item for event, item in session.iter_events() if event == "error"]
+                        self.assertEqual([item["code"] for item in errors], ["ai_public_disabled"])
+                    else:
+                        with self.assertRaises(DomainError) as denied:
+                            chat_9router_completion(self.service, self.ws_id, "owner_1", payload, private_access=True)
+                        self.assertEqual(denied.exception.code, "ai_public_disabled")
+                tool.assert_called_once()
+                self.assertEqual(len(_Mock9RouterChatHandler.received_requests), 1)
 
     def test_reauthorization_aborts_if_membership_revoked_and_no_prompt_or_secret_logs(self) -> None:
         _Mock9RouterChatHandler.mode = "json_tool_simulation"

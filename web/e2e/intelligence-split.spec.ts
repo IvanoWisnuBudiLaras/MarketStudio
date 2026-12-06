@@ -65,7 +65,9 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
       return;
     }
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-    res.write('data: {"choices":[{"delta":{"content":"Analisis singkat siap membantu."},"finish_reason":"stop"}]}\n\n');
+    const artifact = JSON.stringify({ type: "form", data: { action: "simulate_offering_price", offeringId: "off_other_tenant", price: 20000, discount: 10 } });
+    const content = `Analisis singkat siap membantu.\n\`\`\`mermaid\nflowchart LR\nA-->B\n\`\`\`\n\`\`\`marketstudio-artifact\n${artifact}\n\`\`\``;
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] })}\n\n`);
     res.write("data: [DONE]\n\n");
     res.end();
   });
@@ -106,7 +108,7 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await registerAndOnboard(page, {
       fullName: "Split Tester",
       businessName: "Toko Satu",
@@ -163,6 +165,25 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     await expect(reviewArticle).toBeVisible();
     await expect(reviewArticle).toContainText("Ringkasan Analisis");
     await expect(reviewArticle).toContainText("Snapshot:");
+
+    await page.getByRole("button", { name: "Buka artefak" }).click();
+    const reference = page.getByLabel("Produk referensi (opsional)");
+    await expect(reference).toHaveValue("");
+    await reference.selectOption({ label: "Kopi Susu" });
+    await page.route("**/simulations", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ item: { read_only: false, net_price_idr: 18000, unit_cost_idr: null, gross_delta_idr: null } }) }));
+    await page.getByRole("button", { name: "Hitung simulasi" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Respons simulasi tidak valid" })).toBeVisible();
+    await expect(page.getByText("Hasil simulasi", { exact: true })).toHaveCount(0);
+    await page.unroute("**/simulations");
+    await page.getByRole("button", { name: "Hitung simulasi" }).click();
+    await expect(page.getByText(/Harga setelah diskon:.*18\.000/)).toBeVisible();
+    await expect(page.getByText("Dibuat dari jawaban AI. Periksa angka pada laporan usaha sebelum digunakan.")).toBeVisible();
+    await page.getByRole("tab", { name: "AI Business Review" }).click();
+    // AI output can be opened only through the bounded, validated Mermaid artifact.
+    await page.getByRole("button", { name: "Buka diagram" }).click();
+    await expect(page.getByRole("img", { name: "Diagram Mermaid" })).toBeVisible();
+    await page.getByRole("tab", { name: "AI Business Review" }).click();
+    await expect(reviewArticle).toBeVisible();
 
     // Toggle close right panel -> chat history & unsent draft stay intact (no remount)
     const toggleBtn = page.getByTestId("intelligence-split-toggle");
@@ -222,8 +243,35 @@ test("intelligence split workspace: toggle, pointer & keyboard resize, chat rete
     await page.getByRole("button", { name: "Tambah Artefak" }).click();
     await page.getByRole("menuitem", { name: "Tabel Interaktif" }).click();
     await expect(page.getByText("Belum ada baris data pada tabel ini.")).toBeVisible();
+    await page.evaluate(() => Object.defineProperty(indexedDB, "open", { configurable: true, value: () => { throw new Error("blocked"); } }));
+    await page.getByRole("button", { name: "Simpan", exact: true }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Artefak gagal disimpan di browser." })).toBeVisible();
+    await page.evaluate(() => { delete (indexedDB as unknown as { open?: unknown }).open; });
     await page.getByRole("button", { name: "Simpan", exact: true }).click();
     await expect(page.getByRole("button", { name: "Artefak (1)" })).toBeVisible();
+    await page.getByRole("button", { name: "Tambah Artefak" }).click();
+    await page.getByRole("menuitem", { name: "Diagram Mermaid" }).click();
+    const diagramInput = page.getByLabel("Sumber diagram Mermaid");
+    await diagramInput.fill("flowchart LR\nA[Mulai] --> B[Selesai]");
+    const diagram = page.getByRole("img", { name: "Diagram Mermaid" });
+    await expect(diagram).toBeVisible();
+    for (const source of [
+      "sequenceDiagram\nA->>B: Halo",
+      "stateDiagram-v2\n[*] --> A",
+      "erDiagram\nA ||--o{ B : has",
+      "gantt\ntitle Jadwal\ndateFormat YYYY-MM-DD\nsection Rencana\nTugas :a, 2026-12-04, 1d",
+    ]) {
+      const previous = await diagram.getAttribute("src");
+      await diagramInput.fill(source);
+      await expect.poll(async () => diagram.getAttribute("src").catch(() => null)).not.toBe(previous);
+      await expect(diagram).toBeVisible();
+    }
+    await diagramInput.fill("flowchart LR\nA -->");
+    await expect(page.getByText("Diagram tidak valid atau tidak dapat ditampilkan.")).toBeVisible();
+    await diagramInput.fill("flowchart LR\nclick A https://example.com");
+    await expect(page.getByText("Data artefak tidak valid atau melebihi batas.")).toBeVisible();
+    await page.getByRole("button", { name: "Simpan", exact: true }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Data artefak tidak valid atau melebihi batas." }).first()).toBeVisible();
     await page.getByRole("tab", { name: "AI Business Review" }).click();
     await expect(reviewArticle).toBeVisible();
     await expect(chatInput).toHaveValue("Draf belum terkirim");

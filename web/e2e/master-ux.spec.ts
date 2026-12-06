@@ -66,6 +66,16 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     page.on("pageerror", (e) => errors.push(e.message));
 
     await page.goto(origin);
+    await expect(page.getByRole("heading", { name: "Kelola usaha dalam satu ruang kerja." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Empat Studio untuk usaha" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Masuk" }).first()).toHaveAttribute("href", "/login");
+    await page.goto(`${origin}/admin`);
+    await expect(page.getByRole("alert").filter({ hasText: "Masuk untuk mengakses administrasi." })).toBeVisible();
+    await page.goto(`${origin}/register`);
+    await expect(page.getByRole("heading", { name: "Daftar Akun Baru" })).toBeVisible();
+    await page.goto(`${origin}/login`);
+    await expect(page.getByRole("button", { name: "Daftar", exact: true })).toBeVisible();
+    await page.goto(`${origin}/app`);
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await page.getByLabel("Nama Lengkap").fill("Ivano Wisnu");
     await page.getByLabel("Nama Usaha").fill("Bakso Suka Rasa");
@@ -92,6 +102,16 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
       "Bakso Suka Rasa",
     );
+
+    // A stale cached identity and a malformed successful response cannot restore a session.
+    await page.route("**/api/auth/session", (route) => route.fulfill({ status: 200, body: "not JSON" }));
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
+    await expect(page.getByText("Respons server tidak valid. Coba lagi.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toHaveCount(0);
+    await page.unroute("**/api/auth/session");
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
 
     // Verify raw session token is NEVER stored in localStorage or sessionStorage
     const storageCheck = await page.evaluate(() => ({
@@ -123,6 +143,22 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await productDialog.getByLabel("Satuan", { exact: true }).fill("kg");
     await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("140000");
     await productDialog.getByRole("button", { name: "Simpan produk" }).click();
+    await expect(page.getByText("Daging Sapi Segar").first()).toBeVisible();
+
+    // Archiving and restoring require an audited reason and preserve the product.
+    await page.getByRole("button", { name: "Arsipkan", exact: true }).click();
+    const archiveDialog = page.getByRole("dialog", { name: "Arsipkan Daging Sapi Segar" });
+    await expect(archiveDialog.getByRole("button", { name: "Arsipkan" })).toBeDisabled();
+    await archiveDialog.getByLabel("Alasan").fill("Tidak dijual sementara");
+    await archiveDialog.getByRole("button", { name: "Arsipkan" }).click();
+    await expect(archiveDialog).toHaveCount(0);
+    await page.getByRole("tab", { name: /Arsip \(1\)/ }).click();
+    await page.getByRole("button", { name: "Pulihkan", exact: true }).click();
+    const restoreDialog = page.getByRole("dialog", { name: "Pulihkan Daging Sapi Segar" });
+    await restoreDialog.getByLabel("Alasan").fill("Dijual kembali");
+    await restoreDialog.getByRole("button", { name: "Pulihkan" }).click();
+    await expect(restoreDialog).toHaveCount(0);
+    await page.getByRole("tab", { name: /Aktif \(1\)/ }).click();
     await expect(page.getByText("Daging Sapi Segar").first()).toBeVisible();
 
     // 2. Pembelian submenu with FEFO expiry date
@@ -163,20 +199,17 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: "/tmp/ms-master-1440.png", fullPage: true });
 
-    // Switch to Intelligence Studio -> Business Studio submenu collapses, Intelligence expands
+    // Intelligence has no manual submenu; simulation belongs to Business.
     await page.getByRole("button", { name: "Intelligence Studio" }).click();
-    await expect(page.getByRole("group", { name: "Submenu Intelligence Studio" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Submenu Intelligence Studio" })).toHaveCount(0);
     await expect(page.getByRole("group", { name: "Submenu Business Studio" })).toHaveCount(0);
+    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
     await page.getByRole("button", { name: "Simulasi Harga & BEP" }).click();
     await page.getByRole("button", { name: "Hitung Simulasi" }).click();
     await expect(page.getByText(/Mode Simulasi/)).toBeVisible();
 
-    // Commerce Studio: previewCatalog populates draft.version_id & enables Terbitkan Katalog
-    await page.getByRole("button", { name: "Commerce Studio" }).click();
-    await page.getByRole("button", { name: "Buat Pratinjau Katalog" }).click();
-    await expect(page.getByRole("button", { name: "Terbitkan Katalog" })).toBeVisible();
-    await page.getByRole("button", { name: "Terbitkan Katalog" }).click();
-    await expect(page.getByText(/Path katalog aktif:/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Commerce Studio" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Social Studio" })).toHaveCount(0);
 
     // Glossary / Bantuan Drawer
     await page.getByRole("button", { name: "Bantuan" }).click();
@@ -212,13 +245,30 @@ test("master UX: cookie persistence, adaptive onboarding, contextual nav, 6 busi
     await page.getByRole("button", { name: "Simpan Pengaturan Adaptif" }).click();
     await expect(page.getByText(/Pengaturan kapabilitas adaptif berhasil disimpan/)).toBeVisible();
     await page.getByRole("button", { name: /Monochrome Coffee/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "ocean-blue");
+    await page.getByRole("button", { name: "Batalkan", exact: true }).click();
+    await expect(page.getByRole("button", { name: /Ocean Blue/ })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: /Monochrome Coffee/ }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "monochrome-coffee");
     await page.getByRole("button", { name: /Pastel Bloom/ }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "pastel-bloom");
     await page.getByRole("button", { name: /Ocean Blue/ }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-preset", "ocean-blue");
     await page.getByRole("button", { name: "Gelap", exact: true }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "dark");
+    await page.getByLabel("Warna utama").fill("#254a77");
+    await page.getByLabel("Warna aksen").fill("#aa6633");
+    await expect(page.getByLabel("Pratinjau tema")).toContainText("Spreadsheet");
+    await expect(page.locator("html")).not.toHaveCSS("--primary", "#254a77");
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
+    await expect(page.locator("html")).toHaveCSS("--primary", "#254a77");
+    await page.getByRole("button", { name: "Reset pilihan" }).click();
+    await page.getByRole("button", { name: "Gelap", exact: true }).click();
+    await page.getByRole("button", { name: "Terapkan tema" }).click();
 
     // Back to Ringkasan in Dark mode & capture screenshot
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();

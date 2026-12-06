@@ -79,101 +79,98 @@ function openArtifactsDb(): Promise<IDBDatabase> {
     req.onupgradeneeded = () => {
       upgradeArtifactsDatabase(req.result, req.transaction);
     };
-    req.onsuccess = () => resolve(req.result);
+    let blocked = false;
+    req.onblocked = () => {
+      blocked = true;
+      reject(new Error("Tutup tab MarketStudio lama untuk memperbarui penyimpanan lokal."));
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      if (blocked) db.close();
+      else resolve(db);
+    };
     req.onerror = () => reject(req.error ?? new Error("Gagal membuka IndexedDB."));
   });
 }
 
-export async function listArtifacts(accountKey: string): Promise<SavedArtifact[]> {
-  if (!accountKey.trim()) return [];
+async function transaction<T>(
+  name: string,
+  mode: IDBTransactionMode,
+  operation: (store: IDBObjectStore, tx: IDBTransaction) => IDBRequest<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  signal?.throwIfAborted();
+  const db = await openArtifactsDb();
   try {
-    const db = await openArtifactsDb();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(ARTIFACTS_STORE_NAME, "readonly");
-      const store = tx.objectStore(ARTIFACTS_STORE_NAME);
-      const index = store.index("accountKey");
-      const req = index.getAll(accountKey);
-      req.onsuccess = () => {
-        const items = (req.result as SavedArtifact[]) ?? [];
-        items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-        resolve(items);
+    signal?.throwIfAborted();
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(name, mode);
+      const abort = () => tx.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      let request: IDBRequest<T>;
+      tx.oncomplete = () => {
+        signal?.removeEventListener("abort", abort);
+        resolve(request.result);
       };
-      req.onerror = () => reject(req.error);
+      tx.onabort = () => {
+        signal?.removeEventListener("abort", abort);
+        reject(tx.error ?? signal?.reason ?? new Error("Transaksi penyimpanan lokal dibatalkan."));
+      };
+      try {
+        request = operation(tx.objectStore(name), tx);
+      } catch (failure) {
+        tx.abort();
+        reject(failure);
+      }
     });
-  } catch {
-    return [];
+  } finally {
+    db.close();
   }
 }
 
-export async function saveArtifact(artifact: SavedArtifact): Promise<void> {
-  if (!artifact.accountKey.trim()) return;
-  const db = await openArtifactsDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(ARTIFACTS_STORE_NAME, "readwrite");
-    const store = tx.objectStore(ARTIFACTS_STORE_NAME);
-    const req = store.put(artifact);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
-  });
+export async function listArtifacts(accountKey: string, signal?: AbortSignal): Promise<SavedArtifact[]> {
+  if (!accountKey.trim()) return [];
+  const items = await transaction<SavedArtifact[]>(ARTIFACTS_STORE_NAME, "readonly", (store) =>
+    store.index("accountKey").getAll(accountKey), signal);
+  return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-export async function deleteArtifact(id: string, accountKey?: string): Promise<void> {
-  const db = await openArtifactsDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(ARTIFACTS_STORE_NAME, "readwrite");
-    const store = tx.objectStore(ARTIFACTS_STORE_NAME);
-    if (!accountKey) {
-      const req = store.delete(id);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-      return;
-    }
-    const getReq = store.get(id);
-    getReq.onsuccess = () => {
-      const existing = getReq.result as { accountKey?: string } | undefined;
-      if (existing && existing.accountKey && existing.accountKey !== accountKey) {
-        resolve();
+async function mutateArtifact(
+  id: string, accountKey: string, operation: (store: IDBObjectStore) => void, signal?: AbortSignal,
+): Promise<void> {
+  if (!accountKey.trim()) throw new Error("Ruang penyimpanan artefak tidak valid.");
+  await transaction(ARTIFACTS_STORE_NAME, "readwrite", (store, tx) => {
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const existing = request.result as SavedArtifact | undefined;
+      if (existing && existing.accountKey !== accountKey) {
+        tx.abort();
         return;
       }
-      const delReq = store.delete(id);
-      delReq.onsuccess = () => resolve();
-      delReq.onerror = () => reject(delReq.error);
+      operation(store);
     };
-    getReq.onerror = () => reject(getReq.error);
-  });
+    return request;
+  }, signal);
 }
 
-export async function loadWorkspaceTabs(partitionKey: string): Promise<WorkspaceTab[]> {
+export function saveArtifact(artifact: SavedArtifact, signal?: AbortSignal): Promise<void> {
+  return mutateArtifact(artifact.id, artifact.accountKey, (store) => store.put(artifact), signal);
+}
+
+export function deleteArtifact(id: string, accountKey: string, signal?: AbortSignal): Promise<void> {
+  return mutateArtifact(id, accountKey, (store) => store.delete(id), signal);
+}
+
+export async function loadWorkspaceTabs(partitionKey: string, signal?: AbortSignal): Promise<WorkspaceTab[]> {
   if (!partitionKey.trim()) return [];
-  try {
-    const db = await openArtifactsDb();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(TABS_STORE_NAME, "readonly");
-      const store = tx.objectStore(TABS_STORE_NAME);
-      const req = store.get(partitionKey);
-      req.onsuccess = () => {
-        const result = req.result as { tabs?: WorkspaceTab[] } | undefined;
-        resolve(Array.isArray(result?.tabs) ? result.tabs : []);
-      };
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    return [];
-  }
+  const result = await transaction<{ tabs?: WorkspaceTab[] } | undefined>(
+    TABS_STORE_NAME, "readonly", (store) => store.get(partitionKey), signal,
+  );
+  return Array.isArray(result?.tabs) ? result.tabs : [];
 }
 
-export async function saveWorkspaceTabs(partitionKey: string, tabs: WorkspaceTab[]): Promise<void> {
+export async function saveWorkspaceTabs(partitionKey: string, tabs: WorkspaceTab[], signal?: AbortSignal): Promise<void> {
   if (!partitionKey.trim()) return;
-  try {
-    const db = await openArtifactsDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(TABS_STORE_NAME, "readwrite");
-      const store = tx.objectStore(TABS_STORE_NAME);
-      const req = store.put({ partitionKey, tabs });
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    // Ignore storage errors for open-tab convenience state
-  }
+  await transaction(TABS_STORE_NAME, "readwrite", (store) => store.put({ partitionKey, tabs }), signal);
 }

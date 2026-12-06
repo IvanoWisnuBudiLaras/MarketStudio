@@ -62,6 +62,19 @@ interface ThemeContextValue {
   resolvedMode: "light" | "dark";
   setPreset: (p: ThemePreset) => void;
   setMode: (m: ThemeMode) => void;
+  primaryColor: string;
+  accentColor: string;
+  setCustomColors: (primary: string, accent: string) => void;
+}
+
+export function validThemeColor(value: string): string {
+  return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : "";
+}
+
+function readableForeground(hex: string): string {
+  const values = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((x) => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+  const luminance = values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722;
+  return luminance > 0.179 ? "#000000" : "#ffffff";
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
@@ -70,6 +83,9 @@ const ThemeContext = createContext<ThemeContextValue>({
   resolvedMode: "light",
   setPreset: () => {},
   setMode: () => {},
+  primaryColor: "",
+  accentColor: "",
+  setCustomColors: () => {},
 });
 
 export function useTheme() {
@@ -77,6 +93,8 @@ export function useTheme() {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const [primaryColor, setPrimaryColor] = useState("");
+  const [accentColor, setAccentColor] = useState("");
   const [preset, setPresetState] = useState<ThemePreset>(() => {
     if (typeof document !== "undefined") {
       return normalizePreset(document.documentElement.getAttribute("data-theme-preset"));
@@ -106,6 +124,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     try {
       const savedPreset = localStorage.getItem("marketstudio.theme.preset");
       const savedMode = localStorage.getItem("marketstudio.theme.mode");
+      setPrimaryColor(validThemeColor(localStorage.getItem("marketstudio.theme.primary") ?? ""));
+      setAccentColor(validThemeColor(localStorage.getItem("marketstudio.theme.accent") ?? ""));
       const normP = normalizePreset(savedPreset);
       const normM = normalizeMode(savedMode);
       setPresetState(normP);
@@ -133,6 +153,30 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     root.style.colorScheme = resolvedMode;
   }, [preset, resolvedMode]);
 
+  useEffect(() => {
+    const style = document.documentElement.style;
+    if (primaryColor) {
+      style.setProperty("--primary", primaryColor);
+      style.setProperty("--primary-fg", readableForeground(primaryColor));
+      style.setProperty("--primary-hover", `color-mix(in srgb, ${primaryColor} 85%, ${readableForeground(primaryColor)})`);
+      style.setProperty("--focus-ring", primaryColor);
+    } else {
+      ["--primary", "--primary-fg", "--primary-hover", "--focus-ring"].forEach((name) => style.removeProperty(name));
+    }
+    if (accentColor) style.setProperty("--accent", accentColor);
+    else style.removeProperty("--accent");
+  }, [primaryColor, accentColor]);
+
+  function setCustomColors(primary: string, accent: string) {
+    const nextPrimary = validThemeColor(primary);
+    const nextAccent = validThemeColor(accent);
+    setPrimaryColor(nextPrimary); setAccentColor(nextAccent);
+    try {
+      localStorage.setItem("marketstudio.theme.primary", nextPrimary);
+      localStorage.setItem("marketstudio.theme.accent", nextAccent);
+    } catch { /* Storage may be unavailable. */ }
+  }
+
   function setPreset(p: ThemePreset) {
     setPresetState(p);
     try {
@@ -152,7 +196,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <ThemeContext.Provider value={{ preset, mode, resolvedMode, setPreset, setMode }}>
+    <ThemeContext.Provider value={{ preset, mode, resolvedMode, setPreset, setMode, primaryColor, accentColor, setCustomColors }}>
       {children}
     </ThemeContext.Provider>
   );

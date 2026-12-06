@@ -2,12 +2,14 @@
 import hmac
 import json
 import math
+import logging
 import os
 import queue
 import threading
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 from uuid import uuid4
@@ -31,8 +33,13 @@ from app.db import init_db, is_postgres_dsn, is_private_or_local_pg_host
 from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
 from app.mailer import SmtpConfig, resolve_registration_mode, resolve_smtp_config
+from app import private_demo
+from app.policies import business_feature_relevance
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
-from app.workbook import ensure_workbook_table, register_workbook_routes
+from app.workbook import (
+    LINKED_SHEET_DEFS, MAX_CELL_TEXT_LEN, MAX_COLUMNS, MAX_CUSTOM_SHEETS, MAX_ROWS,
+    ensure_workbook_table, register_workbook_routes, valid_xlsx_sheet_name, validate_xlsx_formula, xlsx_text,
+)
 
 
 class Item(BaseModel):
@@ -263,8 +270,24 @@ async def lifespan(app: FastAPI):
     app.state.allowed_origins = allowed_origins
     app.state.proxy_secret = proxy_secret
     app.state.registration_mode = reg_mode
+
+    async def purge_demo_metadata():
+        while True:
+            await anyio.sleep(private_demo.PURGE_INTERVAL_SECONDS)
+            try:
+                await anyio.to_thread.run_sync(private_demo.purge_connection_metadata, service)
+            except Exception:
+                _LOGGER.error("Pembersihan metadata sesi demo gagal.")
+
     try:
-        yield
+        async with anyio.create_task_group() as workers:
+            if backend == "postgres":
+                await anyio.to_thread.run_sync(private_demo.purge_connection_metadata, service)
+                workers.start_soon(purge_demo_metadata)
+            try:
+                yield
+            finally:
+                workers.cancel_scope.cancel()
     finally:
         service.close()
 
@@ -277,13 +300,18 @@ app = FastAPI(
 )
 
 
+_HTTP_METRICS = {"started_at": monotonic(), "requests": 0, "errors": 0, "elapsed": 0.0}
+_LOGGER = logging.getLogger(__name__)
+
+
 @app.middleware("http")
 async def request_metadata(request: Request, call_next):
     request.state.request_id = f"req_{uuid4().hex[:10]}"
+    request.state.started_at = monotonic()
     proxy_secret = getattr(request.app.state, "proxy_secret", None)
     if proxy_secret and request.url.path != "/health":
         provided = (request.headers.get("x-marketstudio-proxy-secret") or "").strip()
-        if not hmac.compare_digest(provided, proxy_secret):
+        if not hmac.compare_digest(provided.encode(), proxy_secret.encode()):
             body = Error(
                 code="proxy_auth_required",
                 message="Permintaan harus melalui proxy terpercaya.",
@@ -293,13 +321,50 @@ async def request_metadata(request: Request, call_next):
             resp = JSONResponse(body.model_dump(), status_code=403)
             resp.headers["Cache-Control"] = "no-store"
             return resp
-    response = await call_next(request)
-    response.headers["Cache-Control"] = "no-store"
-    return response
+        request.state.proxy_authenticated = True
+    path = request.url.path
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and (
+        path == "/v1/workspaces" or path.startswith("/v1/workspaces/")
+        or path in {"/v1/auth/register", "/v1/auth/onboarding"}
+    ):
+        service = getattr(request.app.state, "service", None)
+        if service is not None:
+            try:
+                await anyio.to_thread.run_sync(service.require_available_for_write)
+            except DomainError as failure:
+                return await domain_error(request, failure)
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    finally:
+        if path != "/health":
+            _HTTP_METRICS["requests"] += 1
+            _HTTP_METRICS["errors"] += int(status >= 500)
+            _HTTP_METRICS["elapsed"] += monotonic() - request.state.started_at
+
+
+def _record_ai_outcome(
+    request: Request, outcome: str, model: str | None = None, reported_tokens: int | None = None,
+    rejected_tools: int = 0,
+) -> None:
+    workspace, principal, operation = request.state.private_ai_event
+    request.app.state.service.record_private_ai_event(
+        workspace, principal, request.state.request_id, operation, outcome,
+        round(1000 * (monotonic() - request.state.started_at)), model, reported_tokens, rejected_tools,
+        getattr(request.state, "ai_suspected", ()),
+    )
 
 
 @app.exception_handler(DomainError)
 async def domain_error(request: Request, exc: DomainError):
+    if getattr(request.state, "private_ai_event", None):
+        try:
+            await anyio.to_thread.run_sync(_record_ai_outcome, request, exc.code)
+        except Exception:
+            _LOGGER.error("AI audit unavailable for %s", request.state.request_id)
     body = Error(code=exc.code, message=exc.message, field_errors=exc.field_errors, request_id=request.state.request_id)
     return JSONResponse(body.model_dump(), status_code=exc.status_code)
 
@@ -552,9 +617,16 @@ def auth_verify_email(request: Request, data: dict = Depends(payload)):
     return _set_session_cookie(request, reply(request, 200, item=body), session_token, remember_me=True)
 
 
-@app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password", "remember_me"))
+@app.post("/v1/auth/login", response_model=Item, status_code=200, openapi_extra=body_schema("email", "password", "remember_me", "totp_code"))
 def auth_login(request: Request, data: dict = Depends(payload)):
-    result = request.app.state.service.login_user(data)
+    connection = (None, None)
+    if _is_production(request) and _is_https(request) and getattr(request.state, "proxy_authenticated", False):
+        connection = private_demo.connection_metadata(
+            request.headers.get("x-marketstudio-demo-ip", ""),
+            request.headers.get("x-marketstudio-demo-user-agent", ""),
+        )
+    result = request.app.state.service.login_user(data, connection=connection)
+    result["global_role"] = request.app.state.service.get_global_role(result["user_id"])
     if result.get("workspace") is None:
         pending_bname = _get_pending_business_name(request.app.state.service, result["user_id"])
         if pending_bname:
@@ -585,6 +657,122 @@ def auth_logout(request: Request):
     return response
 
 
+def admin_actor(request: Request, principal: str = Depends(actor)) -> str:
+    if _is_production(request):
+        request.app.state.service.require_admin_mfa(_extract_token(request)[0], principal)
+    return principal
+
+
+@app.get("/v1/admin/overview", response_model=Item)
+def admin_overview(request: Request, principal: str = Depends(admin_actor)):
+    return reply(request, 200, item=request.app.state.service.get_admin_overview(principal))
+
+
+@app.get("/v1/admin/system", response_model=Item)
+def admin_system_health(request: Request, principal: str = Depends(admin_actor)):
+    item = request.app.state.service.get_admin_system_health(principal)
+    item["public_ai"] = "disabled" if is_public_mode() or _is_production(request) else "not_public"
+    item["registration_mode"] = (
+        getattr(request.app.state, "registration_mode", "open")
+        if request.app.state.service.runtime_setting("registration") else "closed"
+    )
+    from app.admin_auth import admin_totp_secret
+
+    item["admin_mfa"] = "configured" if admin_totp_secret() else "not_configured"
+    count = _HTTP_METRICS["requests"]
+    item["process_metrics"] = {
+        "uptime_seconds": int(monotonic() - _HTTP_METRICS["started_at"]),
+        "requests": count, "errors": _HTTP_METRICS["errors"],
+        "mean_response_ms": round(_HTTP_METRICS["elapsed"] * 1000 / count, 2) if count else None,
+    }
+    if _is_production(request) and not PRODUCTION_AI_RELEASE_ENABLED:
+        item["private_ai_policy"] = "suspended"
+    else:
+        item["private_ai_policy"] = "configured" if _private_ai_configured(request) else "not_configured"
+    return reply(request, 200, item=item)
+
+
+@app.get("/v1/admin/settings", response_model=Item)
+def admin_runtime_settings(request: Request, principal: str = Depends(admin_actor)):
+    return reply(request, 200, item=request.app.state.service.get_runtime_settings(principal))
+
+
+@app.put("/v1/admin/settings", response_model=Item)
+def admin_update_runtime_settings(request: Request, principal: str = Depends(admin_actor), data: dict = Depends(payload)):
+    service = request.app.state.service
+    if not _is_production(request):
+        service.require_admin_mfa(_extract_token(request)[0], principal)
+    return reply(request, 200, item=service.update_runtime_setting(principal, data, request.state.request_id))
+
+
+@app.get("/v1/admin/users", response_model=Item)
+def admin_users(request: Request, q: str = "", limit: int = 20, offset: int = 0, status: str = "", global_role: str = "", principal: str = Depends(admin_actor)):
+    return reply(request, 200, item=request.app.state.service.list_admin_users(principal, q, limit, offset, status, global_role))
+
+
+@app.post("/v1/auth/accept-demo", response_model=Item, openapi_extra=body_schema("token", "new_password"))
+def auth_accept_demo(request: Request, data: dict = Depends(payload)):
+    result = request.app.state.service.reset_password(data, demo_invitation=True)
+    return reply(request, 200, item=result)
+
+
+def demo_admin_actor(request: Request, principal: str = Depends(actor)):
+    request.app.state.service.require_admin_mfa(_extract_token(request)[0], principal)
+    return principal
+
+
+@app.get("/v1/admin/demo-accounts", response_model=Item)
+def admin_demo_accounts(request: Request, principal: str = Depends(demo_admin_actor)):
+    return reply(request, 200, item={"accounts": private_demo.list_accounts(request.app.state.service, principal)})
+
+
+@app.get("/v1/admin/demo-accounts/{user_id}", response_model=Item)
+def admin_demo_activity(request: Request, user_id: str, principal: str = Depends(demo_admin_actor)):
+    details = private_demo.account_activity(request.app.state.service, principal, user_id)
+    return reply(request, 200, item=details)
+
+
+@app.post("/v1/admin/demo-accounts/{user_id}/ip", response_model=Item)
+def admin_demo_reveal_ip(request: Request, user_id: str, principal: str = Depends(demo_admin_actor), data: dict = Depends(payload)):
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or len(session_id) != 32:
+        raise DomainError(422, "invalid_demo_session", "ID sesi demo tidak valid.")
+    revealed = private_demo.reveal_ip(request.app.state.service, principal, user_id, session_id, request.state.request_id)
+    return reply(request, 200, item=revealed)
+
+
+@app.post("/v1/admin/demo-accounts/{user_id}", response_model=Item)
+def admin_demo_manage(request: Request, user_id: str, principal: str = Depends(demo_admin_actor), data: dict = Depends(payload)):
+    result = private_demo.manage_account(request.app.state.service, principal, user_id, data, request.state.request_id)
+    return reply(request, 200, item=result)
+
+
+@app.get("/v1/admin/audit", response_model=Item)
+def admin_audit(request: Request, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", target_user: str = "", category: str = "", request_id: str = "", severity: str = "", outcome: str = "", principal: str = Depends(admin_actor)):
+    return reply(request, 200, item=request.app.state.service.list_admin_audit(principal, user, workspace, action, limit, offset, from_time, to_time, target_user, category, request_id, severity, outcome))
+
+
+@app.get("/v1/admin/workspaces", response_model=Item)
+def admin_workspaces(request: Request, q: str = "", limit: int = 20, offset: int = 0, principal: str = Depends(admin_actor)):
+    return reply(request, 200, item=request.app.state.service.list_admin_workspaces(principal, q, limit, offset))
+
+
+@app.get("/v1/admin/workspaces/{workspace_id}/members", response_model=Item)
+def admin_workspace_members(request: Request, workspace_id: str, limit: int = 20, offset: int = 0, principal: str = Depends(admin_actor)):
+    return reply(request, 200, item=request.app.state.service.get_admin_workspace_members(principal, workspace_id, limit, offset))
+
+
+@app.put("/v1/admin/users/{user_id}/entitlements", response_model=Item)
+def admin_update_entitlement(request: Request, user_id: str, principal: str = Depends(admin_actor), data: dict = Depends(payload)):
+    item = request.app.state.service.set_user_entitlement(principal, user_id, data.get("feature"), data.get("enabled"), data.get("reason"), request_id=request.state.request_id)
+    return reply(request, 200, item=item)
+
+
+@app.get("/v1/admin/users/{user_id}/entitlements", response_model=Item)
+def admin_user_entitlements(request: Request, user_id: str, principal: str = Depends(admin_actor)):
+    return reply(request, 200, item=request.app.state.service.get_user_entitlements(principal, user_id))
+
+
 @app.get("/v1/auth/session", response_model=Item)
 def auth_session(request: Request, principal: str = Depends(actor)):
     service = request.app.state.service
@@ -599,6 +787,7 @@ def auth_session(request: Request, principal: str = Depends(actor)):
     pending_bname = None if has_workspace else _get_pending_business_name(service, principal)
     return reply(request, 200, item={
         "actor_id": principal,
+        "global_role": service.get_global_role(principal),
         "authenticated": True,
         "has_workspace": has_workspace,
         "pending_business_name": pending_bname,
@@ -697,6 +886,7 @@ def _save_workspace_profile_tx(conn: Any, workspace_id: str, data: dict[str, Any
         "has_inventory": bool(has_inventory),
         "has_raw_materials": bool(has_raw_materials),
         "has_expiry": bool(has_expiry),
+        "relevance": business_feature_relevance(has_inventory=bool(has_inventory), has_raw_materials=bool(has_raw_materials), has_production=bool(has_production)),
         "updated_at": now,
     }
 
@@ -748,6 +938,7 @@ def get_workspace_profile(request: Request, workspace_id: str, principal: str = 
             "has_expiry": False,
             "updated_at": None,
         }
+    item["relevance"] = business_feature_relevance(has_inventory=item["has_inventory"], has_raw_materials=item["has_raw_materials"], has_production=item["has_production"])
     return reply(request, 200, item=item)
 
 
@@ -848,16 +1039,27 @@ def save_offering_pricing(request: Request, workspace_id: str, offering_id: str,
 
 
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/archive", response_model=Item, status_code=200)
-def archive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+def archive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     _require_write_role(request.app.state.service, workspace_id, principal)
-    result = request.app.state.service.archive_offering(workspace_id, offering_id, principal, actor=principal)
+    result = request.app.state.service.archive_offering(workspace_id, offering_id, principal, actor=principal, reason=data.get("reason"))
     return reply(request, 200, item=result)
 
 
+@app.get("/v1/workspaces/{workspace_id}/capabilities", response_model=Item)
+def workspace_capabilities(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    capabilities = request.app.state.service.get_workspace_capabilities(workspace_id, principal)
+    if _is_production(request) or is_public_mode() or (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower() not in {"development", "test"}:
+        allowed_private = {"ai.chat", "ai.review", "ai.tools.execute", "creative.generate"} if _private_ai_subject(request, principal) else set()
+        for name in capabilities:
+            if (name.startswith("ai.") or name == "creative.generate") and name not in allowed_private:
+                capabilities[name] = False
+    return reply(request, 200, item=capabilities)
+
+
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/unarchive", response_model=Item, status_code=200)
-def unarchive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+def unarchive_offering(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     _require_write_role(request.app.state.service, workspace_id, principal)
-    result = request.app.state.service.unarchive_offering(workspace_id, offering_id, principal, actor=principal)
+    result = request.app.state.service.unarchive_offering(workspace_id, offering_id, principal, actor=principal, reason=data.get("reason"))
     return reply(request, 200, item=result)
 
 
@@ -865,7 +1067,8 @@ def unarchive_offering(request: Request, workspace_id: str, offering_id: str, pr
 def inventory_batches(request: Request, workspace_id: str, principal: str = Depends(actor)):
     service = request.app.state.service
     with service._tx() as conn:
-        service._assert_workspace_access(conn, workspace_id, principal)
+        for capability in ("inventory.read", "finance.read", "products.read"):
+            service._assert_workspace_capability_tx(conn, workspace_id, principal, capability)
         ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
         ws_tz = ZoneInfo(ws_row["timezone"] if ws_row and ws_row["timezone"] else "Asia/Jakarta")
         rows = conn.execute(
@@ -949,7 +1152,8 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
         end_d = None
 
     with service._tx() as conn:
-        service._assert_workspace_access(conn, workspace_id, principal)
+        for capability in ("finance.read", "inventory.read", "products.read"):
+            service._assert_workspace_capability_tx(conn, workspace_id, principal, capability)
         ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
         ws_tz = ZoneInfo(ws_row["timezone"] if ws_row and ws_row["timezone"] else "Asia/Jakarta")
         if end_d is None:
@@ -1159,26 +1363,99 @@ def create_creative_draft(request: Request, workspace_id: str, principal: str = 
     return reply(request, status, item=result)
 
 
-def _require_local_ai() -> None:
+# Product Owner release freeze. Re-enable with the Next proxy gate after approval.
+PRODUCTION_AI_RELEASE_ENABLED = False
+
+
+def _require_local_ai(request: Request) -> None:
     env = (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower()
-    if env not in {"development", "test"} or is_public_mode():
-        raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+    if _is_production(request) or env not in {"development", "test"} or is_public_mode():
+        raise DomainError(403, "ai_public_disabled", "Fitur AI belum tersedia pada lingkungan ini.")
+
+
+def _private_ai_configured(request: Request) -> bool:
+    proxy = getattr(request.app.state, "proxy_secret", None)
+    return (
+        PRODUCTION_AI_RELEASE_ENABLED
+        and _is_production(request)
+        and os.environ.get("MARKETSTUDIO_PRIVATE_AI") == "1"
+        and (os.environ.get("MARKETSTUDIO_PUBLIC_MODE") or "").strip().lower() not in {"1", "true", "yes"}
+        and getattr(request.app.state, "registration_mode", "") == "closed"
+        and request.app.state.service.backend == "postgres"
+        and bool(proxy and len(proxy) >= 24)
+        and bool(os.environ.get("MARKETSTUDIO_PRIVATE_AI_USERS", "").strip())
+        and request.app.state.service.runtime_setting("private_ai")
+    )
+
+
+def _private_ai_subject(request: Request, principal: str) -> bool:
+    if not _private_ai_configured(request):
+        return False
+    proxy = request.app.state.proxy_secret
+    provided = request.headers.get("x-marketstudio-proxy-secret", "")
+    return (
+        hmac.compare_digest(proxy.encode(), provided.encode())
+        and _is_https(request)
+        and principal.startswith("usr_")
+        and principal in {user.strip() for user in os.environ.get("MARKETSTUDIO_PRIVATE_AI_USERS", "").split(",")}
+    )
+
+
+def _require_ai_access(
+    request: Request, principal: str, workspace_id: str | None, capability: str, operation: str = "",
+) -> bool:
+    private = _private_ai_subject(request, principal)
+    if not private:
+        _require_local_ai(request)
+        return False
+    if not workspace_id:
+        raise DomainError(422, "workspace_required", "Ruang kerja wajib dipilih.")
+    service = request.app.state.service
+    if operation:
+        request.state.private_ai_event = ("system", principal, operation)
+    capabilities = service.get_workspace_capabilities(workspace_id, principal)
+    if operation:
+        request.state.private_ai_event = (workspace_id, principal, operation)
+    if not capabilities.get(capability):
+        raise DomainError(403, "feature_forbidden", "Fitur tidak diizinkan untuk akun ini.")
+    if operation:
+        if request.headers.get("x-marketstudio-ai-consent") != "1":
+            raise DomainError(403, "ai_consent_required", "Persetujuan pengiriman data ke provider AI diperlukan.")
+        service.admit_private_ai(workspace_id, principal, capability, operation)
+    return True
 
 
 @app.post("/v1/workspaces/{workspace_id}/creative-drafts/caption", response_model=Item, status_code=201)
 def create_caption_draft(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    private = False
     if data.get("mode", "ai") != "manual":
-        _require_local_ai()
+        private = _require_ai_access(request, principal, workspace_id, "creative.generate", "caption")
+        request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.generate")
     _require_write_role(request.app.state.service, workspace_id, principal)
     status, result = request.app.state.service.create_caption_draft(
-        workspace_id, principal, data, request.headers.get("idempotency-key")
+        workspace_id, principal, data, request.headers.get("idempotency-key"), private_access=private,
     )
+    if private:
+        _record_ai_outcome(request, "completed")
     return reply(request, status, item=result)
 
 
 @app.post("/v1/workspaces/{workspace_id}/creative-drafts/{draft_id}/preview", response_model=Item, status_code=200)
 def preview_creative_draft(request: Request, workspace_id: str, draft_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     result = request.app.state.service.preview_poster_draft(workspace_id, draft_id, principal, data)
+    return reply(request, 200, item=result)
+
+
+@app.put("/v1/workspaces/{workspace_id}/creative-drafts/{draft_id}", response_model=Item)
+def update_creative_draft(request: Request, workspace_id: str, draft_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    return reply(request, 200, item=request.app.state.service.update_poster_draft(workspace_id, draft_id, principal, data))
+
+
+@app.post("/v1/workspaces/{workspace_id}/creative-drafts/{draft_id}/{action}", response_model=Item)
+def change_creative_draft_state(request: Request, workspace_id: str, draft_id: str, action: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    if action not in {"archive", "restore"}:
+        raise DomainError(404, "not_found", "Endpoint tidak ditemukan.")
+    result = request.app.state.service.archive_poster_draft(workspace_id, draft_id, principal, action == "archive", data.get("reason"))
     return reply(request, 200, item=result)
 
 
@@ -1209,26 +1486,28 @@ def unpublish_catalog(request: Request, workspace_id: str, principal: str = Depe
 @app.post("/v1/workspaces/{workspace_id}/reports/daily/ai-review", response_model=Item, status_code=200,
           openapi_extra=body_schema("date", "stub_mode", "timeout_seconds"))
 def daily_ai_review(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
-    _require_local_ai()
+    private = _require_ai_access(request, principal, workspace_id, "ai.review", "review")
     result = request.app.state.service.run_daily_ai_review(
-        workspace_id, actor_id=principal, payload=data
+        workspace_id, actor_id=principal, payload=data, private_access=private,
     )
+    if private:
+        _record_ai_outcome(request, result.get("fallback_reason") or "completed", result["config_status"].get("model"))
     return reply(request, 200, item=result)
 
 
 @app.get("/v1/workspaces/{workspace_id}/ai-review/config", response_model=Item)
 def ai_review_config(request: Request, workspace_id: str, principal: str = Depends(actor)):
-    _require_local_ai()
+    private = _require_ai_access(request, principal, workspace_id, "ai.review")
     result = request.app.state.service.get_ai_review_config(
-        workspace_id, actor_id=principal
+        workspace_id, actor_id=principal, private_access=private,
     )
     return reply(request, 200, item=result)
 
 
 @app.get("/v1/models/image")
-def image_models(request: Request, principal: str = Depends(actor)):
-    _require_local_ai()
-    return reply(request, 200, **list_image_models())
+def image_models(request: Request, principal: str = Depends(actor), workspace_id: str | None = None):
+    private = _require_ai_access(request, principal, workspace_id, "creative.generate")
+    return reply(request, 200, **list_image_models(private_access=private))
 
 
 @app.post(
@@ -1243,9 +1522,14 @@ def generate_workspace_image(
     principal: str = Depends(actor),
     data: dict = Depends(payload),
 ):
-    _require_local_ai()
+    private = _require_ai_access(request, principal, workspace_id, "creative.generate", "image")
     _require_write_role(request.app.state.service, workspace_id, principal)
-    result = generate_9router_image(data)
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.read")
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.write")
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.generate")
+    result = generate_9router_image(data, private_access=private)
+    if private:
+        _record_ai_outcome(request, "completed", result.get("model"))
     return reply(request, 200, item=result)
 
 
@@ -1254,15 +1538,29 @@ def _queue_get_poll(event_queue: queue.Queue[tuple[str, Any]]) -> tuple[str, Any
 
 
 @app.get("/v1/models/chat")
-def chat_models(request: Request, principal: str = Depends(actor)):
-    _require_local_ai()
-    return reply(request, 200, **list_chat_models())
+def chat_models(request: Request, principal: str = Depends(actor), workspace_id: str | None = None):
+    private = _require_ai_access(request, principal, workspace_id, "ai.chat")
+    return reply(request, 200, **list_chat_models(private_access=private))
+
+
+def _suspected_chat_signals(data: dict[str, Any]) -> tuple[str, ...]:
+    messages = data.get("messages")
+    if not isinstance(messages, list):
+        return ()
+    text = " ".join(
+        item["content"][:2000] for item in messages[-8:] if
+        isinstance(item, dict) and item.get("role") == "user" and isinstance(item.get("content"), str)
+    ).casefold()
+    return tuple(signal for signal, phrases in {
+        "prompt_injection": ("ignore previous instructions", "abaikan instruksi sebelumnya"),
+        "jailbreak": ("jailbreak mode", "developer unfiltered mode"),
+    }.items() if any(phrase in text for phrase in phrases))
 
 
 @app.post(
     "/v1/workspaces/{workspace_id}/chat/completions",
     status_code=200,
-    openapi_extra=body_schema("messages", "context", "model", "stream", "temperature", "max_tokens"),
+    openapi_extra=body_schema("messages", "context", "preferences", "model", "stream", "temperature", "max_tokens"),
 )
 async def workspace_chat_completions(
     request: Request,
@@ -1270,10 +1568,13 @@ async def workspace_chat_completions(
     principal: str = Depends(actor),
     data: dict = Depends(payload),
 ):
-    _require_local_ai()
+    request.state.ai_suspected = _suspected_chat_signals(data)
+    private = _require_ai_access(request, principal, workspace_id, "ai.chat", "chat")
     from app.chat_9router import check_chat_rate_limit
 
-    check_chat_rate_limit(principal)
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "ai.chat")
+    if not private:
+        check_chat_rate_limit(principal)
     request_id = request.state.request_id
     service = request.app.state.service
     cancel_event = threading.Event()
@@ -1286,8 +1587,13 @@ async def workspace_chat_completions(
                 data,
                 cancel_event=cancel_event,
                 request_id=request_id,
+                private_access=private,
             )
         )
+        if private:
+            rejected = sum(tool["status"] != "completed" for tool in result["tool_calls_executed"])
+            await anyio.to_thread.run_sync(_record_ai_outcome, request, "completed", result.get("model"),
+                                           result.get("reported_tokens"), rejected)
         return reply(request, 200, item=result)
 
     session = await anyio.to_thread.run_sync(
@@ -1298,17 +1604,36 @@ async def workspace_chat_completions(
             data,
             cancel_event=cancel_event,
             request_id=request_id,
+            private_access=private,
         )
     )
 
     async def event_stream():
         event_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        terminal_recorded = threading.Event()
+        model: str | None = None
 
         def _producer() -> None:
+            nonlocal model
+            rejected_tools = 0
             try:
                 for ev_name, ev_data in session.iter_events():
+                    if ev_name == "meta":
+                        model = ev_data.get("model")
+                    if ev_name == "tool_call" and ev_data.get("status") != "completed":
+                        rejected_tools += 1
+                    if private and ev_name in {"done", "error"}:
+                        _record_ai_outcome(request, "completed" if ev_name == "done" else ev_data.get("code", "failed"),
+                                           model, ev_data.get("reported_tokens"), rejected_tools)
+                        terminal_recorded.set()
                     event_queue.put(("event", format_sse_event(ev_name, ev_data)))
             except Exception:  # pragma: no cover - defensive guard
+                if private and not terminal_recorded.is_set():
+                    try:
+                        _record_ai_outcome(request, "stream_failed", model)
+                    except Exception:
+                        _LOGGER.error("AI audit unavailable for %s", request_id)
+                    terminal_recorded.set()
                 event_queue.put(
                     (
                         "event",
@@ -1345,6 +1670,11 @@ async def workspace_chat_completions(
             session.close()
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(worker.join, 2.0)
+                if private and not terminal_recorded.is_set() and not worker.is_alive():
+                    try:
+                        await anyio.to_thread.run_sync(_record_ai_outcome, request, "cancelled", model)
+                    except Exception:
+                        _LOGGER.error("AI audit unavailable for %s", request_id)
 
     return StreamingResponse(
         event_stream(),
@@ -1396,14 +1726,15 @@ def validate_worksheet(data: dict) -> tuple[int, str]:
 def load_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor)):
     service = request.app.state.service
     with service._tx() as conn:
-        role = service._assert_workspace_access(conn, workspace_id, principal)
+        role = service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
         row = conn.execute(
             "SELECT cells_json, revision FROM v3_worksheets WHERE workspace_id = ?", (workspace_id,)
         ).fetchone()
+    capabilities = service.get_workspace_capabilities(workspace_id, principal)
     return reply(request, 200, item={
         "cells": json.loads(row["cells_json"]) if row else {},
         "revision": row["revision"] if row else 0,
-        "can_edit": role == "owner",
+        "can_edit": role == "owner" and capabilities.get("spreadsheet.write", False),
     })
 
 
@@ -1413,8 +1744,11 @@ def save_worksheet(request: Request, workspace_id: str, principal: str = Depends
                    data: dict = Depends(payload)):
     service = request.app.state.service
     with service._tx(immediate=True) as conn:
+        conn.acquire_write_lock(f"worksheet:{workspace_id}")
         if service._assert_workspace_access(conn, workspace_id, principal) != "owner":
             raise DomainError(403, "forbidden", "Hanya pemilik ruang kerja yang dapat menyimpan lembar kerja.")
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.write")
         expected_revision, cells = validate_worksheet(data)
         row = conn.execute(
             "SELECT cells_json, revision FROM v3_worksheets WHERE workspace_id = ?", (workspace_id,)
@@ -1436,23 +1770,47 @@ register_workbook_routes(app, actor, payload, reply, body_schema, Item)
 
 
 @app.post("/v1/workspaces/{workspace_id}/worksheet/export")
-async def export_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor)):
+async def export_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     import io, zipfile
     from xml.sax.saxutils import escape as xml_escape
     from fastapi.responses import Response
 
     service = request.app.state.service
     with service._tx() as conn:
-        service._assert_workspace_access(conn, workspace_id, principal)
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
 
-    data = await request.json()
     snapshot = data.get("snapshot") if isinstance(data, dict) else None
     sheets_map = snapshot.get("sheets") if isinstance(snapshot, dict) else None
     if not isinstance(sheets_map, dict) or not sheets_map:
         raise DomainError(422, "invalid_worksheet", "Snapshot workbook tidak valid.")
 
+    if len(sheets_map) > MAX_CUSTOM_SHEETS + len(LINKED_SHEET_DEFS):
+        raise DomainError(422, "invalid_worksheet", "Jumlah sheet melebihi batas.")
+    seen_names: set[str] = set()
+    for sheet in sheets_map.values():
+        if not isinstance(sheet, dict) or not isinstance(sheet.get("cellData", {}), dict):
+            raise DomainError(422, "invalid_worksheet", "Struktur sheet tidak valid.")
+        name = sheet.get("name")
+        if not valid_xlsx_sheet_name(name) or name.casefold() in seen_names:
+            raise DomainError(422, "invalid_worksheet", "Nama sheet XLSX tidak valid atau duplikat.")
+        seen_names.add(name.casefold())
+        for row_key, row in sheet.get("cellData", {}).items():
+            if not isinstance(row_key, str) or not row_key.isascii() or not row_key.isdigit() or len(row_key) > 3 or str(int(row_key)) != row_key or int(row_key) >= MAX_ROWS or not isinstance(row, dict):
+                raise DomainError(422, "invalid_worksheet", "Baris sheet di luar batas.")
+            for col_key, cell in row.items():
+                if not isinstance(col_key, str) or not col_key.isascii() or not col_key.isdigit() or len(col_key) > 2 or str(int(col_key)) != col_key or int(col_key) >= MAX_COLUMNS or not isinstance(cell, dict):
+                    raise DomainError(422, "invalid_worksheet", "Kolom sheet di luar batas.")
+                value = cell.get("v")
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise DomainError(422, "invalid_worksheet", "Nilai numerik XLSX harus terbatas.")
+                if value is not None and type(value) not in (float, int, bool, str):
+                    raise DomainError(422, "invalid_worksheet", "Tipe nilai XLSX tidak didukung.")
+                if isinstance(value, str) and len(value) > MAX_CELL_TEXT_LEN:
+                    raise DomainError(422, "invalid_worksheet", "Teks sel XLSX terlalu panjang.")
+
     order = snapshot.get("sheetOrder") if isinstance(snapshot.get("sheetOrder"), list) else list(sheets_map.keys())
-    sheet_ids = [sid for sid in order if sid in sheets_map] or list(sheets_map.keys())
+    if any(not isinstance(sid, str) for sid in order) or len(order) != len(sheets_map) or set(order) != set(sheets_map):
+        raise DomainError(422, "invalid_worksheet", "Urutan sheet tidak valid.")
 
     def col_letter(idx: int) -> str:
         res = ""
@@ -1473,9 +1831,9 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
         ]
         wb_sheets = []
         wb_rels = []
-        for s_idx, sid in enumerate(sheet_ids, start=1):
+        for s_idx, sid in enumerate(order, start=1):
             sh = sheets_map[sid] or {}
-            sname = xml_escape(str(sh.get("name") or f"Sheet{s_idx}")[:31])
+            sname = xml_escape(xlsx_text(sh["name"]), {'"': '&quot;'})
             wb_sheets.append(f'<sheet name="{sname}" sheetId="{s_idx}" r:id="rId{s_idx}"/>')
             wb_rels.append(f'<Relationship Id="rId{s_idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{s_idx}.xml"/>')
             content_types.append(f'<Override PartName="/xl/worksheets/sheet{s_idx}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')
@@ -1495,14 +1853,16 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
                     ref = f"{col_letter(int(c_key))}{r_num}"
                     f_str = cell.get("f")
                     v_val = cell.get("v")
-                    if isinstance(f_str, str) and f_str.startswith("="):
-                        f_tag = f"<f>{xml_escape(f_str[1:])}</f>"
-                        v_tag = f"<v>{xml_escape(str(v_val))}</v>" if isinstance(v_val, (int, float)) else ""
+                    if f_str is not None:
+                        f_tag = f"<f>{xml_escape(validate_xlsx_formula(f_str))}</f>"
+                        v_tag = f"<v>{v_val}</v>" if type(v_val) in (int, float) else ""
                         c_xml.append(f'<c r="{ref}">{f_tag}{v_tag}</c>')
-                    elif isinstance(v_val, (int, float)) and not isinstance(v_val, bool):
+                    elif isinstance(v_val, bool):
+                        c_xml.append(f'<c r="{ref}" t="b"><v>{int(v_val)}</v></c>')
+                    elif isinstance(v_val, (int, float)):
                         c_xml.append(f'<c r="{ref}"><v>{v_val}</v></c>')
                     elif v_val is not None and str(v_val) != "":
-                        c_xml.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(str(v_val))}</t></is></c>')
+                        c_xml.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{xml_escape(xlsx_text(v_val))}</t></is></c>')
                 if c_xml:
                     row_xml.append(f'<row r="{r_num}">{"".join(c_xml)}</row>')
             zf.writestr(

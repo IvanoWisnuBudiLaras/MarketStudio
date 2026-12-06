@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Request
 
-from app.domain import DomainError
+from app.domain import DomainError, compute_price_simulation
 
 MAX_CUSTOM_SHEETS = 20
 MAX_ROWS = 500
@@ -33,7 +33,7 @@ DEFAULT_CUSTOM_SHEET_NAME = "Lembar Kustom"
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
 _WORKBOOK_KEYS = frozenset({"id", "name", "sheetOrder", "sheets", "styles"})
-_SHEET_KEYS = frozenset({"id", "name", "rowCount", "columnCount", "tabColor", "cellData"})
+_SHEET_KEYS = frozenset({"id", "name", "rowCount", "columnCount", "tabColor", "cellData", "hidden"})
 _CELL_KEYS = frozenset({"v", "t", "f", "s"})
 
 LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
@@ -91,7 +91,7 @@ LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "server_owned": True,
         "materialized": False,
-        "columns": ["Kode", "Produk", "Batch", "Kedaluwarsa", "Sisa", "Satuan", "Nilai Stok"],
+        "columns": ["Kode", "Produk", "Stok Akhir", "Satuan", "Nilai Stok Akhir (Rp)"],
     },
     {
         "id": "keuangan",
@@ -100,7 +100,19 @@ LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "server_owned": True,
         "materialized": False,
-        "columns": ["Tanggal", "Arah", "Kategori", "Referensi", "Nominal", "Saldo"],
+        "columns": ["Tanggal", "Arah", "Kategori", "Referensi", "Nominal (Rp)", "Arus Kas Bersih Harian (Rp)"],
+    },
+    {
+        "id": "hpp-costing", "name": "HPP - Costing", "kind": "linked", "read_only": True,
+        "server_owned": True, "materialized": False,
+        "columns": ["Sumber biaya", "Produk / Jasa", "Jumlah", "Satuan", "HPP per unit", "HPP penjualan aktual"],
+        "template_widths": [155, 210, 85, 100, 150, 185],
+    },
+    {
+        "id": "bep", "name": "BEP", "kind": "linked", "read_only": True,
+        "server_owned": True, "materialized": False,
+        "columns": ["Produk / Jasa", "Harga jual", "HPP estimasi", "Biaya tetap", "Kontribusi per unit", "Margin kontribusi", "BEP unit", "Omzet pada BEP unit"],
+        "template_widths": [210, 120, 130, 125, 155, 150, 100, 155],
     },
 )
 
@@ -291,7 +303,9 @@ def build_produk_jasa_projection(
         service_cost = item.get("service_cost_idr")
         unit_cost = item.get("unit_cost_idr")
 
-        if cost_source == "inventory_wa" and wa_unit_cost is not None:
+        if cost_source == "restricted":
+            hpp_cell = _text_cell("Akses dibatasi")
+        elif cost_source == "inventory_wa" and wa_unit_cost is not None:
             hpp_cell = _number_cell(int(wa_unit_cost))
         elif cost_source == "service_input" and service_cost is not None:
             hpp_cell = _text_cell(f"Estimasi jasa: {int(service_cost)}")
@@ -492,9 +506,110 @@ def build_penjualan_projection(
     return result
 
 
+def _period_projection(columns: list[str], rows: list[list[dict[str, Any]]], period: dict[str, Any]) -> dict[str, Any]:
+    visible = rows[:MAX_LINKED_DATA_ROWS]
+    truncated = len(visible) < len(rows)
+    return {
+        "materialized": True,
+        "period": period,
+        "rowCount": max(20, len(visible) + 1),
+        "columnCount": len(columns),
+        "cellData": {
+            str(index): {str(column): cell for column, cell in enumerate(row)}
+            for index, row in enumerate([[_text_cell(name) for name in columns], *visible])
+        },
+        "total_rows": len(rows),
+        "returned_rows": len(visible),
+        "max_rows": MAX_LINKED_DATA_ROWS,
+        "truncated": truncated,
+        **({"limit_notice": f"Menampilkan {len(visible)} dari {len(rows)} baris."} if truncated else {}),
+    }
+
+
+def _inventory_projection(report: dict[str, Any], columns: list[str]) -> dict[str, Any]:
+    items = sorted(report["ending_inventory"]["items"], key=lambda item: (item["name"], item["offering_id"]))
+    rows = [
+        [_text_cell(item["offering_id"]), _text_cell(item["name"]), _decimal_number_cell(item["qty_remaining"]),
+         _text_cell(item["unit"]), _int_or_unavailable_cell(item["value_idr"])]
+        for item in items
+    ]
+    return _period_projection(columns, rows, report["period"])
+
+
+def _finance_projection(report: dict[str, Any], columns: list[str]) -> dict[str, Any]:
+    period = report["period"]
+    movements = sorted(report["drill_down"]["cash_movements"], key=lambda item: (str(item["occurred_at"]), item["cash_id"]))
+    net = 0
+    rows = []
+    for item in movements:
+        incoming = item["direction"] == "in"
+        amount = int(item["amount_idr"])
+        net += amount if incoming else -amount
+        rows.append([
+            _text_cell(_format_local_timestamp(item["occurred_at"], period["timezone"])),
+            _text_cell("Masuk" if incoming else "Keluar"), _text_cell(item["reference_type"]),
+            _text_cell(item["reference_id"]), _number_cell(amount), _number_cell(net),
+        ])
+    return _period_projection(columns, rows, period)
+
+
+def _currency_cell(value: int | None) -> dict[str, Any]:
+    if value is None or abs(value) > 2**53 - 1:
+        return _text_cell("Belum tersedia")
+    return {**_number_cell(value), "s": {"n": {"pattern": '"Rp" #,##0'}}}
+
+
+def _costing_rows(offerings: list[dict[str, Any]], report: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    rows = [
+        [_text_cell({"inventory_wa": "Rata-rata tertimbang", "service_input": "Estimasi jasa", "hybrid": "Estimasi gabungan"}.get(item.get("cost_source"), "Estimasi")),
+         _text_cell(item["name"]), _number_cell(1), _text_cell(item["unit"]),
+         _currency_cell(item.get("unit_cost_idr")), _text_cell("Belum tersedia")]
+        for item in offerings if not item["is_archived"]
+    ]
+    rows.extend(
+        [_text_cell("Penjualan aktual"), _text_cell(line["offering_name"]), _decimal_number_cell(line.get("qty")),
+         _text_cell(line["unit"]), _text_cell("Belum tersedia"),
+         _currency_cell(line.get("cogs_idr") if line.get("cost_status") == "assessed" else None)]
+        for sale in report["drill_down"]["sales"] for line in sale.get("lines", [])
+    )
+    return rows
+
+
+def _bep_rows(offerings: list[dict[str, Any]], fixed_cost: int | None) -> list[list[dict[str, Any]]]:
+    rows = []
+    for item in offerings:
+        if item["is_archived"]:
+            continue
+        price = item["unit_price_idr"]
+        cost = item.get("unit_cost_idr")
+        result = compute_price_simulation(selling_price_idr=price, discount_percent=Decimal(0), unit_cost_idr=cost)
+        contribution = result["gross_delta_idr"]
+        margin = result["margin_percent"]
+        units = None
+        if fixed_cost is not None and contribution is not None and contribution > 0:
+            units = (fixed_cost + contribution - 1) // contribution
+        row = len(rows) + 2
+        unit_cell = _text_cell("Belum tersedia") if units is None else {
+            **_number_cell(units), "f": f"=ROUNDUP(D{row}/E{row},0)",
+        }
+        revenue_cell = _currency_cell(None if units is None else units * price)
+        if units is not None and revenue_cell["t"] == 2:
+            revenue_cell["f"] = f"=G{row}*B{row}"
+        rows.append([
+            _text_cell(item["name"]), _currency_cell(price), _currency_cell(cost), _currency_cell(fixed_cost),
+            _currency_cell(contribution),
+            _text_cell("Belum tersedia") if margin is None else {
+                **_number_cell(float(Decimal(margin) / 100)), "s": {"n": {"pattern": "0.00%"}},
+            },
+            unit_cell, revenue_cell,
+        ])
+    return rows
+
+
 def build_linked_sheets_metadata(
     ringkasan_report: dict[str, Any] | None = None,
     offerings: list[dict[str, Any]] | None = None,
+    fixed_cost_idr: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return fresh server-owned read-only descriptors for linked business sheets."""
     sheets: list[dict[str, Any]] = []
@@ -508,6 +623,14 @@ def build_linked_sheets_metadata(
             entry.update(build_pembelian_projection(ringkasan_report))
         elif item["id"] == "penjualan" and ringkasan_report is not None:
             entry.update(build_penjualan_projection(ringkasan_report))
+        elif item["id"] == "persediaan" and ringkasan_report is not None:
+            entry.update(_inventory_projection(ringkasan_report, entry["columns"]))
+        elif item["id"] == "keuangan" and ringkasan_report is not None:
+            entry.update(_finance_projection(ringkasan_report, entry["columns"]))
+        elif item["id"] == "hpp-costing" and ringkasan_report is not None and offerings is not None:
+            entry.update(_period_projection(entry["columns"], _costing_rows(offerings, ringkasan_report), ringkasan_report["period"]))
+        elif item["id"] == "bep" and ringkasan_report is not None and offerings is not None:
+            entry.update(_period_projection(entry["columns"], _bep_rows(offerings, fixed_cost_idr), ringkasan_report["period"]))
         sheets.append(entry)
     return sheets
 
@@ -583,6 +706,59 @@ def _validate_styles(raw_styles: Any) -> dict[str, Any]:
             raise _invalid_workbook("Ukuran style workbook melebihi batas.")
         normalized[key] = val
     return normalized
+
+
+# The exporter emits no external relationships or defined names. Limit formulas
+# opened by downstream spreadsheet applications to known local calculations.
+_XLSX_FUNCTIONS = frozenset("""
+ABS ACOS ACOSH AND ASIN ASINH ATAN ATAN2 ATANH AVERAGE AVERAGEIF AVERAGEIFS
+CEILING CEILING.MATH CHOOSE CONCAT CONCATENATE COS COSH COUNT COUNTA COUNTBLANK
+COUNTIF COUNTIFS DATE DATEDIF DATEVALUE DAY DAYS EDATE EOMONTH EVEN EXACT EXP
+FALSE FILTER FIND FLOOR FLOOR.MATH FV HLOOKUP IF IFERROR IFNA IFS INDEX INT
+IRR ISBLANK ISERROR ISNA ISNUMBER ISTEXT LEFT LEN LN LOG LOG10 LOWER MATCH
+MAX MAXIFS MEDIAN MID MIN MINIFS MOD MONTH MROUND NA NETWORKDAYS NOT NOW NPER
+NPV ODD OR PI PMT POWER PRODUCT PROPER PV RATE REPLACE REPT RIGHT ROUND
+ROUNDDOWN ROUNDUP SEARCH SIGN SIN SINH SORT SQRT STDEV STDEV.P STDEV.S
+SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH TAN TANH TEXT TEXTJOIN
+TIME TODAY TRANSPOSE TRIM TRUE TRUNC UNIQUE UPPER VALUE VLOOKUP WEEKDAY
+XLOOKUP XMATCH XOR YEAR
+""".split())
+_XLSX_LITERALS = re.compile(r""" "(?:""|[^"])*" | '(?:''|[^'])*' """, re.VERBOSE)
+_XLSX_FUNCTION_CALL = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(")
+_XLSX_INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_XLSX_INVALID_NAME = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
+
+
+def validate_xlsx_formula(formula: Any) -> str:
+    if not isinstance(formula, str) or not formula.startswith("=") or not 2 <= len(formula) <= MAX_CELL_TEXT_LEN:
+        raise _invalid_workbook("Rumus XLSX tidak valid.")
+    if _XLSX_INVALID_XML.search(formula):
+        raise _invalid_workbook("Rumus XLSX mengandung karakter yang tidak valid.")
+    tokens = _XLSX_LITERALS.sub(
+        lambda match: "!" if match[0].startswith("'") and not _XLSX_INVALID_NAME.search(match[0]) else
+        ("[" if match[0].startswith("'") else '""'),
+        formula[1:],
+    )
+    if re.search(r"[\[\]|\\']", tokens) or any(
+        name.upper() not in _XLSX_FUNCTIONS for name in _XLSX_FUNCTION_CALL.findall(tokens)
+    ):
+        raise _invalid_workbook("Ekspor XLSX memerlukan rumus lokal. Periksa fungsi dan referensi eksternal.")
+    return formula[1:]
+
+
+def xlsx_text(value: str) -> str:
+    # Escape Excel's literal escape marker before encoding XML control characters.
+    value = re.sub(r"_x[0-9A-Fa-f]{4}_", lambda match: "_x005F_" + match[0][1:], value)
+    return _XLSX_INVALID_XML.sub(lambda match: f"_x{ord(match[0]):04X}_", value)
+
+
+def valid_xlsx_sheet_name(name: Any) -> bool:
+    return (
+        isinstance(name, str) and 1 <= len(name) <= 31 and bool(name.strip())
+        and not name.startswith("'") and not name.endswith("'")
+        and not _XLSX_INVALID_XML.search(name) and not _XLSX_INVALID_NAME.search(name)
+        and name.casefold() != "history"
+    )
 
 
 def _validate_cell(cell: Any) -> dict[str, Any]:
@@ -719,6 +895,10 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
         if tab_color is not None and (not isinstance(tab_color, str) or not _HEX_COLOR_RE.match(tab_color)):
             raise _invalid_workbook(f"tabColor sheet '{sid}' harus berupa hex color.")
 
+        hidden = raw_sheet.get("hidden", 0)
+        if type(hidden) is not int or hidden not in (0, 1, 2):
+            raise _invalid_workbook(f"Visibility sheet '{sid}' tidak valid.")
+
         raw_cells = raw_sheet.get("cellData", {})
         if not isinstance(raw_cells, dict):
             raise _invalid_workbook(f"cellData sheet '{sid}' harus berupa object.")
@@ -749,6 +929,8 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
         }
         if tab_color is not None:
             sheet_entry["tabColor"] = tab_color
+        if hidden:
+            sheet_entry["hidden"] = hidden
         normalized_sheets[sid] = sheet_entry
 
     normalized_wb: dict[str, Any] = {
@@ -775,6 +957,49 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
     return revision, normalized_wb, encoded
 
 
+def save_custom_workbook(service: Any, workspace_id: str, principal: str, data: dict[str, Any]) -> int:
+    """Persist a validated custom workbook under the owner and revision guards."""
+    with service._tx(immediate=True) as conn:
+        conn.acquire_write_lock(f"workbook:{workspace_id}")
+        role = service._assert_workspace_access(conn, workspace_id, principal)
+        if role != "owner":
+            raise DomainError(
+                403,
+                "forbidden",
+                "Hanya pemilik ruang kerja yang dapat menyimpan workbook.",
+            )
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.write")
+        expected_revision, _, encoded = validate_workbook_payload(data)
+        row = conn.execute(
+            "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
+            (workspace_id,),
+        ).fetchone()
+        current_revision = int(row["revision"]) if row else 0
+        if row and row["workbook_json"] == encoded and expected_revision in (current_revision, current_revision - 1):
+            return current_revision
+        if current_revision != expected_revision:
+            raise DomainError(
+                409,
+                "workbook_conflict",
+                "Workbook telah berubah. Muat ulang sebelum menyimpan perubahan Anda.",
+            )
+        new_revision = current_revision + 1
+        now_utc = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO v3_workbooks (workspace_id, workbook_json, revision, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (workspace_id) DO UPDATE SET
+                workbook_json = excluded.workbook_json,
+                revision = excluded.revision,
+                updated_at = excluded.updated_at
+            """,
+            (workspace_id, encoded, new_revision, now_utc),
+        )
+    return new_revision
+
+
 def register_workbook_routes(
     app: FastAPI,
     actor_dep: Callable[..., str],
@@ -788,26 +1013,39 @@ def register_workbook_routes(
     @app.get("/v1/workspaces/{workspace_id}/workbook", response_model=item_model)
     def load_workbook(request: Request, workspace_id: str, principal: str = Depends(actor_dep)):
         service = request.app.state.service
-        date_param = parse_qs(request.url.query).get("date", [None])[0]
+        params = parse_qs(request.url.query)
+        date_param = params.get("date", [None])[0]
+        raw_fixed_cost = params.get("bep_fixed_cost_idr", [None])[0]
+        fixed_cost = None
+        if raw_fixed_cost is not None:
+            if not 1 <= len(raw_fixed_cost) <= 13 or not raw_fixed_cost.isascii() or not raw_fixed_cost.isdecimal() or int(raw_fixed_cost) > 10**12:
+                raise DomainError(422, "invalid_bep_fixed_cost", "Biaya tetap harus berupa rupiah bulat antara 0 dan 1 triliun.")
+            fixed_cost = int(raw_fixed_cost)
         with service._tx() as conn:
-            role = service._assert_workspace_access(conn, workspace_id, principal)
+            if service.backend == "postgres":
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            role = service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
             row = conn.execute(
                 "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
                 (workspace_id,),
             ).fetchone()
-        report = service.get_daily_report(workspace_id, principal, date_str=date_param)
-        offerings = service.list_offerings(workspace_id, principal)
+            capabilities = service.get_workspace_capabilities(workspace_id, principal, connection=conn)
+            report = service.get_daily_report(workspace_id, principal, date_str=date_param, connection=conn) if all(
+                capabilities.get(key) for key in ("finance.read", "inventory.read", "products.read")
+            ) else None
+            offerings = service.list_offerings(workspace_id, principal, connection=conn) if capabilities.get("products.read") else None
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0
+        linked_sheets = build_linked_sheets_metadata(report, offerings, fixed_cost)
         return reply_fn(
             request,
             200,
             item={
                 "workbook": workbook_data,
-                "linked_sheets": build_linked_sheets_metadata(report, offerings),
-                "linked_projections_status": "partial",
+                "linked_sheets": linked_sheets,
+                "linked_projections_status": "complete" if all(sheet["materialized"] for sheet in linked_sheets) else "partial",
                 "revision": revision,
-                "can_edit": role == "owner",
+                "can_edit": role == "owner" and capabilities.get("spreadsheet.write", False),
             },
         )
 
@@ -823,40 +1061,5 @@ def register_workbook_routes(
         data: dict = Depends(payload_dep),
     ):
         service = request.app.state.service
-        with service._tx(immediate=True) as conn:
-            conn.acquire_write_lock(f"workbook:{workspace_id}")
-            role = service._assert_workspace_access(conn, workspace_id, principal)
-            if role != "owner":
-                raise DomainError(
-                    403,
-                    "forbidden",
-                    "Hanya pemilik ruang kerja yang dapat menyimpan workbook.",
-                )
-            expected_revision, _, encoded = validate_workbook_payload(data)
-            row = conn.execute(
-                "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
-                (workspace_id,),
-            ).fetchone()
-            current_revision = int(row["revision"]) if row else 0
-            if row and row["workbook_json"] == encoded and expected_revision in (current_revision, current_revision - 1):
-                return reply_fn(request, 200, item={"revision": current_revision})
-            if current_revision != expected_revision:
-                raise DomainError(
-                    409,
-                    "workbook_conflict",
-                    "Workbook telah berubah. Muat ulang sebelum menyimpan perubahan Anda.",
-                )
-            new_revision = current_revision + 1
-            now_utc = datetime.now(timezone.utc).isoformat()
-            conn.execute(
-                """
-                INSERT INTO v3_workbooks (workspace_id, workbook_json, revision, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT (workspace_id) DO UPDATE SET
-                    workbook_json = excluded.workbook_json,
-                    revision = excluded.revision,
-                    updated_at = excluded.updated_at
-                """,
-                (workspace_id, encoded, new_revision, now_utc),
-            )
-        return reply_fn(request, 200, item={"revision": new_revision})
+        revision = save_custom_workbook(service, workspace_id, principal, data)
+        return reply_fn(request, 200, item={"revision": revision})

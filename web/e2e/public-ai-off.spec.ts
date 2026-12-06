@@ -70,7 +70,7 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
     await expect.poll(async () => (await fetch(`${upstream}/health`).catch(() => undefined))?.status).toBe(200);
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
 
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
     await expect(page.getByRole("button", { name: /Masuk dengan identitas pengembang/ })).toHaveCount(0);
 
@@ -96,11 +96,14 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
     await expect(page.getByRole("heading", { name: "AI Business Review" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Jalankan AI Review" })).toHaveCount(0);
 
-    // Intelligence Studio: defaults to non-AI Simulasi Harga & BEP; AI chat & AI Review are hidden
+    // Intelligence reports unavailable; non-AI simulation remains in Business Studio.
     await page.getByRole("button", { name: "Intelligence Studio" }).click();
     await expect(page.getByRole("heading", { name: "Asisten Chat Intelligence (Read-Only)" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "AI Business Review" })).toHaveCount(0);
     await expect(page.getByTestId("intelligence-split-workspace")).toHaveCount(0);
+    await expect(page.getByText("AI belum tersedia pada lingkungan ini.")).toBeVisible();
+    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
+    await page.getByRole("button", { name: "Simulasi Harga & BEP" }).click();
     await expect(page.getByRole("button", { name: "Hitung Simulasi" })).toBeVisible();
     await page.getByRole("button", { name: "Hitung Simulasi" }).click();
     await expect(page.getByText(/Mode Simulasi/)).toBeVisible();
@@ -108,6 +111,8 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
     // Creative Studio: CreativeImageStudio hidden, manual poster draft panel remains visible
     await page.getByRole("button", { name: "Creative Studio", exact: true }).click();
     await expect(page.getByTestId("creative-image-studio")).toHaveCount(0);
+    await expect(page.getByText("AI belum tersedia pada lingkungan ini.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buat caption AI" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Buat Draft Poster Promosi" })).toBeVisible();
 
     // Proxy blocks dev sessions and all AI routes (403)
@@ -119,6 +124,7 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
         [`/api/workspaces/${id}/ai-review/config`, { method: "GET" }],
         [`/api/workspaces/${id}/reports/daily/ai-review`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
         [`/api/workspaces/${id}/chat/completions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) }],
+        [`/api/workspaces/${id}/creative-drafts/caption`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
         [`/api/workspaces/${id}/images/generations`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: "kopi" }) }],
       ];
       const out = [];

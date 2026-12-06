@@ -138,7 +138,7 @@ class AIImageTest(unittest.TestCase):
                 configured_provider()
             self.assertEqual(disabled.exception.code, "image_provider_unavailable")
 
-    def test_validation_conflict_and_backend_guard(self):
+    def test_validation_and_cancel_conflict(self):
         asset_id = "img_" + uuid.uuid4().hex
         provider = StubImageProvider("valid")
         for bad_payload in (
@@ -158,12 +158,6 @@ class AIImageTest(unittest.TestCase):
             self.service.cancel_creative_image(self.workspace, self.actor, asset_id)
         self.assertEqual(cancel_conflict.exception.status_code, 409)
         self.assertEqual(cancel_conflict.exception.code, "image_cancel_conflict")
-
-        self.service.backend = "postgres"
-        with self.assertRaises(DomainError) as unavail:
-            self.service.require_poster_access(self.workspace, self.actor)
-        self.assertEqual(unavail.exception.status_code, 503)
-        self.assertEqual(unavail.exception.code, "poster_backend_unavailable")
 
     def test_https_image_provider_configuration_and_mock_gateway(self):
         env_valid = {

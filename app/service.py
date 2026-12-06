@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -40,6 +41,15 @@ from app.db import (
     db_transaction,
     resolve_db_config,
 )
+from app.private_demo import (
+    INVITE_PREFIX,
+    SESSION_DIGEST_PREFIX,
+    demo_account,
+    require_demo_access,
+    reset_token_key,
+    session_digest,
+)
+from app.policies import BASELINE_USER_CAPABILITIES, CAPABILITIES, effective_workspace_capability, is_workspace_role
 from app.domain import (
     DEFAULT_TAX_REASON,
     POLICY_VERSION,
@@ -316,6 +326,51 @@ class BaselineService:
             return self._registration_mode
         return resolve_registration_mode()
 
+    _RUNTIME_DEFAULTS = {
+        "maintenance": False, "registration": True, "private_ai": True,
+        "spreadsheet": True, "creative": True, "intelligence": True,
+    }
+    _CAPABILITY_SETTINGS = {"spreadsheet": "spreadsheet", "creative": "creative", "ai": "intelligence"}
+
+    def runtime_setting(self, key: str) -> bool:
+        with self._tx() as conn:
+            return self._runtime_setting_tx(conn, key)
+
+    def _runtime_setting_tx(self, conn: Any, key: str) -> bool:
+        row = conn.execute("SELECT enabled FROM runtime_settings WHERE key = ?", (key,)).fetchone()
+        return bool(row["enabled"]) if row else self._RUNTIME_DEFAULTS[key]
+
+    def get_runtime_settings(self, principal: str) -> dict[str, bool]:
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, principal)
+            return {**self._RUNTIME_DEFAULTS, **{
+                row["key"]: bool(row["enabled"]) for row in conn.execute("SELECT key, enabled FROM runtime_settings").fetchall()
+            }}
+
+    def update_runtime_setting(self, principal: str, data: dict[str, Any], request_id: str) -> dict[str, Any]:
+        key, enabled, reason = (data.get(name) for name in ("key", "enabled", "reason"))
+        if (
+            set(data) != {"key", "enabled", "reason", "confirmed"} or data["confirmed"] is not True
+            or not isinstance(key, str) or key not in self._RUNTIME_DEFAULTS or type(enabled) is not bool
+            or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 300
+        ):
+            raise DomainError(422, "invalid_setting", "Pilih pengaturan, isi alasan, dan konfirmasi perubahan.")
+        with self._tx(immediate=True) as conn:
+            self._assert_super_admin_tx(conn, principal)
+            conn.acquire_write_lock(f"settings:{key}")
+            previous = self._runtime_setting_tx(conn, key)
+            conn.execute(
+                "INSERT INTO runtime_settings (key, enabled) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET enabled = excluded.enabled",
+                (key, int(enabled)),
+            )
+            change = {"key": key, "previous": previous, "enabled": enabled, "reason": reason.strip(), "request_id": request_id}
+            _record_audit(conn, "system", principal, "system.setting_updated", "setting", key, change)
+            return change
+
+    def require_available_for_write(self) -> None:
+        if self.runtime_setting("maintenance"):
+            raise DomainError(503, "maintenance_mode", "MarketStudio sementara dalam mode baca-saja.")
+
     def _can_access_unverified(self, conn: Any, user_id: str) -> bool:
         if self._active_registration_mode() != "trial":
             return False
@@ -360,10 +415,10 @@ class BaselineService:
             raise DomainError(401, "unauthenticated", "Session token wajib disertakan.")
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT actor_id, revoked_at, created_at FROM sessions WHERE token = ?",
-                (token,),
+                "SELECT token, actor_id, revoked_at, created_at FROM sessions WHERE token IN (?, ?)",
+                (token, session_digest(token)),
             ).fetchone()
-            if not row or row["revoked_at"] is not None:
+            if token.startswith(SESSION_DIGEST_PREFIX) or not row or row["revoked_at"] is not None:
                 raise DomainError(401, "unauthenticated", "Session tidak valid atau telah dicabut.")
             if row["created_at"]:
                 created_ts = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
@@ -381,52 +436,87 @@ class BaselineService:
                 ).fetchone()
                 if not user or user["status"] != "active" or (not bool(user["is_email_verified"]) and not self._can_access_unverified(conn, actor_id)):
                     raise DomainError(401, "unauthenticated", "Session tidak valid atau akun belum terverifikasi.")
+                if self.backend == "postgres":
+                    demo = demo_account(conn, actor_id)
+                    require_demo_access(demo, status_code=401)
+                    if demo:
+                        activity_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+                        conn.execute("""
+                            UPDATE sessions SET demo_last_activity = ?
+                            WHERE token = ? AND demo_session_id IS NOT NULL AND revoked_at IS NULL
+                                AND demo_last_activity <= ?
+                        """, (_utc_now(), row["token"], activity_cutoff))
             return actor_id
+
+    def require_admin_mfa(self, token: str | None, principal: str) -> None:
+        from app.admin_auth import admin_totp_secret
+
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, principal)
+            row = conn.execute(
+                "SELECT admin_mfa_verified_at FROM sessions WHERE token = ? AND actor_id = ? AND revoked_at IS NULL",
+                (token, principal),
+            ).fetchone()
+        if admin_totp_secret() and row and row["admin_mfa_verified_at"]:
+            verified = datetime.fromisoformat(str(row["admin_mfa_verified_at"]))
+            if timedelta() <= datetime.now(timezone.utc) - verified <= timedelta(hours=8):
+                return
+        raise DomainError(401, "admin_mfa_required", "Masuk kembali dengan kode authenticator administrator.")
 
     def revoke_session(self, token: str) -> None:
         """Revoke active session token."""
-        if not token:
+        if not token or token.startswith(SESSION_DIGEST_PREFIX):
             return
         with self._tx(immediate=True) as conn:
             conn.execute(
-                "UPDATE sessions SET revoked_at = ? WHERE token = ? AND revoked_at IS NULL",
-                (_utc_now(), token),
+                "UPDATE sessions SET revoked_at = ? WHERE token IN (?, ?) AND revoked_at IS NULL",
+                (_utc_now(), token, session_digest(token)),
             )
 
-    def _check_rate_limit(self, conn: Any, key: str, max_attempts: int = 5, window_seconds: int = 300, block_seconds: int = 900) -> None:
+    def _update_rate_limit(
+        self, conn: Any, key: str, max_attempts: int, window_seconds: int, block_seconds: int,
+    ) -> DomainError | None:
         conn.acquire_write_lock(f"rate:{key}")
-        now_dt = datetime.now(timezone.utc)
-        now_str = now_dt.isoformat()
-        row = conn.execute("SELECT attempt_count, last_attempt_at, blocked_until FROM auth_rate_limits WHERE key = ?", (key,)).fetchone()
+        now = datetime.now(timezone.utc)
+        row = conn.execute(
+            "SELECT attempt_count, last_attempt_at, blocked_until FROM auth_rate_limits WHERE key = ?", (key,),
+        ).fetchone()
+        count = 1
         if row:
             if row["blocked_until"]:
-                blocked_until_dt = datetime.fromisoformat(row["blocked_until"].replace("Z", "+00:00"))
-                if now_dt < blocked_until_dt:
-                    diff_seconds = int((blocked_until_dt - now_dt).total_seconds())
-                    raise DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Silakan coba lagi dalam {diff_seconds} detik.")
-            last_dt = datetime.fromisoformat(row["last_attempt_at"].replace("Z", "+00:00"))
-            if (now_dt - last_dt).total_seconds() > window_seconds:
-                conn.execute(
-                    "UPDATE auth_rate_limits SET attempt_count = 1, last_attempt_at = ?, blocked_until = NULL WHERE key = ?",
-                    (now_str, key),
-                )
+                until = datetime.fromisoformat(row["blocked_until"])
+                if now < until:
+                    seconds = int((until - now).total_seconds()) + 1
+                    return DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Coba lagi dalam {seconds} detik.")
+            elif now - datetime.fromisoformat(row["last_attempt_at"]) < timedelta(seconds=window_seconds):
+                count = int(row["attempt_count"]) + 1
+
+        blocked = count >= max_attempts
+        until = (now + timedelta(seconds=block_seconds)).isoformat() if blocked else None
+        conn.execute(
+            """INSERT INTO auth_rate_limits (key, attempt_count, last_attempt_at, blocked_until) VALUES (?, ?, ?, ?)
+               ON CONFLICT (key) DO UPDATE SET attempt_count = excluded.attempt_count,
+                   last_attempt_at = excluded.last_attempt_at, blocked_until = excluded.blocked_until""",
+            (key, count, now.isoformat(), until),
+        )
+        if blocked:
+            return DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Coba lagi dalam {block_seconds} detik.")
+        return None
+
+    def _enforce_rate_limits(self, *limits: tuple[str, int, int, int]) -> None:
+        with self._tx(immediate=True) as conn:
+            for limit in limits:
+                error = self._update_rate_limit(conn, *limit)
+                if error is not None:
+                    break
             else:
-                new_count = int(row["attempt_count"]) + 1
-                blocked_until = (now_dt + timedelta(seconds=block_seconds)).isoformat() if new_count >= max_attempts else None
-                conn.execute(
-                    "UPDATE auth_rate_limits SET attempt_count = ?, last_attempt_at = ?, blocked_until = ? WHERE key = ?",
-                    (new_count, now_str, blocked_until, key),
-                )
-                if new_count >= max_attempts:
-                    raise DomainError(429, "rate_limited", f"Terlalu banyak percobaan. Akun terkunci sementara selama {block_seconds // 60} menit.")
-        else:
-            conn.execute(
-                "INSERT INTO auth_rate_limits (key, attempt_count, last_attempt_at, blocked_until) VALUES (?, 1, ?, NULL)",
-                (key, now_str),
-            )
+                return
+        # Commit the decision before returning a denial to the caller.
+        raise error
 
     def _clear_rate_limit(self, conn: Any, key: str) -> None:
-        conn.execute("DELETE FROM auth_rate_limits WHERE key = ?", (key,))
+        conn.acquire_write_lock(f"rate:{key}")
+        conn.execute("DELETE FROM auth_rate_limits WHERE key = ? AND blocked_until IS NULL", (key,))
 
     def register_user(
         self,
@@ -435,7 +525,7 @@ class BaselineService:
         trial_client: str = "local",
     ) -> dict[str, Any]:
         """Register a user, with an optional NPWP."""
-        if self._active_registration_mode() == "closed":
+        if self._active_registration_mode() == "closed" or not self.runtime_setting("registration"):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -496,6 +586,9 @@ class BaselineService:
                 """,
                 (user_id, full_name, email, password_hash, now, now),
             )
+            from app.policies import BASELINE_USER_CAPABILITIES
+            for capability in BASELINE_USER_CAPABILITIES:
+                conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (user_id, capability, True))
 
             if npwp_digest is not None:
                 conn.execute(
@@ -553,6 +646,7 @@ class BaselineService:
         password: str,
         workspace_name: str | None = None,
         business_type: str = "hybrid",
+        demo_slot: int | None = None,
     ) -> dict[str, Any]:
         """Provision a verified active admin user via server-side CLI without SMTP or public auto-verification."""
         clean_name, npwp_digits, npwp_masked, clean_email, valid_password = validate_registration_input(
@@ -585,6 +679,9 @@ class BaselineService:
                 """,
                 (user_id, clean_name, clean_email, password_hash, now, now),
             )
+            from app.policies import BASELINE_USER_CAPABILITIES
+            for capability in BASELINE_USER_CAPABILITIES:
+                conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled) VALUES (?, ?, ?)", (user_id, capability, True))
             if npwp_digest is not None:
                 conn.execute(
                     """
@@ -593,6 +690,8 @@ class BaselineService:
                     """,
                     (f"tax_{uuid.uuid4().hex[:12]}", user_id, npwp_masked, npwp_encrypted, npwp_digest, now),
                 )
+            if demo_slot is not None:
+                conn.execute("INSERT INTO private_demo_accounts (slot, user_id) VALUES (?, ?)", (demo_slot, user_id))
             _record_audit(
                 conn,
                 "system",
@@ -600,7 +699,7 @@ class BaselineService:
                 "auth.admin_provisioned",
                 "user",
                 user_id,
-                {"email": clean_email, "npwp_masked": npwp_masked},
+                {"email": clean_email, "npwp_masked": npwp_masked} if demo_slot is None else {},
             )
 
         workspace_info: dict[str, Any] | None = None
@@ -622,7 +721,7 @@ class BaselineService:
 
     def verify_email(self, token: str) -> dict[str, Any]:
         """Verify email using single-use time-bound verification token."""
-        if self._active_registration_mode() == "closed":
+        if self._active_registration_mode() == "closed" or not self.runtime_setting("registration"):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -633,12 +732,13 @@ class BaselineService:
         clean_token = token.strip()
 
         with self._tx(immediate=True) as conn:
+            lock = " FOR UPDATE" if self.backend == "postgres" else ""
             row = conn.execute(
                 """
                 SELECT token, user_id, email, expires_at, consumed_at
                 FROM email_verification_tokens
                 WHERE token = ?
-                """,
+                """ + lock,
                 (clean_token,),
             ).fetchone()
             if not row:
@@ -648,7 +748,7 @@ class BaselineService:
 
             now_dt = datetime.now(timezone.utc)
             expires_dt = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
-            if now_dt > expires_dt:
+            if now_dt >= expires_dt:
                 raise DomainError(410, "token_expired", "Token verifikasi telah kedaluwarsa. Silakan minta token baru.")
 
             now = _utc_now()
@@ -672,20 +772,25 @@ class BaselineService:
                 "session_token": session_token,
             }
 
-    def login_user(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def login_user(
+        self, payload: dict[str, Any], *, connection: tuple[str | None, str | None] = (None, None),
+    ) -> dict[str, Any]:
         """Authenticate user via email and password with rate-limiting."""
         email_raw = payload.get("email")
         password_raw = payload.get("password")
         if not isinstance(email_raw, str) or not email_raw.strip() or not isinstance(password_raw, str) or not password_raw:
             raise DomainError(422, "validation_error", "Email dan password wajib diisi.")
         email = email_raw.strip().lower()
+        if len(email) > 254:
+            raise DomainError(422, "validation_error", "Alamat email terlalu panjang.")
 
         rate_key = f"login:{email}"
-        with self._tx(immediate=True) as rl_conn:
-            self._check_rate_limit(rl_conn, rate_key, max_attempts=5, window_seconds=300, block_seconds=900)
+        self._enforce_rate_limits((rate_key, 5, 300, 900))
 
         with self._tx(immediate=True) as conn:
-            user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            # Serialize authentication with a password reset updating the same user row.
+            lock = " FOR UPDATE" if self.backend == "postgres" else ""
+            user = conn.execute("SELECT * FROM users WHERE email = ?" + lock, (email,)).fetchone()
             if not user or not _verify_password(password_raw, user["password_hash"]):
                 raise DomainError(401, "invalid_credentials", "Email atau password salah.")
 
@@ -699,30 +804,58 @@ class BaselineService:
                     "Email belum diverifikasi. Periksa kotak masuk Anda untuk kode verifikasi.",
                 )
 
-            self._clear_rate_limit(conn, rate_key)
-
             user_id = str(user["user_id"])
+            demo = demo_account(conn, user_id) if self.backend == "postgres" else None
+            require_demo_access(demo)
+            mfa_verified_at = None
+            if _is_production_env() and conn.execute(
+                "SELECT 1 FROM user_security_roles WHERE user_id = ? AND global_role = 'SUPER_ADMIN'", (user_id,),
+            ).fetchone():
+                from app.admin_auth import verified_counter
+
+                counter = verified_counter(payload.get("totp_code"))
+                key = f"admin_mfa:{user_id}"
+                conn.acquire_write_lock(key)
+                previous = conn.execute("SELECT attempt_count FROM auth_rate_limits WHERE key = ?", (key,)).fetchone()
+                if previous and counter <= previous["attempt_count"]:
+                    raise DomainError(403, "admin_mfa_required", "Gunakan kode authenticator baru.")
+                mfa_verified_at = _utc_now()
+                conn.execute(
+                    """INSERT INTO auth_rate_limits (key, attempt_count, last_attempt_at) VALUES (?, ?, ?)
+                       ON CONFLICT (key) DO UPDATE SET attempt_count = excluded.attempt_count, last_attempt_at = excluded.last_attempt_at""",
+                    (key, counter, mfa_verified_at),
+                )
+            self._clear_rate_limit(conn, rate_key)
             token = f"sess_{uuid.uuid4().hex}"
             now = _utc_now()
+            stored_token = session_digest(token) if demo else token
             conn.execute(
-                "INSERT INTO sessions (token, actor_id, created_at, revoked_at) VALUES (?, ?, ?, NULL)",
-                (token, user_id, now),
+                "INSERT INTO sessions (token, actor_id, created_at, revoked_at, admin_mfa_verified_at) VALUES (?, ?, ?, NULL, ?)",
+                (stored_token, user_id, now, mfa_verified_at),
             )
+
+            if demo:
+                conn.execute("""
+                    UPDATE sessions SET demo_session_id = ?, demo_ip = ?, demo_user_agent = ?, demo_last_activity = ?
+                    WHERE token = ?
+                """, (uuid.uuid4().hex, *connection, now, stored_token))
 
             # Get user tax identity masked
             tax = conn.execute("SELECT npwp_masked FROM tax_identities WHERE user_id = ?", (user_id,)).fetchone()
 
             # Check if user has an existing workspace
-            ws_membership = conn.execute(
+            memberships = conn.execute(
                 """
                 SELECT w.workspace_id, w.name, w.business_type, m.role
                 FROM workspace_memberships m
                 JOIN workspaces w ON w.workspace_id = m.workspace_id
                 WHERE m.actor_id = ? AND m.revoked_at IS NULL
-                LIMIT 1
+                ORDER BY w.created_at ASC, w.workspace_id ASC
                 """,
                 (user_id,),
-            ).fetchone()
+            ).fetchall()
+            ws_membership = next((row for row in memberships if is_workspace_role(row["role"])
+                                  and (not demo or row["workspace_id"] == demo["workspace_id"])), None)
 
             workspace_info = None
             if ws_membership:
@@ -747,7 +880,7 @@ class BaselineService:
 
     def request_password_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Request a password reset token. Anti-enumeration: returns identical message even if email not found."""
-        if self._active_registration_mode() == "closed":
+        if self._active_registration_mode() == "closed" or not self.runtime_setting("registration"):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -762,27 +895,24 @@ class BaselineService:
         if not isinstance(email_raw, str) or not email_raw.strip():
             raise DomainError(422, "validation_error", "Email wajib diisi.", {"email": "Email wajib diisi."})
         email = email_raw.strip().lower()
+        if len(email) > 254:
+            raise DomainError(422, "validation_error", "Alamat email terlalu panjang.")
+        self._enforce_rate_limits((f"password_reset:account:{email}", 4, 300, 900), ("password_reset:global", 31, 60, 60))
 
         with self._tx(immediate=True) as conn:
             user = conn.execute("SELECT user_id, full_name FROM users WHERE email = ? AND status = 'active'", (email,)).fetchone()
             token = None
-            if user:
-                user_id = str(user["user_id"])
+            if user and not (self.backend == "postgres" and demo_account(conn, user["user_id"])):
                 token = secrets.token_urlsafe(32)
                 now = _utc_now()
                 expires_at = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-                conn.execute(
-                    """
+                conn.execute("""
                     INSERT INTO password_reset_tokens (token, user_id, expires_at, consumed_at, created_at)
                     VALUES (?, ?, ?, NULL, ?)
-                    """,
-                    (token, user_id, expires_at, now),
-                )
+                """, (token, user["user_id"], expires_at, now))
                 if smtp_cfg is not None:
                     subject, text_body = build_password_reset_email(
-                        full_name=str(user["full_name"]),
-                        token=token,
-                        app_base_url=smtp_cfg.app_base_url,
+                        full_name=str(user["full_name"]), token=token, app_base_url=smtp_cfg.app_base_url,
                     )
                     send_auth_email(smtp_cfg, to_email=email, subject=subject, text_body=text_body)
             expose_test_token = (
@@ -795,9 +925,9 @@ class BaselineService:
                 **({"reset_token": token} if expose_test_token else {}),
             }
 
-    def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def reset_password(self, payload: dict[str, Any], *, demo_invitation: bool = False) -> dict[str, Any]:
         """Reset password using valid reset token."""
-        if self._active_registration_mode() == "closed":
+        if not demo_invitation and (self._active_registration_mode() == "closed" or not self.runtime_setting("registration")):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -807,17 +937,37 @@ class BaselineService:
         password_raw = payload.get("new_password", payload.get("password"))
         if not isinstance(token_raw, str) or not token_raw.strip():
             raise DomainError(422, "validation_error", "Token reset password wajib diisi.")
-        clean_token = token_raw.strip()
+        invitation_token = token_raw.strip()
+        if invitation_token.startswith(INVITE_PREFIX) != demo_invitation or (demo_invitation and self.backend != "postgres"):
+            raise DomainError(404, "token_not_found", "Token reset password tidak valid atau tidak ditemukan.")
+        if demo_invitation:
+            self._enforce_rate_limits(("demo_invite:global", 40, 60, 60))
+        clean_token = reset_token_key(invitation_token)
         new_password = validate_password_strength(password_raw)
         new_hash = _hash_password(new_password)
 
         with self._tx(immediate=True) as conn:
+            lock = " FOR UPDATE" if self.backend == "postgres" else ""
+            if self.backend == "postgres":
+                # Take the user lock before the token lock, as demo reassignments do.
+                owner = conn.execute("""
+                    SELECT u.user_id, u.status FROM users u
+                    JOIN password_reset_tokens t ON t.user_id = u.user_id
+                    WHERE t.token = ? FOR UPDATE OF u
+                """, (clean_token,)).fetchone()
+                if owner:
+                    demo = demo_account(conn, owner["user_id"])
+                    if bool(demo) != demo_invitation:
+                        raise DomainError(404, "token_not_found", "Token reset password tidak valid atau tidak ditemukan.")
+                    require_demo_access(demo)
+                    if demo and owner["status"] != "active":
+                        raise DomainError(403, "account_suspended", "Akun Anda telah dinonaktifkan.")
             row = conn.execute(
                 """
                 SELECT token, user_id, expires_at, consumed_at
                 FROM password_reset_tokens
                 WHERE token = ?
-                """,
+                """ + lock,
                 (clean_token,),
             ).fetchone()
             if not row:
@@ -827,7 +977,7 @@ class BaselineService:
 
             now_dt = datetime.now(timezone.utc)
             expires_dt = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
-            if now_dt > expires_dt:
+            if now_dt >= expires_dt:
                 raise DomainError(410, "token_expired", "Token reset password telah kedaluwarsa.")
 
             now = _utc_now()
@@ -857,6 +1007,7 @@ class BaselineService:
                 (user_id,),
             ).fetchall()
 
+            demo = demo_account(conn, user_id) if self.backend == "postgres" else None
             return {
                 "user_id": user["user_id"],
                 "full_name": user["full_name"],
@@ -867,7 +1018,8 @@ class BaselineService:
                     "validation_status": tax["validation_status"] if tax else None,
                     "issuing_country": tax["issuing_country"] if tax else "ID",
                 } if tax else None,
-                "workspaces": [_row_to_workspace(w) for w in workspaces],
+                "workspaces": [_row_to_workspace(w) for w in workspaces if is_workspace_role(w["role"])
+                               and (not demo or w["workspace_id"] == demo["workspace_id"])],
             }
 
     def complete_business_onboarding(
@@ -875,12 +1027,17 @@ class BaselineService:
         user_id: str,
         payload: dict[str, Any],
         post_insert_hook: Callable[[Any, dict[str, Any]], None] | None = None,
+        *,
+        private_demo: bool = False,
     ) -> dict[str, Any]:
         """Onboard business workspace bound to user (One Account, One Business)."""
         b_name, b_category, b_type, country, currency = validate_business_onboarding_input(payload)
 
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"onboarding:{user_id}")
+            demo = demo_account(conn, user_id) if self.backend == "postgres" else None
+            if bool(demo) != private_demo:
+                raise DomainError(403, "demo_workspace_restricted", "Workspace demo ditetapkan saat provisioning.")
             user = conn.execute("SELECT user_id, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
             if not user:
                 raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
@@ -918,6 +1075,9 @@ class BaselineService:
                 (workspace_id, user_id, created_at),
             )
 
+            if demo:
+                conn.execute("UPDATE workspaces SET is_demo = ? WHERE workspace_id = ?", (True, workspace_id))
+                conn.execute("UPDATE private_demo_accounts SET workspace_id = ? WHERE user_id = ?", (workspace_id, user_id))
             result = {
                 "workspace_id": workspace_id,
                 "name": b_name,
@@ -926,7 +1086,7 @@ class BaselineService:
                 "country": country,
                 "currency": currency,
                 "timezone": "Asia/Jakarta",
-                "is_demo": False,
+                "is_demo": bool(demo),
                 "created_at": created_at,
             }
             if post_insert_hook is not None:
@@ -986,7 +1146,7 @@ class BaselineService:
                 """,
                 (workspace_id, actor_id),
             ).fetchone()
-            if not row or row["revoked_at"] is not None:
+            if not row or row["revoked_at"] is not None or not is_workspace_role(row["role"]):
                 return None
             return str(row["role"])
 
@@ -1002,14 +1162,16 @@ class BaselineService:
         with self._tx() as conn:
             rows = conn.execute(
                 """
-                SELECT w.* FROM workspaces w
+                SELECT w.*, m.role AS membership_role FROM workspaces w
                 JOIN workspace_memberships m ON m.workspace_id = w.workspace_id
                 WHERE m.actor_id = ? AND m.revoked_at IS NULL
                 ORDER BY w.created_at ASC
                 """,
                 (actor_id,),
             ).fetchall()
-            return [_row_to_workspace(r) for r in rows]
+            demo = demo_account(conn, actor_id) if self.backend == "postgres" else None
+            return [_row_to_workspace(r) for r in rows if is_workspace_role(r["membership_role"])
+                    and (not demo or r["workspace_id"] == demo["workspace_id"])]
 
     def create_workspace(
         self,
@@ -1022,6 +1184,8 @@ class BaselineService:
 
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"principal:{actor}")
+            if self.backend == "postgres" and demo_account(conn, actor):
+                raise DomainError(403, "demo_workspace_restricted", "Akun demo hanya dapat memakai workspace demo sendiri.")
             if idempotency_key:
                 existing = conn.execute(
                     """
@@ -1035,10 +1199,10 @@ class BaselineService:
                     replayed = json.loads(existing["response_body"])
                     ws_id = replayed["workspace_id"]
                     mem = conn.execute(
-                        "SELECT revoked_at FROM workspace_memberships WHERE workspace_id = ? AND actor_id = ?",
+                        "SELECT role, revoked_at FROM workspace_memberships WHERE workspace_id = ? AND actor_id = ?",
                         (ws_id, actor),
                     ).fetchone()
-                    if not mem or mem["revoked_at"] is not None:
+                    if not mem or mem["revoked_at"] is not None or not is_workspace_role(mem["role"]):
                         raise DomainError(403, "forbidden_workspace", "Keanggotaan workspace telah dicabut.")
                     if existing["request_hash"] != req_hash:
                         raise DomainError(
@@ -1087,6 +1251,304 @@ class BaselineService:
                 )
             return 201, result
 
+    def _workspace_grants_tx(self, conn: Any, user_id: str | None) -> dict[str, bool]:
+        if user_id and not user_id.startswith("usr_") and not _is_production_env():
+            return dict.fromkeys(BASELINE_USER_CAPABILITIES, True)
+        rows = conn.execute(
+            "SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user_id,),
+        ).fetchall()
+        return {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
+
+    def get_workspace_capabilities(self, workspace_id: str, user_id: str, *, connection: Any = None) -> dict[str, bool]:
+        with (self._tx() if connection is None else nullcontext(connection)) as conn:
+            role = self._assert_workspace_access(conn, workspace_id, user_id)
+            grants = self._workspace_grants_tx(conn, user_id)
+            feature_settings = {row["key"]: bool(row["enabled"]) for row in conn.execute(
+                "SELECT key, enabled FROM runtime_settings WHERE key IN ('spreadsheet', 'creative', 'intelligence')",
+            ).fetchall()}
+            return {
+                capability: effective_workspace_capability(role, capability, grants)
+                and feature_settings.get(self._CAPABILITY_SETTINGS.get(capability.split(".")[0], ""), True)
+                for capability in CAPABILITIES
+            }
+
+    def require_workspace_capability(
+        self, workspace_id: str, user_id: str, capability: str, *, private_ai: bool = False,
+    ) -> None:
+        with self._tx() as conn:
+            self._assert_workspace_capability_tx(conn, workspace_id, user_id, capability)
+            if private_ai and not self._runtime_setting_tx(conn, "private_ai"):
+                raise DomainError(403, "ai_public_disabled", "Akses AI privat dinonaktifkan.")
+
+    def _assert_workspace_capability_tx(self, conn: Any, workspace_id: str, user_id: str | None, capability: str) -> str:
+        role = self._assert_workspace_access(conn, workspace_id, user_id)
+        if capability in {"products.write", "transactions.create", "inventory.write"} and not is_transaction_write_permitted(role):
+            message = "Akses ditolak: role ini tidak memiliki izin untuk mencatat transaksi." if capability == "transactions.create" else "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan."
+            raise DomainError(403, "forbidden", message)
+        grants = self._workspace_grants_tx(conn, user_id)
+        setting = self._CAPABILITY_SETTINGS.get(capability.split(".")[0])
+        if not effective_workspace_capability(role, capability, grants) or (setting and not self._runtime_setting_tx(conn, setting)):
+            raise DomainError(403, "feature_forbidden", "Fitur tidak diizinkan untuk akun ini.")
+        return role
+
+    def admit_private_ai(self, workspace_id: str, principal: str, capability: str, operation: str) -> None:
+        self.require_workspace_capability(workspace_id, principal, capability)
+        account_limit, global_limit = {
+            "chat": (7, 25), "image": (3, 9), "caption": (4, 13), "review": (4, 13),
+        }[operation]
+        self._enforce_rate_limits(
+            (f"private_ai:{operation}:{principal}", account_limit, 60, 60),
+            (f"private_ai:{operation}:global", global_limit, 60, 60),
+        )
+
+    def record_private_ai_event(
+        self, workspace_id: str, principal: str, request_id: str, operation: str, outcome: str,
+        latency_ms: int | None = None, model: str | None = None, reported_tokens: int | None = None,
+        rejected_tools: int = 0, suspected: tuple[str, ...] = (),
+    ) -> None:
+        with self._tx(immediate=True) as conn:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+            conn.execute("DELETE FROM audit_events WHERE action = 'ai.private_request' AND created_at < ?", (cutoff,))
+            blocked = outcome in {"ai_consent_required", "rate_limited", "feature_forbidden", "forbidden", "not_found", "ai_public_disabled"}
+            _record_audit(conn, workspace_id, principal, "ai.private_request", "ai_request", request_id, {
+                "request_id": request_id, "operation": operation, "outcome": outcome,
+                "classification": "blocked" if blocked or rejected_tools else "suspected" if suspected else "confirmed",
+                "severity": "info" if not suspected and not rejected_tools and outcome in {"completed", "cancelled"} else "warning",
+                "latency_ms": latency_ms, "model": model, "reported_tokens": reported_tokens,
+                "rejected_tools": rejected_tools, "suspected": suspected,
+            })
+
+    def get_global_role(self, user_id: str) -> str:
+        """Return the stored security role; accounts without an override remain USER."""
+        if not isinstance(user_id, str) or not user_id.startswith("usr_"):
+            return "USER"
+        with self._tx() as conn:
+            row = conn.execute("SELECT global_role FROM user_security_roles WHERE user_id = ?", (user_id,)).fetchone()
+        return str(row["global_role"]) if row else "USER"
+
+    @staticmethod
+    def _assert_super_admin_tx(conn: Any, user_id: str) -> None:
+        account = conn.execute(
+            """SELECT 1 FROM user_security_roles r JOIN users u ON u.user_id = r.user_id
+               WHERE r.user_id = ? AND r.global_role = 'SUPER_ADMIN' AND u.status = 'active'
+               AND u.is_email_verified = 1""",
+            (user_id,),
+        ).fetchone()
+        if not account:
+            raise DomainError(403, "forbidden", "Akses administrasi ditolak.")
+
+    def get_admin_overview(self, user_id: str) -> dict[str, int]:
+        """Return actual aggregate counts only to the explicitly provisioned administrator."""
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, user_id)
+            user_count = conn.execute("SELECT COUNT(*) AS total FROM users").fetchone()["total"]
+            active_count = conn.execute("SELECT COUNT(*) AS total FROM users WHERE status = 'active'").fetchone()["total"]
+            workspace_count = conn.execute("SELECT COUNT(*) AS total FROM workspaces").fetchone()["total"]
+            security_events = conn.execute(
+                "SELECT COUNT(*) AS total FROM audit_events WHERE action LIKE ? OR action LIKE ?", ("security.%", "auth.%"),
+            ).fetchone()["total"]
+        return {"users": int(user_count), "active_accounts": int(active_count), "workspaces": int(workspace_count), "security_events": int(security_events)}
+
+    def get_admin_system_health(self, user_id: str) -> dict[str, Any]:
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, user_id)
+            conn.execute("SELECT 1 AS healthy").fetchone()
+        return {"backend": "reachable", "database": "reachable", "checked_at": _utc_now(), "worker_monitoring": "not_configured", "provider_monitoring": "not_configured"}
+
+    def list_admin_users(self, actor_id: str, search: str = "", limit: int = 20, offset: int = 0, status: str = "", global_role: str = "") -> dict[str, Any]:
+        if len(search) > 120 or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+            raise DomainError(422, "validation_error", "Parameter pencarian tidak valid.")
+        if status not in ("", "active", "suspended") or global_role not in ("", "USER", "SUPER_ADMIN"):
+            raise DomainError(422, "validation_error", "Filter pengguna tidak valid.")
+        query = "%" + search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, actor_id)
+            where = "(LOWER(u.full_name) LIKE ? ESCAPE '\\' OR LOWER(u.user_id) LIKE ? ESCAPE '\\')"
+            params: list[Any] = [query, query]
+            if status:
+                where += " AND u.status = ?"
+                params.append(status)
+            if global_role:
+                where += " AND COALESCE(r.global_role, 'USER') = ?"
+                params.append(global_role)
+            total = conn.execute(f"SELECT COUNT(*) AS total FROM users u LEFT JOIN user_security_roles r ON r.user_id = u.user_id WHERE {where}", params).fetchone()["total"]
+            rows = conn.execute(f"""SELECT u.user_id, u.full_name, u.email, u.status,
+                COALESCE(r.global_role, 'USER') AS global_role,
+                (SELECT COUNT(*) FROM workspace_memberships m WHERE m.actor_id = u.user_id AND m.revoked_at IS NULL) AS workspace_count
+                FROM users u LEFT JOIN user_security_roles r ON r.user_id = u.user_id
+                WHERE {where} ORDER BY u.created_at DESC, u.user_id LIMIT ? OFFSET ?""", (*params, limit, offset)).fetchall()
+            items = []
+            for row in rows:
+                local, _, domain = str(row["email"]).partition("@")
+                masked = (local[:1] + "***@" + domain) if domain else "***"
+                items.append({"user_id": row["user_id"], "full_name": row["full_name"], "email_masked": masked, "status": row["status"], "global_role": row["global_role"], "workspace_count": int(row["workspace_count"])})
+            return {"items": items, "total": int(total), "limit": limit, "offset": offset}
+
+    def set_user_entitlement(self, actor_id: str, user_id: str, feature: Any, enabled: Any, reason: Any, *, request_id: str | None = None) -> dict[str, Any]:
+        from app.policies import CAPABILITIES
+
+        if feature not in CAPABILITIES or not isinstance(enabled, bool) or not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500:
+            raise DomainError(422, "validation_error", "Fitur, status, dan alasan wajib valid.")
+        with self._tx(immediate=True) as conn:
+            self._assert_super_admin_tx(conn, actor_id)
+            if not conn.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,)).fetchone():
+                raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
+            conn.acquire_write_lock(f"entitlement:{user_id}:{feature}")
+            previous = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user_id, feature)).fetchone()
+            old_value = bool(previous["enabled"]) if previous else None
+            conn.execute("INSERT INTO user_feature_entitlements (user_id, feature_key, enabled, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, feature_key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at", (user_id, feature, enabled, _utc_now()))
+            _record_audit(conn, "system", actor_id, "security.entitlement_updated", "user", user_id, {"feature": feature, "previous": old_value, "enabled": enabled, "reason": reason.strip(), "request_id": request_id})
+        return {"user_id": user_id, "feature": feature, "enabled": enabled}
+
+    def get_user_entitlements(self, actor_id: str, user_id: str) -> dict[str, Any]:
+        from app.policies import CAPABILITIES
+
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, actor_id)
+            if not conn.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,)).fetchone():
+                raise DomainError(404, "user_not_found", "Pengguna tidak ditemukan.")
+            rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user_id,)).fetchall()
+            values = {str(row["feature_key"]): bool(row["enabled"]) for row in rows}
+            memberships = conn.execute("""SELECT w.workspace_id, w.name, w.business_type, m.role
+                FROM workspace_memberships m JOIN workspaces w ON w.workspace_id = m.workspace_id
+                WHERE m.actor_id = ? AND m.revoked_at IS NULL ORDER BY w.name, w.workspace_id""", (user_id,)).fetchall()
+            return {"user_id": user_id, "items": [{"feature": key, "enabled": values.get(key)} for key in CAPABILITIES],
+                    "memberships": [{"workspace_id": row["workspace_id"], "name": row["name"], "business_type": row["business_type"], "role": row["role"]} for row in memberships]}
+
+    def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", target_user: str = "", category: str = "", request_id: str = "", severity: str = "", outcome: str = "") -> dict[str, Any]:
+        if any(len(value) > 120 for value in (user, workspace, action, target_user, request_id, outcome)) or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+            raise DomainError(422, "validation_error", "Parameter filter tidak valid.")
+        if category not in ("", "security", "ai", "activity", "system", "audit") or severity not in ("", "info", "warning"):
+            raise DomainError(422, "validation_error", "Kategori audit tidak valid.")
+        times = []
+        for value in (from_time, to_time):
+            if not value:
+                times.append(None)
+                continue
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if parsed.tzinfo is None or parsed.utcoffset() is None:
+                    raise ValueError
+                times.append(parsed.astimezone(timezone.utc))
+            except (ValueError, OverflowError):
+                raise DomainError(422, "validation_error", "Waktu filter harus ISO-8601 dengan zona waktu.") from None
+        if times[0] and times[1] and times[0] > times[1]:
+            raise DomainError(422, "validation_error", "Awal waktu harus sebelum akhir waktu.")
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, actor_id)
+            conditions = []
+            values: list[Any] = []
+            for column, value in (("actor", user), ("workspace_id", workspace), ("action", action)):
+                if value.strip():
+                    conditions.append(f"{column} = ?")
+                    values.append(value.strip())
+            if category == "security":
+                conditions.append("(action LIKE ? OR action LIKE ?)")
+                values.extend(("security.%", "auth.%"))
+            elif category == "ai":
+                conditions.append("(action LIKE ? OR action LIKE ?)")
+                values.extend(("ai.%", "creative_image.%"))
+            elif category == "system":
+                conditions.append("action LIKE 'system.%'")
+            elif category == "audit":
+                conditions.append("action IN ('security.entitlement_updated', 'system.setting_updated')")
+            elif category == "activity":
+                conditions.append("(action NOT LIKE ? AND action NOT LIKE ? AND action NOT LIKE ? AND action NOT LIKE ? AND action NOT LIKE ?)")
+                values.extend(("security.%", "auth.%", "ai.%", "creative_image.%", "system.%"))
+            for field, expected in (("request_id", request_id), ("severity", severity), ("outcome", outcome)):
+                if expected.strip():
+                    payload_field = f"CAST(payload_json AS jsonb) ->> '{field}'" if self.backend == "postgres" else f"json_extract(payload_json, '$.{field}')"
+                    conditions.append(f"CASE WHEN action IN ('security.entitlement_updated', 'ai.private_request', 'system.setting_updated') THEN {payload_field} END = ?")
+                    values.append(expected.strip())
+            if target_user.strip():
+                conditions.append("entity_type = ? AND entity_id = ?")
+                values.extend(("user", target_user.strip()))
+            for operator, value in ((">=", times[0]), ("<=", times[1])):
+                if value is not None:
+                    conditions.append(f"created_at {operator} ?")
+                    values.append(value.isoformat())
+            where = " WHERE " + " AND ".join(conditions) if conditions else ""
+            total = conn.execute(f"SELECT COUNT(*) AS total FROM audit_events{where}", values).fetchone()["total"]
+            rows = conn.execute(
+                f"""SELECT event_id, workspace_id, actor, action, entity_type, entity_id, created_at,
+                    CASE WHEN action = 'security.entitlement_updated' THEN payload_json END AS entitlement_change,
+                    CASE WHEN action = 'ai.private_request' THEN payload_json END AS ai_event,
+                    CASE WHEN action = 'system.setting_updated' THEN payload_json END AS setting_change
+                    FROM audit_events{where} ORDER BY created_at DESC, event_id DESC LIMIT ? OFFSET ?""",
+                (*values, limit, offset),
+            ).fetchall()
+            items = []
+            for row in rows:
+                item = dict(row)
+                item["created_at"] = str(item["created_at"])
+                change = item.pop("entitlement_change")
+                if change:
+                    data = json.loads(change)
+                    item["entitlement_change"] = {key: data.get(key) for key in ("feature", "previous", "enabled", "request_id")}
+                ai_event = item.pop("ai_event")
+                if ai_event:
+                    data = json.loads(ai_event)
+                    item["ai_event"] = {key: data.get(key) for key in ("request_id", "outcome", "operation", "severity", "classification", "latency_ms", "model", "reported_tokens", "rejected_tools", "suspected")}
+                setting_change = item.pop("setting_change")
+                if setting_change:
+                    data = json.loads(setting_change)
+                    item["setting_change"] = {key: data.get(key) for key in ("key", "previous", "enabled", "reason", "request_id")}
+                items.append(item)
+            return {"items": items, "total": int(total), "limit": limit, "offset": offset}
+
+    def list_admin_workspaces(self, actor_id: str, search: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        if len(search) > 120 or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+            raise DomainError(422, "validation_error", "Parameter pencarian tidak valid.")
+        query = "%" + search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, actor_id)
+            where = "(LOWER(w.name) LIKE ? ESCAPE '\\' OR LOWER(w.workspace_id) LIKE ? ESCAPE '\\')"
+            total = conn.execute(f"SELECT COUNT(*) AS total FROM workspaces w WHERE {where}", (query, query)).fetchone()["total"]
+            rows = conn.execute(f"""SELECT w.workspace_id, w.name, w.business_type, w.created_at,
+                (SELECT MIN(m.actor_id) FROM workspace_memberships m WHERE m.workspace_id = w.workspace_id AND m.role = 'owner' AND m.revoked_at IS NULL) AS owner_id,
+                (SELECT COUNT(*) FROM workspace_memberships m WHERE m.workspace_id = w.workspace_id AND m.revoked_at IS NULL) AS member_count
+                FROM workspaces w WHERE {where} ORDER BY w.created_at DESC, w.workspace_id LIMIT ? OFFSET ?""", (query, query, limit, offset)).fetchall()
+            items = [{"workspace_id": row["workspace_id"], "name": row["name"], "business_type": row["business_type"], "owner_id": row["owner_id"], "member_count": int(row["member_count"]), "created_at": str(row["created_at"])} for row in rows]
+            return {"items": items, "total": int(total), "limit": limit, "offset": offset}
+
+    def get_admin_workspace_members(self, actor_id: str, workspace_id: str, limit: int, offset: int) -> dict[str, Any]:
+        if not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+            raise DomainError(422, "validation_error", "Parameter pencarian tidak valid.")
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, actor_id)
+            if not conn.execute("SELECT 1 FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone():
+                raise DomainError(404, "workspace_not_found", "Workspace tidak ditemukan.")
+            where = "WHERE m.workspace_id = ? AND m.revoked_at IS NULL"
+            total = conn.execute(
+                f"SELECT COUNT(*) AS total FROM workspace_memberships m {where}", (workspace_id,),
+            ).fetchone()["total"]
+            rows = conn.execute(
+                f"""SELECT m.actor_id, m.role, u.full_name, u.status
+                    FROM workspace_memberships m LEFT JOIN users u ON u.user_id = m.actor_id {where}
+                    ORDER BY m.actor_id LIMIT ? OFFSET ?""",
+                (workspace_id, limit, offset),
+            ).fetchall()
+            return {"items": [dict(row) for row in rows], "total": int(total), "limit": limit, "offset": offset}
+
+    def provision_super_admin(self, user_id: str) -> dict[str, str]:
+        """Promote one verified active user using an operator-controlled database connection."""
+        if not isinstance(user_id, str) or not user_id.startswith("usr_"):
+            raise DomainError(422, "validation_error", "ID pengguna tidak valid.")
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock("security:super_admin")
+            if self.backend == "postgres" and demo_account(conn, user_id):
+                raise DomainError(403, "demo_super_admin_forbidden", "Akun demo tidak dapat menjadi Super Admin.")
+            user = conn.execute("SELECT user_id, status, is_email_verified FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if not user or user["status"] != "active" or not user["is_email_verified"]:
+                raise DomainError(404, "eligible_user_not_found", "Pengguna aktif terverifikasi tidak ditemukan.")
+            current = conn.execute("SELECT user_id FROM user_security_roles WHERE global_role = 'SUPER_ADMIN'").fetchone()
+            if current and current["user_id"] != user_id:
+                raise DomainError(409, "super_admin_exists", "Super Admin sudah tersedia.")
+            if not current:
+                conn.execute("INSERT INTO user_security_roles (user_id, global_role, updated_at) VALUES (?, 'SUPER_ADMIN', ?) ON CONFLICT(user_id) DO UPDATE SET global_role = 'SUPER_ADMIN', updated_at = excluded.updated_at", (user_id, _utc_now()))
+                _record_audit(conn, "system", "operator:provision-cli", "security.super_admin_provisioned", "user", user_id, {})
+            return {"user_id": user_id, "global_role": "SUPER_ADMIN"}
+
     def _assert_workspace_access(
         self,
         conn: Any,
@@ -1099,6 +1561,12 @@ class BaselineService:
             "SELECT workspace_id FROM workspaces WHERE workspace_id = ?",
             (workspace_id,),
         ).fetchone()
+        demo = demo_account(conn, actor_id) if self.backend == "postgres" else None
+        private_owner = conn.execute(
+            "SELECT user_id FROM private_demo_accounts WHERE workspace_id = ?", (workspace_id,),
+        ).fetchone() if self.backend == "postgres" else None
+        if (demo and demo["workspace_id"] != workspace_id) or (private_owner and private_owner["user_id"] != actor_id):
+            raise DomainError(404, "workspace_not_found", "Workspace tidak ditemukan atau akses ditolak.")
         membership = conn.execute(
             """
             SELECT role, revoked_at FROM workspace_memberships
@@ -1106,7 +1574,7 @@ class BaselineService:
             """,
             (workspace_id, actor_id),
         ).fetchone()
-        if not ws or not membership or membership["revoked_at"] is not None:
+        if not ws or not membership or membership["revoked_at"] is not None or not is_workspace_role(membership["role"]):
             raise DomainError(
                 404,
                 "workspace_not_found",
@@ -1169,15 +1637,56 @@ class BaselineService:
             (workspace_id, operation, idempotency_key, req_hash, status_code, json.dumps(result), created_at),
         )
 
+    def _offering_read_scope_tx(self, conn: Any, workspace_id: str, actor_id: str | None) -> tuple[bool, bool, bool]:
+        allowed = []
+        for capability in ("finance.read", "inventory.read", "products.read"):
+            try:
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, capability)
+                allowed.append(True)
+            except DomainError as exc:
+                if exc.code != "feature_forbidden":
+                    raise
+                allowed.append(False)
+        return allowed[0], allowed[1], allowed[2]
+
+    @staticmethod
+    def _visible_offering(item: dict[str, Any], scope: tuple[bool, bool, bool]) -> dict[str, Any]:
+        finance, inventory, products = scope
+        if not products:
+            return {key: item[key] for key in ("offering_id", "workspace_id", "is_archived", "status") if key in item}
+        result = dict(item)
+        if not inventory:
+            result["qty_on_hand"] = None
+        if not finance or not inventory:
+            for key in ("inventory_value_idr", "wa_unit_cost_idr", "unit_cost_idr", "margin_idr", "margin_pct"):
+                result[key] = None
+            result.update(cost_status="restricted", cost_source="restricted", cost_source_label="Akses dibatasi")
+        if not finance:
+            result["service_cost_idr"] = None
+        return result
+
+    @staticmethod
+    def _visible_pricing_decision(item: dict[str, Any], scope: tuple[bool, bool, bool]) -> dict[str, Any]:
+        if not scope[2]:
+            return {key: item[key] for key in ("decision_id", "workspace_id", "offering_id") if key in item}
+        result = dict(item)
+        if not all(scope):
+            for key in ("unit_cost_idr", "margin_idr", "margin_pct", "strategy_notes"):
+                result[key] = None
+            result["cost_status"] = "restricted"
+        return result
+
     def list_offerings(
         self,
         workspace_id: str,
         actor_id: str | None,
         status: str | None = None,
         actor_status: str | None = None,
+        *,
+        connection: Any = None,
     ) -> list[dict[str, Any]]:
-        with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+        with (self._tx() if connection is None else nullcontext(connection)) as conn:
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             query = """
                 SELECT o.*, p.qty_on_hand AS pool_qty_on_hand, p.total_value_idr AS pool_total_value_idr
                 FROM offerings o
@@ -1192,7 +1701,8 @@ class BaselineService:
                 query += " AND o.is_archived = TRUE"
             query += " ORDER BY o.created_at ASC"
             rows = conn.execute(query, tuple(params)).fetchall()
-            return [_row_to_offering(r) for r in rows]
+            scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+            return [self._visible_offering(_row_to_offering(r), scope) for r in rows]
 
     def get_offering(
         self,
@@ -1202,7 +1712,7 @@ class BaselineService:
         actor_status: str | None = None,
     ) -> dict[str, Any]:
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             row = conn.execute(
                 """
                 SELECT o.*, p.qty_on_hand AS pool_qty_on_hand, p.total_value_idr AS pool_total_value_idr
@@ -1215,7 +1725,7 @@ class BaselineService:
             ).fetchone()
             if not row:
                 raise DomainError(404, "offering_not_found", "Offering tidak ditemukan pada workspace ini.")
-            return _row_to_offering(row)
+            return self._visible_offering(_row_to_offering(row), self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def create_offering(
         self,
@@ -1228,13 +1738,15 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
             validated = validate_offering_input(payload)
             req_hash = _hash_payload(payload)
 
             replay = self._check_idempotency(conn, workspace_id, "create_offering", idempotency_key, req_hash)
             if replay:
-                return replay
+                status, item = replay
+                scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+                return status, self._visible_offering(item, scope)
 
             offering_id = f"off_{uuid.uuid4().hex[:12]}"
             created_at = _utc_now()
@@ -1278,7 +1790,7 @@ class BaselineService:
             self._save_idempotency(
                 conn, workspace_id, "create_offering", idempotency_key, req_hash, 201, result, created_at
             )
-            return 201, result
+            return 201, self._visible_offering(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def archive_offering(
         self,
@@ -1287,16 +1799,21 @@ class BaselineService:
         actor_id: str | None,
         actor: str = "synthetic_owner",
         actor_status: str | None = None,
+        reason: Any = None,
     ) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            role = self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
+            if not is_transaction_write_permitted(role):
+                raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
             row = conn.execute(
                 "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
                 (workspace_id, offering_id),
             ).fetchone()
             if not row:
                 raise DomainError(404, "offering_not_found", "Offering tidak ditemukan pada workspace ini.")
+            if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500:
+                raise DomainError(422, "validation_error", "Alasan wajib diisi, maksimal 500 karakter.", {"reason": "Isi alasan 1–500 karakter."})
             archived_at = _utc_now()
             conn.execute(
                 "UPDATE offerings SET is_archived = TRUE, archived_at = ? WHERE workspace_id = ? AND offering_id = ?",
@@ -1313,8 +1830,8 @@ class BaselineService:
                 (workspace_id, offering_id),
             ).fetchone()
             result = _row_to_offering(updated_row)
-            _record_audit(conn, workspace_id, actor, "offering.archived", "offering", offering_id, result)
-            return result
+            _record_audit(conn, workspace_id, actor, "offering.archived", "offering", offering_id, {**result, "reason": reason.strip()})
+            return self._visible_offering(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def unarchive_offering(
         self,
@@ -1323,16 +1840,21 @@ class BaselineService:
         actor_id: str | None,
         actor: str = "synthetic_owner",
         actor_status: str | None = None,
+        reason: Any = None,
     ) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            role = self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
+            if not is_transaction_write_permitted(role):
+                raise DomainError(403, "forbidden", "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan.")
             row = conn.execute(
                 "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
                 (workspace_id, offering_id),
             ).fetchone()
             if not row:
                 raise DomainError(404, "offering_not_found", "Offering tidak ditemukan pada workspace ini.")
+            if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500:
+                raise DomainError(422, "validation_error", "Alasan wajib diisi, maksimal 500 karakter.", {"reason": "Isi alasan 1–500 karakter."})
             conn.execute(
                 "UPDATE offerings SET is_archived = FALSE, archived_at = NULL WHERE workspace_id = ? AND offering_id = ?",
                 (workspace_id, offering_id),
@@ -1348,8 +1870,8 @@ class BaselineService:
                 (workspace_id, offering_id),
             ).fetchone()
             result = _row_to_offering(updated_row)
-            _record_audit(conn, workspace_id, actor, "offering.unarchived", "offering", offering_id, result)
-            return result
+            _record_audit(conn, workspace_id, actor, "offering.unarchived", "offering", offering_id, {**result, "reason": reason.strip()})
+            return self._visible_offering(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def save_pricing_decision(
         self,
@@ -1363,11 +1885,13 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
             req_hash = _hash_payload(payload)
             replay = self._check_idempotency(conn, workspace_id, f"pricing_{offering_id}", idempotency_key, req_hash)
             if replay:
-                return replay
+                status, item = replay
+                scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+                return status, {"decision": self._visible_pricing_decision(item["decision"], scope), "offering": self._visible_offering(item["offering"], scope)}
 
             row = conn.execute(
                 """
@@ -1470,7 +1994,8 @@ class BaselineService:
             self._save_idempotency(
                 conn, workspace_id, f"pricing_{offering_id}", idempotency_key, req_hash, 200, result, created_at
             )
-            return 200, result
+            scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+            return 200, {"decision": self._visible_pricing_decision(decision_dict, scope), "offering": self._visible_offering(offering_dict, scope)}
 
     def list_pricing_decisions(
         self,
@@ -1480,7 +2005,7 @@ class BaselineService:
         actor_status: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             rows = conn.execute(
                 """
                 SELECT * FROM pricing_decisions
@@ -1489,7 +2014,17 @@ class BaselineService:
                 """,
                 (workspace_id, offering_id),
             ).fetchall()
-            return [dict(r) for r in rows]
+            scope = self._offering_read_scope_tx(conn, workspace_id, actor_id)
+            return [self._visible_pricing_decision(dict(r), scope) for r in rows]
+
+    @staticmethod
+    def _visible_purchase(item: dict[str, Any], scope: tuple[bool, bool, bool]) -> dict[str, Any]:
+        result = dict(item)
+        if not scope[0]:
+            result["total_cost_idr"] = None
+        if not scope[1]:
+            result["qty"] = None
+        return result
 
     def create_purchase(
         self,
@@ -1503,13 +2038,15 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "transactions.create")
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "inventory.write")
             validated = validate_purchase_input(payload)
             req_hash = _hash_payload(payload)
 
             replay = self._check_idempotency(conn, workspace_id, "create_purchase", idempotency_key, req_hash)
             if replay:
-                return replay
+                status, item = replay
+                return status, self._visible_purchase(item, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
             off = conn.execute(
                 "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
@@ -1626,7 +2163,23 @@ class BaselineService:
             self._save_idempotency(
                 conn, workspace_id, "create_purchase", idempotency_key, req_hash, 201, result, recorded_at
             )
-            return 201, result
+            return 201, self._visible_purchase(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
+
+    @staticmethod
+    def _visible_sale(item: dict[str, Any], scope: tuple[bool, bool, bool]) -> dict[str, Any]:
+        if all(scope):
+            return item
+        result = dict(item)
+        for key in ("total_cogs_idr", "gross_profit_idr"):
+            result[key] = None
+        result["cogs_status"] = "restricted"
+        result["lines"] = [{**line, "cogs_idr": None, "cost_status": "restricted"} for line in item["lines"]]
+        if not scope[0]:
+            result["total_revenue_idr"] = None
+            result["lines"] = [{**line, "revenue_idr": None} for line in result["lines"]]
+        if not scope[2]:
+            result["lines"] = [{**line, "offering_type": None} for line in result["lines"]]
+        return result
 
     def create_sale(
         self,
@@ -1642,7 +2195,7 @@ class BaselineService:
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"workspace:{workspace_id}")
             # ponytail: role-based write authorization for candidate write operation POST /sales; upgrade to granular RBAC matrix when multi-user permission management is scheduled
-            role = self._assert_workspace_access(conn, workspace_id, actor_id)
+            role = self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "transactions.create")
             if not is_transaction_write_permitted(role):
                 raise DomainError(
                     403,
@@ -1654,7 +2207,8 @@ class BaselineService:
 
             replay = self._check_idempotency(conn, workspace_id, "create_sale", idempotency_key, req_hash)
             if replay:
-                return replay
+                status, item = replay
+                return status, self._visible_sale(item, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
             occurred_at = _normalize_occurred_at(
                 payload.get("occurred_at"), provided=("occurred_at" in payload)
@@ -1695,6 +2249,7 @@ class BaselineService:
                 line_cost_status = "open"
 
                 if off["requires_stock_movement"]:
+                    self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "inventory.write")
                     if line.direct_cost_idr is not None:
                         raise DomainError(
                             422,
@@ -1901,7 +2456,7 @@ class BaselineService:
             if fault_injector is not None and fault_stage == "pre_commit":
                 fault_injector(conn)
 
-            return 201, result
+            return 201, self._visible_sale(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
     def get_daily_report(
         self,
@@ -1909,9 +2464,12 @@ class BaselineService:
         actor_id: str | None,
         date_str: str | None = None,
         actor_status: str | None = None,
+        *,
+        connection: Any = None,
     ) -> dict[str, Any]:
-        with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+        with (self._tx() if connection is None else nullcontext(connection)) as conn:
+            for capability in ("finance.read", "inventory.read", "products.read"):
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, capability)
 
             ws_row = conn.execute(
                 "SELECT timezone FROM workspaces WHERE workspace_id = ?",
@@ -2056,8 +2614,10 @@ class BaselineService:
             ).fetchall()
             audit_rows = conn.execute(
                 """
-                SELECT * FROM audit_events
+                SELECT event_id, workspace_id, actor, action, entity_type, entity_id, created_at
+                FROM audit_events
                 WHERE workspace_id = ? AND created_at >= ? AND created_at < ?
+                  AND entity_type IN ('purchase', 'sale', 'offering', 'workspace')
                 ORDER BY created_at DESC LIMIT 50
                 """,
                 (workspace_id, start_utc, end_utc),
@@ -2570,7 +3130,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Read-only price & discount simulation; never mutates offerings, stock, or ledger."""
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "finance.read")
             validated = validate_simulation_input(payload)
             offering_name: str | None = None
             offering_type: str | None = None
@@ -2578,6 +3138,8 @@ class BaselineService:
             unit_cost_idr = validated.unit_cost_idr
 
             if validated.offering_id is not None:
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "inventory.read")
                 off = conn.execute(
                     "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
                     (workspace_id, validated.offering_id),
@@ -2625,7 +3187,7 @@ class BaselineService:
     ) -> list[dict[str, Any]]:
         """List attributed market price benchmark snapshots for a workspace."""
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             return [dict(item) for item in BENCHMARK_SNAPSHOTS]
 
     def compare_price_benchmark(
@@ -2636,7 +3198,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Read-only price benchmark comparison; never mutates offerings, stock, or ledger."""
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             offering_id, observation = validate_benchmark_input(payload)
             off = conn.execute(
                 "SELECT * FROM offerings WHERE workspace_id = ? AND offering_id = ?",
@@ -2668,16 +3230,18 @@ class BaselineService:
         self,
         workspace_id: str,
         actor_id: str | None,
+        *,
+        private_access: bool = False,
     ) -> dict[str, Any]:
         from app.ai_review import get_ai_provider_config_status, is_public_mode
 
-        if is_public_mode():
+        if is_public_mode() and not private_access:
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
         with self._tx() as conn:
-            self._assert_workspace_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "ai.review")
         return {
             "workspace_id": workspace_id,
-            **get_ai_provider_config_status(),
+            **get_ai_provider_config_status(private_access=private_access),
         }
 
     def run_daily_ai_review(
@@ -2686,12 +3250,15 @@ class BaselineService:
         actor_id: str | None,
         payload: dict[str, Any] | None = None,
         provider_callable: Any = None,
+        *,
+        private_access: bool = False,
     ) -> dict[str, Any]:
         from app.ai_review import STUB_MODES, execute_ai_review, is_public_mode
 
-        if is_public_mode():
+        if is_public_mode() and not private_access:
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
 
+        self.require_workspace_capability(workspace_id, actor_id, "ai.review")
         with self._tx() as conn:
             self._assert_workspace_access(conn, workspace_id, actor_id)
 
@@ -2705,7 +3272,7 @@ class BaselineService:
 
         stub_mode = body.get("stub_mode") or None
         if stub_mode is not None:
-            if os.environ.get("MARKETSTUDIO_ENV") == "production" and os.environ.get("MARKETSTUDIO_ENABLE_AI_STUBS") != "1":
+            if private_access or (os.environ.get("MARKETSTUDIO_ENV") == "production" and os.environ.get("MARKETSTUDIO_ENABLE_AI_STUBS") != "1"):
                 raise DomainError(403, "stub_disabled", "Stub mode dinonaktifkan di production.")
             if stub_mode not in STUB_MODES:
                 raise DomainError(
@@ -2730,6 +3297,7 @@ class BaselineService:
             stub_mode=stub_mode,
             timeout_seconds=timeout_seconds,
             provider_callable=provider_callable,
+            private_access=private_access,
         )
         return {
             "workspace_id": workspace_id,
@@ -2741,13 +3309,17 @@ class BaselineService:
     # --- Creative Studio (#42): Licensed Local Assets, Poster Drafts, Preview & Export ---
 
     def _assert_poster_access(self, conn: Any, workspace_id: str, actor_id: str | None) -> None:
-        self._assert_workspace_access(conn, workspace_id, actor_id)
-        if self.backend != "sqlite":
-            raise DomainError(
-                503,
-                "poster_backend_unavailable",
-                "Creative Studio tersedia pada penyimpanan SQLite lokal.",
-            )
+        self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.read")
+
+    def _assert_poster_write_access(self, conn: Any, workspace_id: str, actor_id: str | None) -> None:
+        self._assert_poster_access(conn, workspace_id, actor_id)
+        self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
+
+    def _assert_creative_product_scope_tx(
+        self, conn: Any, workspace_id: str, actor_id: str | None, offering_id: str | None, asset_id: str, *, contains_offering_facts: bool = False,
+    ) -> None:
+        if contains_offering_facts or offering_id is not None or asset_id.startswith("img_"):
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
 
     @staticmethod
     def _generated_asset_record(row: Any) -> dict[str, Any]:
@@ -2775,8 +3347,12 @@ class BaselineService:
 
         if is_public_mode():
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+        self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             if not isinstance(payload, dict) or set(payload) != {"offering_id", "style"}:
                 raise DomainError(422, "invalid_image_brief", "Pilih produk atau jasa dan gaya gambar sintetis.")
             offering_id, style = payload["offering_id"], payload["style"]
@@ -2810,7 +3386,10 @@ class BaselineService:
             error = provider_error()
 
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             attempt = conn.execute(
                 "SELECT status FROM creative_image_attempts WHERE workspace_id = ? AND asset_id = ?",
                 (workspace_id, asset_id),
@@ -2851,7 +3430,8 @@ class BaselineService:
 
     def cancel_creative_image(self, workspace_id: str, actor_id: str, asset_id: str) -> None:
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             result = conn.execute(
                 """INSERT INTO creative_image_attempts (workspace_id, asset_id, actor_id, status, created_at)
                    VALUES (?, ?, ?, 'cancelled', ?)
@@ -2952,7 +3532,8 @@ class BaselineService:
             "asset_provenance": asset_prov,
             "version": version,
             "revision_hash": row["revision_hash"],
-            "status": row["status"],
+            "status": "archived" if row["archived_at"] else row["status"],
+            "archived_at": row["archived_at"],
             "published": False,
             "last_previewed_version": last_prev_ver,
             "last_previewed_hash": row["last_previewed_hash"],
@@ -2971,6 +3552,7 @@ class BaselineService:
         """List verified licensed local sample assets plus workspace-scoped custom assets."""
         with self._tx() as conn:
             self._assert_poster_access(conn, workspace_id, actor_id)
+            can_read_products = self._offering_read_scope_tx(conn, workspace_id, actor_id)[2]
             items = [
                 {
                     **item,
@@ -2984,6 +3566,8 @@ class BaselineService:
             ).fetchall()
             for r in rows:
                 items.append(self._resolve_asset_record(conn, workspace_id, r["asset_id"]))
+            if not can_read_products:
+                return items
             generated = conn.execute(
                 """SELECT asset_id, provenance_json, created_at FROM creative_image_attempts
                    WHERE workspace_id = ? AND status = 'ready' ORDER BY created_at DESC""",
@@ -3000,6 +3584,7 @@ class BaselineService:
         """List workspace-scoped poster drafts."""
         with self._tx() as conn:
             self._assert_poster_access(conn, workspace_id, actor_id)
+            can_read_products = self._offering_read_scope_tx(conn, workspace_id, actor_id)[2]
             rows = conn.execute(
                 """
                 SELECT * FROM poster_drafts
@@ -3008,7 +3593,10 @@ class BaselineService:
                 """,
                 (workspace_id,),
             ).fetchall()
-            return [self._row_to_poster_draft(r) for r in rows]
+            return [
+                self._row_to_poster_draft(row) for row in rows
+                if can_read_products or (row["offering_id"] is None and not row["copy_provenance_json"] and not row["asset_id"].startswith("img_"))
+            ]
 
     def get_poster_draft(
         self,
@@ -3029,6 +3617,10 @@ class BaselineService:
                     "poster_draft_not_found",
                     "Draft poster tidak ditemukan pada workspace ini.",
                 )
+            self._assert_creative_product_scope_tx(
+                conn, workspace_id, actor_id, row["offering_id"], row["asset_id"],
+                contains_offering_facts=bool(row["copy_provenance_json"]),
+            )
             return self._row_to_poster_draft(row)
 
     def _insert_poster_draft(
@@ -3150,10 +3742,12 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         """Create a persisted draft poster bound to a verified licensed asset (status='draft')."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            conn.acquire_write_lock(f"creative:{workspace_id}")
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             body = payload if isinstance(payload, dict) else {}
             cleaned = validate_poster_draft_input(body, partial=False)
+            self._assert_creative_product_scope_tx(conn, workspace_id, actor_id, cleaned["offering_id"], cleaned["asset_id"])
             req_hash = _hash_payload(body)
 
             replay = self._check_idempotency(
@@ -3203,6 +3797,8 @@ class BaselineService:
         actor_id: str,
         payload: dict[str, Any],
         idempotency_key: str | None,
+        *,
+        private_access: bool = False,
     ) -> tuple[int, dict[str, Any]]:
         offering_id = payload.get("offering_id")
         asset_id = payload.get("asset_id")
@@ -3211,10 +3807,14 @@ class BaselineService:
         if mode == "ai":
             from app.ai_review import is_public_mode
 
-            if is_public_mode():
+            if is_public_mode() and not private_access:
                 raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+            self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx() as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+            if mode == "ai":
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
             if (not isinstance(offering_id, str) or not offering_id
                     or not isinstance(asset_id, str) or not asset_id
                     or mode not in ("ai", "manual") or tone not in TONES):
@@ -3231,7 +3831,7 @@ class BaselineService:
         headline, caption = facts["name"], ""
         provenance = {"offering_facts": facts}
         if mode == "ai":
-            headline, caption, generation = generate_copy(facts, tone)
+            headline, caption, generation = generate_copy(facts, tone, private_access=True) if private_access else generate_copy(facts, tone)
             provenance.update(generation, generated_at=_utc_now())
         price = f'Rp {facts["unit_price_idr"]:,}'.replace(",", ".")
         cleaned = validate_poster_draft_input({
@@ -3245,7 +3845,11 @@ class BaselineService:
             "copy_provenance": provenance,
         })
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            conn.acquire_write_lock(f"creative:{workspace_id}")
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+            if mode == "ai":
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
             replay = self._check_idempotency(
                 conn, workspace_id, "create_caption_draft", idempotency_key, request_hash,
             )
@@ -3282,8 +3886,10 @@ class BaselineService:
     ) -> tuple[int, dict[str, Any]]:
         """One-click creation of a sample poster draft using workspace offering + licensed CC0 asset."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            conn.acquire_write_lock(f"creative:{workspace_id}")
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
             req_hash = _hash_payload({"sample": True})
             replay = self._check_idempotency(
                 conn, workspace_id, "create_sample_poster_draft", idempotency_key, req_hash
@@ -3357,6 +3963,33 @@ class BaselineService:
             )
             return 201, result
 
+    def archive_poster_draft(
+        self, workspace_id: str, draft_id: str, principal: str, archived: bool, reason: Any,
+    ) -> dict[str, Any]:
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 300:
+            raise DomainError(422, "invalid_archive_reason", "Alasan wajib diisi (1–300 karakter).")
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
+            self._assert_poster_write_access(conn, workspace_id, principal)
+            row = conn.execute(
+                "SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?", (workspace_id, draft_id),
+            ).fetchone()
+            if not row:
+                raise DomainError(404, "poster_draft_not_found", "Draft poster tidak ditemukan pada workspace ini.")
+            self._assert_creative_product_scope_tx(
+                conn, workspace_id, principal, row["offering_id"], row["asset_id"],
+                contains_offering_facts=bool(row["copy_provenance_json"]),
+            )
+            if bool(row["archived_at"]) != archived:
+                now = _utc_now()
+                row = conn.execute(
+                    "UPDATE poster_drafts SET archived_at = ?, updated_at = ? WHERE workspace_id = ? AND draft_id = ? RETURNING *",
+                    (now if archived else None, now, workspace_id, draft_id),
+                ).fetchone()
+                _record_audit(conn, workspace_id, principal, "poster_draft.archived" if archived else "poster_draft.restored",
+                              "poster_draft", draft_id, {"reason": reason.strip()})
+            return self._row_to_poster_draft(row)
+
     def update_poster_draft(
         self,
         workspace_id: str,
@@ -3366,7 +3999,8 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Update a poster draft, bumping version and invalidating prior preview lock."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            conn.acquire_write_lock(f"creative:{workspace_id}")
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
                 "SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?",
@@ -3378,7 +4012,13 @@ class BaselineService:
                     "poster_draft_not_found",
                     "Draft poster tidak ditemukan pada workspace ini.",
                 )
+            self._assert_creative_product_scope_tx(
+                conn, workspace_id, actor_id, row["offering_id"], row["asset_id"],
+                contains_offering_facts=bool(row["copy_provenance_json"]),
+            )
 
+            if row["archived_at"]:
+                raise DomainError(409, "draft_archived", "Pulihkan draft sebelum mengubahnya.")
             body = payload if isinstance(payload, dict) else {}
             cleaned = validate_poster_draft_input(body, partial=True)
             cur_version = int(row["version"])
@@ -3404,6 +4044,7 @@ class BaselineService:
                     )
 
             asset_id = cleaned["asset_id"] if "asset_id" in cleaned else row["asset_id"]
+            self._assert_creative_product_scope_tx(conn, workspace_id, actor_id, offering_id, asset_id)
             asset_record = self._resolve_asset_record(conn, workspace_id, asset_id)
             self._assert_verified_asset_metadata(asset_record)
 
@@ -3512,7 +4153,8 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Verify licensed asset, render preview for current version, and lock preview revision."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            conn.acquire_write_lock(f"creative:{workspace_id}")
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
                 "SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?",
@@ -3524,6 +4166,10 @@ class BaselineService:
                     "poster_draft_not_found",
                     "Draft poster tidak ditemukan pada workspace ini.",
                 )
+            self._assert_creative_product_scope_tx(
+                conn, workspace_id, actor_id, row["offering_id"], row["asset_id"],
+                contains_offering_facts=bool(row["copy_provenance_json"]),
+            )
 
             fmt, sim_fail = validate_preview_request(payload)
             ws_row = conn.execute(
@@ -3612,7 +4258,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Export poster bytes strictly matching the exact previewed draft_version without publishing."""
         with self._tx(immediate=True) as conn:
-            self._assert_poster_access(conn, workspace_id, actor_id)
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
                 "SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?",
@@ -3624,6 +4270,10 @@ class BaselineService:
                     "poster_draft_not_found",
                     "Draft poster tidak ditemukan pada workspace ini.",
                 )
+            self._assert_creative_product_scope_tx(
+                conn, workspace_id, actor_id, row["offering_id"], row["asset_id"],
+                contains_offering_facts=bool(row["copy_provenance_json"]),
+            )
 
             fmt, expected_version, expected_hash, preview_sha256, sim_fail = validate_export_request(payload)
             cur_version = int(row["version"])
@@ -3650,7 +4300,7 @@ class BaselineService:
                     "Tampilkan pratinjau untuk versi draft dan format ekspor yang dipilih.",
                 )
 
-            if row["status"] != "draft":
+            if row["archived_at"] or row["status"] != "draft":
                 raise DomainError(
                     409,
                     "invalid_draft_status",
@@ -3728,6 +4378,7 @@ class BaselineService:
 
     def _assert_catalog_owner(self, conn: Any, workspace_id: str, actor_id: str) -> None:
         self._assert_poster_access(conn, workspace_id, actor_id)
+        self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
         membership = conn.execute(
             """SELECT 1 FROM workspace_memberships WHERE workspace_id = ?
                AND actor_id = ? AND role = 'owner' AND revoked_at IS NULL""",
@@ -3761,7 +4412,9 @@ class BaselineService:
 
     def preview_catalog(self, workspace_id: str, actor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_catalog_owner(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             ids = payload.get("offering_ids")
             asset_id = payload.get("asset_id")
             copy_ref = payload.get("copy_draft")
@@ -3831,7 +4484,9 @@ class BaselineService:
 
     def publish_catalog(self, workspace_id: str, actor_id: str, version_id: Any) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_catalog_owner(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             if not isinstance(version_id, str):
                 raise DomainError(422, "preview_required", "Tampilkan pratinjau katalog terlebih dahulu.")
             version = conn.execute(
@@ -3850,7 +4505,9 @@ class BaselineService:
 
     def unpublish_catalog(self, workspace_id: str, actor_id: str, token: Any) -> dict[str, Any]:
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_catalog_owner(conn, workspace_id, actor_id)
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.write")
             if not isinstance(token, str):
                 raise DomainError(422, "invalid_catalog", "Versi publik tidak valid.")
             version = conn.execute(
@@ -3866,8 +4523,6 @@ class BaselineService:
             return self._catalog_state(conn, workspace_id)
 
     def get_public_catalog(self, token: str) -> str | None:
-        if self.backend != "sqlite":
-            return None
         with self._tx() as conn:
             row = conn.execute(
                 "SELECT snapshot_json FROM catalog_versions WHERE public_token = ? AND state = 'active'", (token,)

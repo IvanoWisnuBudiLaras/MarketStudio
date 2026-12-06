@@ -244,6 +244,7 @@ CREATE TABLE IF NOT EXISTS poster_drafts (
     version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     revision_hash TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status = 'draft'),
+    archived_at TEXT,
     last_previewed_version INTEGER,
     last_previewed_hash TEXT,
     last_previewed_format TEXT,
@@ -317,6 +318,22 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
 
+CREATE TABLE IF NOT EXISTS user_security_roles (
+    user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    global_role TEXT NOT NULL DEFAULT 'USER' CHECK (global_role IN ('USER', 'SUPER_ADMIN')),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS user_security_one_super_admin ON user_security_roles (global_role) WHERE global_role = 'SUPER_ADMIN';
+INSERT OR IGNORE INTO user_security_roles (user_id, global_role) SELECT user_id, 'USER' FROM users;
+
+CREATE TABLE IF NOT EXISTS user_feature_entitlements (
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    feature_key TEXT NOT NULL CHECK (length(feature_key) BETWEEN 1 AND 120),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, feature_key)
+);
+
 CREATE TABLE IF NOT EXISTS tax_identities (
     tax_identity_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -355,6 +372,11 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens (user_id, consumed_at);
+
+CREATE TABLE IF NOT EXISTS runtime_settings (
+    key TEXT PRIMARY KEY CHECK (key IN ('maintenance', 'registration', 'private_ai', 'spreadsheet', 'creative', 'intelligence')),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+);
 
 CREATE TABLE IF NOT EXISTS auth_rate_limits (
     key TEXT NOT NULL,
@@ -918,6 +940,34 @@ def _init_sqlite_db(db_path: str) -> str:
     with closing(sqlite3.connect(db_path, timeout=10.0)) as conn:
         conn.row_factory = sqlite3.Row
         conn.executescript(SCHEMA_SQL)
+        # ponytail: SQLite has one legacy entitlement baseline; add numbered
+        # migrations if future capabilities need separate upgrades.
+        from app.policies import BASELINE_USER_CAPABILITIES
+
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TABLE IF NOT EXISTS local_migration_markers (name TEXT PRIMARY KEY)")
+        marker = conn.execute("INSERT OR IGNORE INTO local_migration_markers (name) VALUES (?)", ("legacy_entitlement_baseline_v1",))
+        if marker.rowcount:
+            conn.executemany(
+                "INSERT OR IGNORE INTO user_feature_entitlements (user_id, feature_key, enabled) SELECT user_id, ?, 1 FROM users",
+                [(feature,) for feature in BASELINE_USER_CAPABILITIES],
+            )
+        marker = conn.execute("INSERT OR IGNORE INTO local_migration_markers (name) VALUES (?)", ("creative_entitlement_baseline_v1",))
+        if marker.rowcount:
+            conn.executemany(
+                "INSERT OR IGNORE INTO user_feature_entitlements (user_id, feature_key, enabled) SELECT user_id, ?, 1 FROM users",
+                [(feature,) for feature in ("creative.read", "creative.write")],
+            )
+        marker = conn.execute("INSERT OR IGNORE INTO local_migration_markers (name) VALUES (?)", ("finance_inventory_read_baseline_v1",))
+        if marker.rowcount:
+            conn.executemany(
+                "INSERT OR IGNORE INTO user_feature_entitlements (user_id, feature_key, enabled) SELECT user_id, ?, 1 FROM users",
+                [(feature,) for feature in ("finance.read", "inventory.read")],
+            )
+        if "admin_mfa_verified_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}:
+            conn.execute("ALTER TABLE sessions ADD COLUMN admin_mfa_verified_at TEXT")
+        if "archived_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(poster_drafts)")}:
+            conn.execute("ALTER TABLE poster_drafts ADD COLUMN archived_at TEXT")
         offering_cols = {r["name"] for r in conn.execute("PRAGMA table_info(offerings)")}
         if "description" not in offering_cols:
             conn.execute("ALTER TABLE offerings ADD COLUMN description TEXT NOT NULL DEFAULT ''")
@@ -1027,10 +1077,7 @@ def db_transaction(
             try:
                 if config.statement_timeout_ms is not None:
                     with pg_conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT set_config('statement_timeout', %s, true)",
-                            (str(config.statement_timeout_ms),),
-                        )
+                        cur.execute(f"SET LOCAL statement_timeout = {int(config.statement_timeout_ms)}")
                 yield _PostgresConnectionAdapter(pg_conn)
                 pg_conn.commit()
             except Exception:
@@ -1043,10 +1090,7 @@ def db_transaction(
     try:
         if config.statement_timeout_ms is not None:
             with pg_conn.cursor() as cur:
-                cur.execute(
-                    "SELECT set_config('statement_timeout', %s, true)",
-                    (str(config.statement_timeout_ms),),
-                )
+                cur.execute(f"SET LOCAL statement_timeout = {int(config.statement_timeout_ms)}")
         yield _PostgresConnectionAdapter(pg_conn)
         pg_conn.commit()
     except Exception:

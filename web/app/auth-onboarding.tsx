@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import {
   AlertCircle,
   Building2,
@@ -17,7 +18,7 @@ import {
   Sun,
   User,
 } from "lucide-react";
-import { api, formatUserError } from "./client";
+import { api, ApiError, formatUserError } from "./client";
 import { useTheme } from "./theme";
 
 export type AuthMode =
@@ -33,6 +34,7 @@ interface AuthOnboardingProps {
   initialMode?: AuthMode;
   initialActorId?: string;
   initialBusinessName?: string;
+  initialError?: string;
   devAuthEnabled?: boolean;
   registrationClosed?: boolean;
   trialRegistration?: boolean;
@@ -43,6 +45,7 @@ export function AuthOnboardingModal({
   initialMode = "login",
   initialActorId = "",
   initialBusinessName = "",
+  initialError = "",
   devAuthEnabled = true,
   registrationClosed = false,
   trialRegistration = false,
@@ -52,7 +55,7 @@ export function AuthOnboardingModal({
   const running = useRef(false);
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialError);
   const [success, setSuccess] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
 
@@ -64,6 +67,8 @@ export function AuthOnboardingModal({
   const [npwp, setNpwp] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [requiresTotp, setRequiresTotp] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   const [verificationToken, setVerificationToken] = useState("");
@@ -102,13 +107,14 @@ export function AuthOnboardingModal({
         item: {
           actor_id: string;
           full_name: string;
+          global_role?: string;
           pending_business_name?: string | null;
           workspace: { workspace_id: string; name: string } | null;
         };
-      }>("auth/login", "", { email, password, remember_me: rememberMe });
+      }>("auth/login", "", { email, password, remember_me: rememberMe, ...(requiresTotp ? { totp_code: totpCode } : {}) });
 
       const item = res.item;
-      if (!item.workspace) {
+      if (!item.workspace && item.global_role !== "SUPER_ADMIN") {
         setCurrentActorId(item.actor_id);
         if (item.pending_business_name) setBusinessName(item.pending_business_name);
         setMode("onboarding");
@@ -119,6 +125,10 @@ export function AuthOnboardingModal({
         onAuthenticated(sessionData);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === "admin_mfa_required") {
+        setRequiresTotp(true);
+        setTotpCode("");
+      }
       setError(formatUserError(err, "Gagal masuk. Periksa email dan password Anda."));
     } finally {
       running.current = false;
@@ -507,6 +517,7 @@ export function AuthOnboardingModal({
               {mode === "reset-password" && "Masukkan token dan kata sandi baru yang aman."}
               {mode === "onboarding" && "Daftarkan unit usaha Anda untuk mengaktifkan ruang kerja."}
             </p>
+            {(mode === "login" || mode === "register") && <Link href="/privasi" target="_blank" rel="noopener">Pemberitahuan privasi</Link>}
           </div>
 
           {error && (
@@ -566,6 +577,14 @@ export function AuthOnboardingModal({
                   </button>
                 </div>
               </div>
+
+              {requiresTotp && (
+                <div className="auth-field">
+                  <label htmlFor="login-totp">Kode authenticator administrator</label>
+                  <input id="login-totp" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}"
+                    maxLength={6} value={totpCode} onChange={(event) => setTotpCode(event.target.value)} required />
+                </div>
+              )}
 
               <div className="auth-options-row">
                 <label className="auth-checkbox-label">
@@ -967,9 +986,9 @@ export function AuthOnboardingModal({
                     onChange={(e) => setBusinessCategory(e.target.value)}
                   />
                   <datalist id="sector-options">
-                    <option value="F&B / Kuliner" />
+                    <option value="F&amp;B / Kuliner" />
                     <option value="Retail / Toko Sembako" />
-                    <option value="Jasa & Layanan" />
+                    <option value="Jasa &amp; Layanan" />
                     <option value="Produksi / Kerajinan" />
                     <option value="Agribisnis / Bahan Pangan" />
                   </datalist>

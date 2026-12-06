@@ -1,10 +1,11 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 
 const root = resolve(process.cwd(), "..");
 const python = process.env.MARKETSTUDIO_TEST_PYTHON ?? join(root, ".venv/bin/python");
@@ -91,11 +92,29 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect.poll(async () => (await fetch(`${upstream}/health`).catch(() => undefined))?.status).toBe(200);
     await expect.poll(async () => (await fetch(origin).catch(() => undefined))?.status).toBe(200);
 
+    // Report a failure after the real Univer command has changed its cells.
+    // Instrument only the workbook chunk served to this test browser.
+    const chunks = join(process.cwd(), ".next", "static", "chunks");
+    const workbookChunks = readdirSync(chunks).filter((file) =>
+      file.endsWith(".js") && readFileSync(join(chunks, file), "utf8").includes("Proyeksi lembar terhubung gagal diperbarui."),
+    );
+    expect(workbookChunks).toHaveLength(1);
+    await page.route(`**/_next/static/chunks/${workbookChunks[0]}`, async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const command = /([\w$]+)\.syncExecuteCommand\(("sheet\.mutation\.set-range-values"),/g;
+      expect([...source.matchAll(command)]).toHaveLength(1);
+      const instrumented = source.replace(command,
+        '((id, params) => { const result = $1.syncExecuteCommand(id, params); return globalThis.__testLinkedMutation?.(params.subUnitId, result, () => $1.getActiveWorkbook().getSheetBySheetId(params.subUnitId).getMaxRows()) ?? result; })($2,',
+      );
+      await route.fulfill({ response, body: instrumented });
+    });
+
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.goto(origin);
+    await page.goto(`${origin}/app`);
     await login(page, "owner-wb", owner);
 
     await page.getByLabel("Nama usaha").fill("Toko Workbook");
@@ -153,14 +172,167 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       }
       await route.continue();
     });
-    await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
+    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/worksheet`);
     await expect(page.locator('p[role="alert"]')).toContainText("Gagal memuat sementara.");
     await page.getByRole("button", { name: "Muat ulang lembar kerja" }).click();
     await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
+    await expect(page.getByText("Data terhubung", { exact: true })).toBeVisible();
     const editorRegion = page.getByLabel("Editor lembar kerja");
     const worksheetCanvas = editorRegion.locator('canvas[id^="univer-sheet-main-canvas_"]').first();
     await expect(worksheetCanvas).toBeVisible();
+    await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-theme-probe", "same-workbook"));
+    const nameBox = editorRegion.getByLabel("Nama sel", { exact: true });
+    const selectedCell = await nameBox.inputValue();
+    await page.getByRole("button", { name: "Ganti ke mode gelap" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "dark");
+    await expect(worksheetCanvas).toHaveAttribute("data-theme-probe", "same-workbook");
+    await expect(nameBox).toHaveValue(selectedCell);
+    await page.getByRole("button", { name: "Ganti ke mode terang" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme-mode", "light");
+    await expect(worksheetCanvas).toHaveAttribute("data-theme-probe", "same-workbook");
+    await expect(editorRegion.getByLabel("Nama sel", { exact: true })).toBeVisible();
+    const borderMenu = editorRegion.getByRole("button", { name: "Border More" }).first();
+    await borderMenu.focus();
+    await page.keyboard.press("Enter");
+    await expect(borderMenu).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(borderMenu).toHaveAttribute("aria-expanded", "false");
+    await expect(borderMenu).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(borderMenu).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(borderMenu).toHaveAttribute("aria-expanded", "false");
+    const borderAudit = await new AxeBuilder({ page }).include('[data-u-command="sheet.command.set-border-basic"]').analyze();
+    expect(borderAudit.violations).toEqual([]);
+    for (const command of ["sheet.command.set-range-font-family", "sheet.command.set-range-fontsize"]) {
+      const control = editorRegion.locator(`[data-u-command="${command}"]`).filter({ visible: true });
+      const dropdown = control.locator("button").first();
+      await dropdown.focus();
+      await page.keyboard.press("Enter");
+      await expect(dropdown).toHaveAttribute("aria-expanded", "true");
+      await page.keyboard.press("Escape");
+      await expect(dropdown).toHaveAttribute("aria-expanded", "false");
+      await expect(dropdown).toBeFocused();
+      const audit = await new AxeBuilder({ page }).include(`[data-u-command="${command}"]`).analyze();
+      expect(audit.violations).toEqual([]);
+    }
+    const namedRanges = editorRegion.getByRole("button", { name: "Daftar nama sel" });
+    await namedRanges.focus();
+    await expect(namedRanges).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.press("Enter");
+    await expect(namedRanges).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(namedRanges).toHaveAttribute("aria-expanded", "false");
+    const nameBoxAudit = await new AxeBuilder({ page }).include('[data-u-comp="defined-name"]').analyze();
+    expect(nameBoxAudit.violations).toEqual([]);
+    await namedRanges.focus();
+    await page.keyboard.press("Space");
+    await expect(namedRanges).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(namedRanges).toHaveAttribute("aria-expanded", "false");
+    await expect(editorRegion.getByRole("button", { name: "Tambah lembar" })).toBeVisible();
+    const sheetList = page.getByRole("button", { name: "Daftar lembar", exact: true });
+    await expect(sheetList).toHaveCount(1);
+    const nativeSheetList = editorRegion.locator('[data-slot="dropdown-menu-trigger"]').filter({
+      has: page.locator('button[data-u-comp="sheet-bar-append-button"]'),
+    });
+    await expect(nativeSheetList).toHaveCount(1);
+    await expect(nativeSheetList).toBeHidden();
+    await sheetList.focus();
+    await page.keyboard.press("Enter");
+    await expect(sheetList).toHaveAttribute("aria-expanded", "true");
+    const menu = page.getByRole("menu", { name: "Daftar lembar" });
+    const summarySheet = menu.getByRole("menuitemradio", { name: "Ringkasan", exact: true });
+    await expect(summarySheet).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Produk & Jasa" })).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await expect(sheetList).toBeFocused();
+    await expect(editorRegion.getByRole("tab", { name: "Ringkasan", exact: true })).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Space");
+    await expect(summarySheet).toHaveAttribute("aria-checked", "true");
+    expect((await new AxeBuilder({ page }).include("[data-sheet-selector]").include('[role="menu"][aria-labelledby]').analyze()).violations).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(sheetList).toBeFocused();
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.keyboard.press("Enter");
+      await expect(summarySheet).toBeFocused();
+      await page.keyboard.press(key);
+      await expect(sheetList).toHaveAttribute("aria-expanded", "false");
+      await expect(sheetList).not.toBeFocused();
+      await sheetList.focus();
+    }
+    const tabs = editorRegion.locator('[data-u-comp="slide-tab-item"]');
+    const originalIds = await tabs.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-id")));
+    await editorRegion.getByRole("button", { name: "Tambah lembar" }).click();
+    await expect(tabs).toHaveCount(originalIds.length + 1);
+    const added = await tabs.evaluateAll((nodes, previous) => nodes
+      .map((node) => ({ id: node.getAttribute("data-id"), name: node.textContent?.trim() }))
+      .find((node) => !previous.includes(node.id)), originalIds);
+    expect(added?.id).toBeTruthy();
+    const addedTab = editorRegion.locator(`[data-u-comp="slide-tab-item"][data-id="${added!.id}"]`);
+    await addedTab.dblclick();
+    const rename = addedTab.locator('[contenteditable="true"]');
+    await rename.fill("Lembar Uji Akses");
+    await rename.press("Enter");
+    await expect(addedTab).toHaveText("Lembar Uji Akses");
+    await addedTab.click({ button: "right" });
+    await page.getByText("Hide", { exact: true }).click();
+    await expect(addedTab).toHaveCount(0);
+    await editorRegion.getByRole("tab", { name: "Lembar Kustom" }).click({ button: "right" });
+    await page.getByText("Unhide", { exact: true }).click();
+    const hiddenSheet = menu.getByRole("menuitemradio", { name: /Lembar Uji Akses/ });
+    await expect(hiddenSheet).toBeVisible();
+    await expect(hiddenSheet).toBeEnabled();
+    await hiddenSheet.click();
+    await expect(addedTab).toHaveAttribute("aria-selected", "true");
+    await addedTab.click({ button: "right" });
+    await page.getByText("Delete", { exact: true }).click();
+    await page.getByRole("dialog", { name: "Delete worksheet" }).getByRole("button", { name: "OK", exact: true }).click();
+    await expect(addedTab).toHaveCount(0);
+    await sheetList.click();
+    await expect(hiddenSheet).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    const zoomSlider = editorRegion.getByRole("slider");
+    await expect(zoomSlider).toBeVisible();
+    const initialZoom = await zoomSlider.getAttribute("aria-valuenow");
+    await zoomSlider.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(zoomSlider).not.toHaveAttribute("aria-valuenow", initialZoom!);
+    await page.keyboard.press("ArrowLeft");
+    await expect(zoomSlider).toHaveAttribute("aria-valuenow", initialZoom!);
+    await editorRegion.getByText("Ringkasan", { exact: true }).click();
+
+    // Both exports generate an actual file from the current workbook.
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    const xlsxDownload = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Ekspor ke .xlsx" }).click();
+    const xlsx = await xlsxDownload;
+    expect(xlsx.suggestedFilename()).toMatch(/\.xlsx$/);
+    expect(readFileSync((await xlsx.path())!).subarray(0, 2).toString()).toBe("PK");
+    await page.route(`**/api/workspaces/${workspaceId}/worksheet/export`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: "invalid export" }));
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Ekspor ke .xlsx" }).click();
+    await expect(page.getByText("Gagal mengekspor .xlsx.")).toBeVisible();
+    await page.unroute(`**/api/workspaces/${workspaceId}/worksheet/export`);
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    const csvDownload = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Ekspor ke .csv" }).click();
+    const csv = await csvDownload;
+    expect(csv.suggestedFilename()).toBe("Ringkasan.csv");
+    expect(readFileSync((await csv.path())!, "utf8").length).toBeGreaterThan(1);
+
+    // Resizing the sidebar must resize the existing editor without remounting it.
+    await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-resize-probe", "same-canvas"));
+    const initialWidth = await worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width);
+    await page.getByRole("button", { name: "Ringkas sidebar" }).click();
+    await expect.poll(() => worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width)).toBeGreaterThan(initialWidth);
+    await expect(worksheetCanvas).toHaveAttribute("data-resize-probe", "same-canvas");
+    await page.getByRole("button", { name: "Perluas sidebar" }).click();
+    await expect.poll(() => worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width)).toBe(initialWidth);
+    await expect(worksheetCanvas).toHaveAttribute("data-resize-probe", "same-canvas");
 
     // Verify linked tabs appear in Univer footer sheet bar; no legacy button when v3_worksheets is empty
     await expect(editorRegion.getByText("Ringkasan", { exact: true })).toBeVisible();
@@ -212,6 +384,12 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await worksheetCanvas.click({ position: { x: 64, y: 30 } });
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("43500");
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    const customCsvDownload = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Ekspor ke .csv" }).click();
+    const customCsv = await customCsvDownload;
+    expect(customCsv.suggestedFilename()).toBe("Lembar Kustom.csv");
+    expect(readFileSync((await customCsv.path())!, "utf8")).toContain("43500");
 
     // Save via PUT CAS -> intercept once to verify retry on 503 works cleanly
     let failFirstPut = true;
@@ -258,25 +436,93 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("43500");
 
-    // Record another sale in Business Studio -> linked sheet and cross-sheet formula recalculate!
-    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
-    await expect(page).toHaveURL(`${origin}/`);
-    await bizSub.getByRole("button", { name: "Penjualan" }).click();
-    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
-    const sale2Dialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
-    await sale2Dialog.getByLabel("Jumlah").fill("2");
-    await sale2Dialog.getByLabel("Total penjualan (Rp)").fill("29000");
-    await sale2Dialog.getByRole("button", { name: "Catat penjualan" }).click();
-    await expect(sale2Dialog).toHaveCount(0);
-
-    const ledgerAfterSale2 = ledgerSnapshot();
-    await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
-    await expect(worksheetCanvas).toBeVisible();
+    // An incomplete projection must fail before modifying any linked cell.
+    const syncPath = `**/api/workspaces/${workspaceId}/workbook`;
+    const incompleteProjection = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      body.item.linked_sheets = body.item.linked_sheets.filter((sheet: { id: string }) => sheet.id !== "keuangan");
+      body.item.linked_sheets[0].cellData["1"]["2"].v = 1;
+      await route.fulfill({ response, json: body });
+    };
+    await page.route(syncPath, incompleteProjection);
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByText("Proyeksi lembar terhubung tidak lengkap.")).toBeVisible();
     await worksheetCanvas.click({ position: { x: 64, y: 30 } });
     await page.keyboard.press("Control+c");
-    // Omzet is now 58000 + Harga Jual 14500 = 72500
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("43500");
+    await page.unroute(syncPath, incompleteProjection);
+
+    // Another client writes a sale. Sync updates linked data and formulas in the same workbook.
+    await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-sync-probe", "same-workbook"));
+    const newSale = await page.evaluate(async (wsId) => {
+      const products = await fetch(`/api/workspaces/${wsId}/offerings`).then((res) => res.json());
+      const item = products.items[0];
+      return (await fetch(`/api/workspaces/${wsId}/sales`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lines: [{ offering_id: item.offering_id, qty: "2", total_price_idr: 29000 }] }),
+      })).status;
+    }, workspaceId);
+    expect(newSale).toBe(201);
+    const ledgerAfterSale2 = ledgerSnapshot();
+    // Fail after both linked sheets changed. The rollback must restore the old
+    // formula result, keep an unsaved custom edit, and retain permission revocation.
+    await worksheetCanvas.dblclick({ position: { x: 64, y: 110 } });
+    await page.keyboard.insertText("Edit lokal saat rollback");
+    await page.keyboard.press("Enter");
+    const ownerMembership = `WHERE workspace_id = '${workspaceId}' AND actor_id = 'owner-wb'`;
+    sql(db, `UPDATE workspace_memberships SET role = 'member' ${ownerMembership}`);
+    await page.route(syncPath, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.item.linked_sheets[0].rowCount = 35;
+      body.item.linked_sheets[1].cellData["1"]["5"].v = 1;
+      await route.fulfill({ response, json: body });
+    }, { times: 1 });
+    await page.evaluate(() => {
+      const mutations: { id: string; applied: boolean; rows: number }[] = [];
+      let summaryRows: (() => number) | undefined;
+      Object.assign(globalThis, {
+        __testLinkedMutations: mutations,
+        __testSummaryRows: () => summaryRows?.(),
+        __testLinkedMutation(id: string, applied: boolean, readRows: () => number) {
+          if (id === "ringkasan") summaryRows = readRows;
+          mutations.push({ id, applied, rows: readRows() });
+          return mutations.length === 2 ? false : applied;
+        },
+      });
+    });
+
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByText("Proyeksi lembar terhubung gagal diperbarui.")).toBeVisible();
+    expect(await page.evaluate(() => Reflect.get(globalThis, "__testLinkedMutations"))).toEqual([
+      { id: "ringkasan", applied: true, rows: 35 }, { id: "produk-jasa", applied: true, rows: 20 },
+      { id: "produk-jasa", applied: true, rows: 20 }, { id: "ringkasan", applied: true, rows: 35 },
+    ]);
+    await expect(page.getByText("Baca saja.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
+    for (const [y, value] of [[30, "43500"], [110, "Edit lokal saat rollback"]] as const) {
+      await worksheetCanvas.click({ position: { x: 64, y } });
+      await page.keyboard.press("Control+c");
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
+    }
+    await expect(worksheetCanvas).toHaveAttribute("data-sync-probe", "same-workbook");
+    expect(sql(db, "SELECT workbook_json FROM v3_workbooks")).not.toContain("Edit lokal saat rollback");
+    expect(await page.evaluate(() => Reflect.get(globalThis, "__testSummaryRows")())).toBe(20);
+    sql(db, `UPDATE workspace_memberships SET role = 'owner' ${ownerMembership}`);
+    await page.evaluate(() => Reflect.deleteProperty(globalThis, "__testLinkedMutation"));
+
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByText("Data terhubung diperbarui.")).toBeVisible();
+    await expect(worksheetCanvas).toHaveAttribute("data-sync-probe", "same-workbook");
+    await worksheetCanvas.click({ position: { x: 64, y: 30 } });
+    await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("72500");
     expect(ledgerSnapshot()).toEqual(ledgerAfterSale2);
+    await worksheetCanvas.click({ position: { x: 64, y: 110 } });
+    await page.keyboard.press("Delete");
 
     // Revision conflict (409): simulate concurrent PUT before clicking Save in UI
     const concurrentStatus = await page.evaluate(async (wsId) => {
@@ -482,6 +728,73 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Versi Server Baru");
     expect(ledgerSnapshot()).toEqual(ledgerAfterSale2);
 
+    // Hold the first autosave response after commit, then edit another cell.
+    const autosavePath = `**/api/workspaces/${workspaceId}/workbook`;
+    let releaseFirstSave!: () => void;
+    const held = new Promise<void>((resolve) => { releaseFirstSave = resolve; });
+    let saveRequests = 0;
+    await page.route(autosavePath, async (route) => {
+      if (route.request().method() !== "PUT" || ++saveRequests !== 1) return route.continue();
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    try {
+      await worksheetCanvas.dblclick({ position: { x: 64, y: 50 } });
+      await page.keyboard.insertText("Edit autosave pertama");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => saveRequests, { timeout: 20_000 }).toBe(1);
+
+      await worksheetCanvas.dblclick({ position: { x: 64, y: 70 } });
+      await page.keyboard.insertText("Edit autosave kedua");
+      await page.keyboard.press("Enter");
+      await expect(page.getByText("Perubahan lokal", { exact: true })).toBeVisible();
+      // The second debounce expires while the first request is still in flight.
+      await page.waitForTimeout(15_100);
+      expect(saveRequests).toBe(1);
+      const firstSave = page.waitForResponse((response) => response.url().endsWith("/workbook") && response.request().method() === "PUT");
+      releaseFirstSave();
+      expect((await firstSave).ok()).toBe(true);
+      await expect(page.getByText("Perubahan lokal", { exact: true })).toBeVisible();
+
+      await expect(page.getByText("Tersimpan", { exact: true })).toBeVisible({ timeout: 20_000 });
+      expect(saveRequests).toBe(2);
+      const stored = sql(db, "SELECT workbook_json FROM v3_workbooks");
+      expect(JSON.stringify(stored)).toContain("Edit autosave pertama");
+      expect(JSON.stringify(stored)).toContain("Edit autosave kedua");
+    } finally {
+      releaseFirstSave();
+      await page.unroute(autosavePath);
+    }
+
+    // Refresh applies a permission change while preserving the same workbook.
+    await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-sync-probe", "same-workbook"));
+    const membership = `WHERE workspace_id = '${workspaceId}' AND actor_id = 'owner-wb'`;
+    sql(db, `UPDATE workspace_memberships SET role = 'member' ${membership}`);
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByText("Baca saja.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toHaveCount(0);
+    await expect(worksheetCanvas).toHaveAttribute("data-sync-probe", "same-workbook");
+    sql(db, `UPDATE workspace_memberships SET role = 'owner' ${membership}`);
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
+
+    let remoteFormulaRequests = 0;
+    const remoteFormulaUrl = "https://images.example.test/workbook-formula.png";
+    await page.route(remoteFormulaUrl, (route) => {
+      remoteFormulaRequests += 1;
+      return route.fulfill({ status: 404 });
+    });
+    await worksheetCanvas.dblclick({ position: { x: 157, y: 110 } });
+    await page.keyboard.insertText(`=IMAGE("${remoteFormulaUrl}")`);
+    await page.keyboard.press("Enter");
+    await worksheetCanvas.click({ position: { x: 157, y: 110 } });
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("#NAME?");
+    expect(remoteFormulaRequests).toBe(0);
+    await page.keyboard.press("Delete");
+    await page.unroute(remoteFormulaUrl);
+
     // Create a second workspace -> must NOT see first workspace's legacy sheet or button
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();
     await page.getByRole("button", { name: "Pengaturan" }).click();
@@ -492,7 +805,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
     await selector.selectOption({ label: "Toko Tanpa Legacy" });
     await expect(selector.locator("option:checked")).toHaveText("Toko Tanpa Legacy");
-    await page.getByRole("link", { name: "Lembar kerja", exact: true }).click();
+    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
     await expect(worksheetCanvas).toBeVisible();
     await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);
 
@@ -558,7 +871,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     const otherPage = await browser.newPage();
     try {
-      await otherPage.goto(origin);
+      await otherPage.goto(`${origin}/app`);
       await login(otherPage, "outsider-wb", outsider);
       const isolated = await otherPage.evaluate(async (wsId) => {
         const stored = JSON.parse(sessionStorage.getItem("marketstudio.session") ?? "{}");

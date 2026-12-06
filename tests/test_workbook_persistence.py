@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import io
 import os
 import secrets
 import tempfile
 import unittest
+import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
@@ -82,6 +85,58 @@ class WorkbookPersistenceTest(unittest.TestCase):
                 )
                 for tbl in tables
             }
+
+    def test_export_escapes_sheet_name_bounds_body_and_checks_tenant(self) -> None:
+        headers_a = self._headers_for("tenant_a")
+        headers_b = self._headers_for("tenant_b")
+        workspace = self._create_workspace(headers_a, "Ekspor")
+        path = f"/v1/workspaces/{workspace}/worksheet/export"
+        payload = {"snapshot": {"sheetOrder": ["a"], "sheets": {"a": {"name": 'Nama " & <tes>', "cellData": {}}}}}
+        self.assertEqual(self.client.post(path, headers=headers_b, json=payload).status_code, 404)
+        response = self.client.post(path, headers=headers_a, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            root = ET.fromstring(archive.read("xl/workbook.xml"))
+        sheet = root.find(".//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet")
+        self.assertIsNotNone(sheet)
+        self.assertEqual(sheet.attrib["name"], 'Nama " & <tes>')
+        for cell_data in ({"500": {"0": {"v": "x"}}}, {"0": {"52": {"v": "x"}}}, {"9" * 5000: {}}):
+            bad = {"snapshot": {"sheetOrder": ["a"], "sheets": {"a": {"name": "A", "cellData": cell_data}}}}
+            self.assertEqual(self.client.post(path, headers=headers_a, json=bad).status_code, 422)
+        too_large = {"snapshot": {"sheets": {}, "padding": "x" * 1_048_577}}
+        self.assertEqual(self.client.post(path, headers=headers_a, json=too_large).status_code, 400)
+
+    def test_xlsx_exports_local_formulas_and_literal_text(self) -> None:
+        headers = self._headers_for("tenant_a")
+        workspace = self._create_workspace(headers, "Ekspor Formula")
+        path = f"/v1/workspaces/{workspace}/worksheet/export"
+        snapshot = {"sheetOrder": ["custom"], "sheets": {"custom": {"name": "Lembar", "cellData": {
+            "0": {"0": {"v": "=3+4\u0001"}, "1": {"f": "=SUM(2,3)", "v": 5}, "2": {"v": True}},
+        }}}}
+        response = self.client.post(path, headers=headers, json={"snapshot": snapshot})
+        self.assertEqual(response.status_code, 200, response.text)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            for name in archive.namelist():
+                ET.fromstring(archive.read(name))
+            root = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        self.assertEqual(root.find(".//s:c[@r='A1']/s:is/s:t", ns).text, "=3+4_x0001_")
+        self.assertEqual(root.find(".//s:c[@r='B1']/s:f", ns).text, "SUM(2,3)")
+        self.assertEqual(root.find(".//s:c[@r='C1']", ns).attrib["t"], "b")
+        cell = snapshot["sheets"]["custom"]["cellData"]["0"]["1"]
+        for formula in ('=IMAGE("fixture")', "='[External.xlsx]Sheet'!A1", '=_xlfn.WEBSERVICE("fixture")'):
+            cell["f"] = formula
+            self.assertEqual(self.client.post(path, headers=headers, json={"snapshot": snapshot}).status_code, 422)
+        cell["f"] = "=2+3"
+        cell["v"] = float("inf")
+        response = self.client.post(path, headers=headers, content=json.dumps({"snapshot": snapshot}))
+        self.assertEqual(response.status_code, 422)
+        cell["v"] = 5
+        snapshot["sheetOrder"].append("duplicate")
+        snapshot["sheets"]["duplicate"] = {"name": "lembar", "cellData": {}}
+        self.assertEqual(self.client.post(path, headers=headers, json={"snapshot": snapshot}).status_code, 422)
+        with db_transaction(self.db_path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM v3_workbooks").fetchone()["n"], 0)
 
     def test_two_tenants_isolation_and_authorization(self) -> None:
         headers_a = self._headers_for("tenant_a")
@@ -220,17 +275,17 @@ class WorkbookPersistenceTest(unittest.TestCase):
         init_item = initial.json()["item"]
         self.assertEqual(init_item["revision"], 0)
         self.assertTrue(init_item["can_edit"])
-        self.assertEqual(init_item["linked_projections_status"], "partial")
+        self.assertEqual(init_item["linked_projections_status"], "complete")
         self.assertEqual(
             [s["id"] for s in init_item["linked_sheets"]],
-            ["ringkasan", "produk-jasa", "pembelian", "penjualan", "persediaan", "keuangan"],
+            ["ringkasan", "produk-jasa", "pembelian", "penjualan", "persediaan", "keuangan", "hpp-costing", "bep"],
         )
         self.assertTrue(all(s["read_only"] and s["server_owned"] for s in init_item["linked_sheets"]))
         self.assertTrue(init_item["linked_sheets"][0]["materialized"])
         self.assertTrue(init_item["linked_sheets"][1]["materialized"])
         self.assertTrue(init_item["linked_sheets"][2]["materialized"])
         self.assertTrue(init_item["linked_sheets"][3]["materialized"])
-        self.assertTrue(all(not s["materialized"] for s in init_item["linked_sheets"][4:]))
+        self.assertTrue(all(s["materialized"] for s in init_item["linked_sheets"][4:]))
 
         before_ledger = self._ledger_counts(ws_id)
 
@@ -458,7 +513,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
         empty_wb = self.client.get(wb_path, headers=headers)
         self.assertEqual(empty_wb.status_code, 200, empty_wb.text)
         empty_item = empty_wb.json()["item"]
-        self.assertEqual(empty_item["linked_projections_status"], "partial")
+        self.assertEqual(empty_item["linked_projections_status"], "complete")
         ringkasan_empty = next(s for s in empty_item["linked_sheets"] if s["id"] == "ringkasan")
         self.assertTrue(ringkasan_empty["materialized"])
         self.assertTrue(ringkasan_empty["read_only"])
@@ -539,6 +594,21 @@ class WorkbookPersistenceTest(unittest.TestCase):
             ringkasan["cellData"]["7"]["2"],
             {"v": report["ending_inventory"]["total_value_idr"], "t": 2},
         )
+        inventory = next(sheet for sheet in refreshed_item["linked_sheets"] if sheet["id"] == "persediaan")
+        self.assertEqual(inventory["cellData"]["1"]["2"]["v"], 8)
+        self.assertEqual(inventory["cellData"]["1"]["4"]["v"], report["ending_inventory"]["total_value_idr"])
+        finance = next(sheet for sheet in refreshed_item["linked_sheets"] if sheet["id"] == "keuangan")
+        self.assertEqual(finance["cellData"]["1"]["5"]["v"], -120000)
+        costing = next(sheet for sheet in refreshed_item["linked_sheets"] if sheet["id"] == "hpp-costing")
+        self.assertEqual(costing["cellData"]["1"]["4"]["v"], 12000)
+        self.assertEqual(costing["cellData"]["2"]["5"]["v"], 24000)
+        with_bep = self.client.get(f"{wb_path}?date={tx_date}&bep_fixed_cost_idr=10000", headers=headers)
+        self.assertEqual(with_bep.status_code, 200, with_bep.text)
+        bep = next(sheet for sheet in with_bep.json()["item"]["linked_sheets"] if sheet["id"] == "bep")
+        # Rp 10,000 fixed costs and Rp 2,500 contribution per unit.
+        self.assertEqual(bep["cellData"]["1"]["6"]["v"], 4)
+        self.assertEqual(bep["cellData"]["1"]["7"]["v"], 58000)
+        self.assertEqual(finance["cellData"]["2"]["5"]["v"], report["net_cash_flow_idr"])
         self.assertEqual(self._ledger_counts(ws_id), ledger_before_refresh)
 
         # Invalid date matches reports/daily 422 contract
@@ -750,6 +820,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
             self.client.post(
                 f"/v1/workspaces/{ws_a}/offerings/{svc_open_id}/archive",
                 headers=headers_a,
+                json={"reason": "Tidak lagi dijual"},
             ).status_code,
             200,
         )
@@ -780,7 +851,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
         wb_a = self.client.get(f"{wb_path_a}?date=2026-12-01", headers=headers_a)
         self.assertEqual(wb_a.status_code, 200, wb_a.text)
         item_a = wb_a.json()["item"]
-        self.assertEqual(item_a["linked_projections_status"], "partial")
+        self.assertEqual(item_a["linked_projections_status"], "complete")
         self.assertEqual(self._ledger_counts(ws_a), ledger_before)
 
         # Ringkasan & Produk & Jasa both materialized
@@ -1170,11 +1241,11 @@ class PostgresWorkbookRuntimeTest(unittest.TestCase):
             self._created_workspaces.append(ws_a)
             path_a = f"/v1/workspaces/{ws_a}/workbook"
 
-            # Initial load reflects PostgreSQL runtime & partial linked projections (Ringkasan materialized)
+            # Initial load materializes linked projections against PostgreSQL
             init_res = client.get(path_a, headers=headers_a)
             self.assertEqual(init_res.status_code, 200, init_res.text)
             self.assertEqual(init_res.json()["item"]["revision"], 0)
-            self.assertEqual(init_res.json()["item"]["linked_projections_status"], "partial")
+            self.assertEqual(init_res.json()["item"]["linked_projections_status"], "complete")
 
             # Cross-tenant denial (404 on GET & PUT)
             self.assertEqual(client.get(path_a, headers=headers_b).status_code, 404)

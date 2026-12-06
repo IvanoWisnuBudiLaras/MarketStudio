@@ -48,6 +48,10 @@ _RUNTIME_DOMAIN_TABLES = (
     "v3_batch_expiry",
     "v3_pending_business_names",
     "v3_workbooks",
+    "creative_assets",
+    "creative_image_attempts",
+    "poster_drafts",
+    "catalog_versions",
 )
 
 
@@ -394,6 +398,36 @@ def grant_runtime_privileges(
                 cur.execute(
                     f"CREATE POLICY {policy_name} ON {target_schema}.{tbl} FOR ALL TO {clean_role} USING (true) WITH CHECK (true)"
                 )
+                granted.append(tbl)
+            if cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.private_demo_accounts",)).fetchone()[0]:
+                table = f"{target_schema}.private_demo_accounts"
+                cur.execute(f"REVOKE ALL ON TABLE {table} FROM {clean_role}")
+                cur.execute(f"GRANT SELECT, UPDATE (reviewer, assigned_at, expires_at) ON {table} TO {clean_role}")
+                cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {table}")
+                cur.execute(f"CREATE POLICY {policy_name} ON {table} TO {clean_role} USING (true) WITH CHECK (true)")
+                granted.append("private_demo_accounts")
+            if cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.runtime_settings",)).fetchone()[0]:
+                cur.execute(f"REVOKE ALL ON TABLE {target_schema}.runtime_settings FROM {clean_role}")
+                cur.execute(f"GRANT SELECT, INSERT, UPDATE ON TABLE {target_schema}.runtime_settings TO {clean_role}")
+                cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.runtime_settings")
+                cur.execute(f"CREATE POLICY {policy_name} ON {target_schema}.runtime_settings TO {clean_role} USING (true) WITH CHECK (true)")
+                granted.append("runtime_settings")
+            for tbl in ("user_security_roles", "user_feature_entitlements"):
+                cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.{tbl}",))
+                reg = cur.fetchone()
+                if not reg or reg[0] is None:
+                    continue
+                cur.execute(f"REVOKE ALL ON TABLE {target_schema}.{tbl} FROM {clean_role}")
+                cur.execute(f"GRANT SELECT ON TABLE {target_schema}.{tbl} TO {clean_role}")
+                cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.{tbl}")
+                cur.execute(f"CREATE POLICY {policy_name} ON {target_schema}.{tbl} FOR SELECT TO {clean_role} USING (true)")
+                if tbl == "user_feature_entitlements":
+                    cur.execute(f"GRANT INSERT, UPDATE ON TABLE {target_schema}.{tbl} TO {clean_role}")
+                    for operation in ("insert", "update"):
+                        policy = f"{policy_name}_{operation}"
+                        cur.execute(f"DROP POLICY IF EXISTS {policy} ON {target_schema}.{tbl}")
+                        predicate = "WITH CHECK (true)" if operation == "insert" else "USING (true) WITH CHECK (true)"
+                        cur.execute(f"CREATE POLICY {policy} ON {target_schema}.{tbl} FOR {operation.upper()} TO {clean_role} {predicate}")
                 granted.append(tbl)
             cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.schema_migrations",))
             mig_reg = cur.fetchone()

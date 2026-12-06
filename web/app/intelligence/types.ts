@@ -19,13 +19,14 @@ export interface ToolActivity {
   status: ToolExecutionStatus;
 }
 
-export type ArtifactType = "spreadsheet" | "table" | "chart";
+export type ArtifactType = "spreadsheet" | "table" | "chart" | "diagram" | "form";
 
 export interface WorkspaceTab {
   id: string;
   type: ArtifactType;
   title: string;
   data: Record<string, unknown>;
+  origin?: "assistant";
 }
 
 export interface SavedArtifact {
@@ -34,6 +35,7 @@ export interface SavedArtifact {
   type: ArtifactType;
   title: string;
   data: Record<string, unknown>;
+  origin?: "assistant";
   updatedAt: string;
 }
 

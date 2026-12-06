@@ -42,6 +42,7 @@ from app.db import (
     resolve_db_config,
 )
 from app.domain import DomainError
+from app.operational_http import open_without_redirect
 from app.server import create_server
 from app.service import BaselineService
 
@@ -714,7 +715,7 @@ def verify_operational_health(
             },
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_without_redirect(req, timeout=timeout) as resp:
             duration_ms = (time.perf_counter() - start_time) * 1000.0
             status_code = resp.status
             raw_body = resp.read()
@@ -788,7 +789,7 @@ def run_synthetic_drill(
         service = BaselineService(str(source_db))
 
         # Primary Tenant: Warung Bakso & Sembako (hybrid) with purchases, sales, stock, and cash
-        actor_owner = "usr_demo_owner"
+        actor_owner = "fixture_demo_owner"
         code, seed_info = service.bootstrap_demo_workspace(actor_owner)
         if code not in (200, 201):
             raise BackupRestoreError(f"Gagal menyiapkan workspace demo sintetis: {seed_info}")
@@ -806,7 +807,7 @@ def run_synthetic_drill(
             conn.commit()
 
         # Secondary Tenant: Isolated retail store
-        actor_tenant2 = "usr_tenant_2"
+        actor_tenant2 = "fixture_tenant_2"
         code_2, res_2 = service.create_workspace(
             {"name": "Kios Pulsa & Aksesoris", "business_type": "umkm_hybrid"},
             actor=actor_tenant2,

@@ -8,6 +8,7 @@ export type Workspace = {
 };
 
 export type WorkspaceProfile = {
+  relevance?: { purchase: boolean; inventory: boolean };
   workspace_id: string;
   sector: string;
   business_model: "goods" | "service" | "hybrid";
@@ -32,7 +33,7 @@ export type Offering = {
   inventory_value_idr?: number | null;
   margin_idr?: number | null;
   margin_pct?: number | null;
-  cost_status?: "known" | "unknown";
+  cost_status?: "known" | "unknown" | "restricted";
   cost_source_label?: string;
   requires_stock_movement: boolean;
   is_archived?: boolean;
@@ -233,31 +234,42 @@ export function formatUserError(err: unknown, fallback = "Terjadi kendala saat m
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+export async function retryTransient<T>(request: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try {
+    return await request();
+  } catch (failure) {
+    if (signal?.aborted || !(failure instanceof TypeError ||
+      (failure instanceof ApiError && [502, 503, 504].includes(failure.status)))) throw failure;
+    return request();
+  }
+}
+
 export async function api<T>(
   path: string,
   token = "",
   body?: object,
   key?: string,
   method = body ? "POST" : "GET",
+  options?: { aiConsent?: boolean; signal?: AbortSignal },
 ): Promise<T> {
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (key) headers.set("Idempotency-Key", key);
   if (body) headers.set("Content-Type", "application/json");
+  if (options?.aiConsent) headers.set("X-MarketStudio-AI-Consent", "1");
   const response = await fetch(`/api/${path}`, {
     method,
     headers,
     credentials: "same-origin",
     cache: "no-store",
+    signal: options?.signal,
     body: body ? JSON.stringify(body) : undefined,
   });
   let data: { code?: string; message?: string; field_errors?: Record<string, string> } = {};
   try {
     data = await response.json();
   } catch {
-    if (!response.ok) {
-      throw new ApiError(response.status, formatUserError(new ApiError(response.status, "")), "http_error");
-    }
+    throw new ApiError(response.status || 502, "Respons server tidak valid. Coba lagi.", "invalid_response");
   }
   if (!response.ok) {
     const fieldErrors = data.field_errors ?? {};

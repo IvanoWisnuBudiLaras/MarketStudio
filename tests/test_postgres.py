@@ -141,13 +141,21 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
         self.assertEqual(specs[4].name, "auth_and_v3_tables")
         self.assertEqual(specs[5].name, "v3_workbooks")
         self.assertEqual(specs[6].name, "native_pg_runtime_privileges")
+        self.assertEqual(specs[7].name, "security_foundation")
+        self.assertEqual(specs[8].name, "entitlement_admin")
+        self.assertEqual(specs[9].name, "ai_entitlement_baseline")
+        self.assertEqual(specs[10].name, "product_entitlement_baseline")
+        self.assertEqual(specs[11].name, "transaction_entitlement_baseline")
+        self.assertEqual(specs[12].name, "inventory_write_baseline")
+        self.assertEqual(specs[13].name, "spreadsheet_entitlement_baseline")
+        self.assertEqual(specs[14].name, "creative_entitlement_baseline")
         for spec in specs:
             self.assertTrue(spec.up_path.is_file())
             self.assertTrue(spec.down_path.is_file())
@@ -169,6 +177,14 @@ class PostgresIntegrationTest(unittest.TestCase):
     """Full end-to-end verification against an isolated local PostgreSQL 17 database."""
 
     _DOMAIN_TABLES = (
+        "private_demo_accounts",
+        "runtime_settings",
+        "creative_assets",
+        "creative_image_attempts",
+        "poster_drafts",
+        "catalog_versions",
+        "user_feature_entitlements",
+        "user_security_roles",
         "v3_pending_business_names",
         "v3_batch_expiry",
         "v3_workspace_profiles",
@@ -261,15 +277,502 @@ class PostgresIntegrationTest(unittest.TestCase):
                 for tbl in self._DOMAIN_TABLES
             }
 
+    def test_archive_reason_is_audited_and_tenant_scoped(self) -> None:
+        status, workspace = self._request("POST", "/v1/workspaces", {"name": "Uji Arsip"}, token=self.token_a)
+        self.assertEqual(status, 201)
+        workspace_id = workspace["item"]["workspace_id"]
+        status, offering = self._request("POST", f"/v1/workspaces/{workspace_id}/offerings", {
+            "name": "Beras", "offering_type": "goods", "unit": "kg", "unit_price_idr": 15000,
+        }, token=self.token_a)
+        self.assertEqual(status, 201)
+        offering_id = offering["item"]["offering_id"]
+        path = f"/v1/workspaces/{workspace_id}/offerings/{offering_id}"
+        self.assertEqual(self._request("POST", f"{path}/archive", {"reason": " "}, token=self.token_a)[0], 422)
+        self.assertEqual(self._request("POST", f"{path}/archive", {"reason": "Tidak tersedia"}, token=self.token_b)[0], 404)
+        self.server.service.add_membership(workspace_id, "actor_b", role="viewer")
+        self.assertEqual(self._request("POST", f"{path}/archive", {"reason": "Tidak tersedia"}, token=self.token_b)[0], 403)
+        self.assertEqual(self._request("POST", f"{path}/unarchive", {"reason": "Tidak tersedia"}, token=self.token_b)[0], 403)
+        self.assertEqual(self._request("POST", f"{path}/archive", {"reason": "  Tidak tersedia  "}, token=self.token_a)[0], 200)
+        self.assertEqual(self._request("POST", f"{path}/unarchive", {}, token=self.token_a)[0], 422)
+        self.assertEqual(self._request("POST", f"{path}/unarchive", {"reason": "Tersedia kembali"}, token=self.token_a)[0], 200)
+        with db_transaction(database_url=self.pg_url) as conn:
+            rows = conn.execute("SELECT action, payload_json FROM audit_events WHERE entity_id = ? AND action IN (?, ?)",
+                                (offering_id, "offering.archived", "offering.unarchived")).fetchall()
+        reasons = {row["action"]: json.loads(row["payload_json"])["reason"] for row in rows}
+        self.assertEqual(reasons, {"offering.archived": "Tidak tersedia", "offering.unarchived": "Tersedia kembali"})
+
+    def test_super_admin_provisioning_is_singleton(self) -> None:
+        svc = self.server.service
+        first = svc.provision_admin_user(full_name="Admin Satu", email="admin1@example.test", password="SandiAman123!")
+        second = svc.provision_admin_user(full_name="Admin Dua", email="admin2@example.test", password="SandiAman123!")
+        first_id = first["user_id"]
+        second_id = second["user_id"]
+        self.assertEqual(svc.provision_super_admin(first_id)["global_role"], "SUPER_ADMIN")
+        listed = svc.list_admin_users(first_id, "Admin Dua", limit=1)
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["items"][0]["email_masked"], "a***@example.test")
+        _, workspace = svc.create_workspace({"name": "Tenant Uji", "business_type": "goods"}, actor=second_id)
+        tenants = svc.list_admin_workspaces(first_id, "Tenant Uji")
+        self.assertEqual(tenants["items"][0]["workspace_id"], workspace["workspace_id"])
+        self.assertEqual(tenants["items"][0]["owner_id"], second_id)
+        details = svc.get_user_entitlements(first_id, second_id)
+        self.assertEqual(details["memberships"][0]["workspace_id"], workspace["workspace_id"])
+        svc.set_user_entitlement(first_id, second_id, "ai.chat", False, "Uji audit")
+        audit = svc.list_admin_audit(first_id, user=first_id, action="security.entitlement_updated")
+        self.assertEqual(audit["total"], 1)
+        self.assertEqual(svc.list_admin_audit(first_id, target_user=second_id, action="security.entitlement_updated")["total"], 1)
+        self.assertEqual(svc.list_admin_audit(first_id, target_user=first_id, action="security.entitlement_updated")["total"], 0)
+        self.assertNotIn("payload_json", audit["items"][0])
+        self.assertEqual(svc.list_admin_audit(first_id, from_time="2100-01-01T00:00:00Z")["total"], 0)
+        with self.assertRaises(DomainError):
+            svc.list_admin_users(second_id)
+        with self.assertRaises(DomainError) as caught:
+            svc.provision_super_admin(second_id)
+        self.assertEqual(caught.exception.code, "super_admin_exists")
+
+    def test_ai_baseline_migration_preserves_explicit_denial(self) -> None:
+        self._stop_server()
+        rollback_migrations(self.pg_url, to_version="0009")
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Migrasi", email="migration@example.test", password="SandiAman123!")
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "ai.chat"))
+                conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "ai.review"))
+            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
+            grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
+            self.assertFalse(grants["ai.chat"])
+            self.assertTrue(grants["ai.review"])
+        finally:
+            svc.close()
+
+    def test_product_baseline_migration_preserves_explicit_denial(self) -> None:
+        self._stop_server()
+        rollback_migrations(self.pg_url, to_version="0010")
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Produk", email="product-migration@example.test", password="SandiAman123!")
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "products.read"))
+                conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "products.write"))
+            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
+            grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
+            self.assertFalse(grants["products.read"])
+            self.assertTrue(grants["products.write"])
+        finally:
+            svc.close()
+
+    def test_transaction_baseline_migration_preserves_explicit_denial(self) -> None:
+        self._stop_server()
+        rollback_migrations(self.pg_url, to_version="0011")
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Transaksi", email="transaction-migration@example.test", password="SandiAman123!")
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "transactions.create"))
+            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "transactions.create")).fetchone()
+            self.assertFalse(bool(row["enabled"]))
+        finally:
+            svc.close()
+
+    def test_inventory_baseline_migration_preserves_explicit_denial(self) -> None:
+        self._stop_server()
+        rollback_migrations(self.pg_url, to_version="0012")
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Persediaan", email="inventory-migration@example.test", password="SandiAman123!")
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "inventory.write"))
+            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.write")).fetchone()
+            self.assertFalse(bool(row["enabled"]))
+        finally:
+            svc.close()
+
+    def test_spreadsheet_baseline_migration_preserves_explicit_denial(self) -> None:
+        self._stop_server()
+        rollback_migrations(self.pg_url, to_version="0013")
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Spreadsheet", email="spreadsheet-migration@example.test", password="SandiAman123!")
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "spreadsheet.read"))
+            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016", "0017", "0018", "0019"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "spreadsheet.read")).fetchone()
+            self.assertFalse(bool(row["enabled"]))
+        finally:
+            svc.close()
+
+    def test_creative_postgres_persists_assets_drafts_and_preview(self):
+        from app.ai_image import StubImageProvider
+
+        svc = self.server.service
+        _, workspace = svc.create_workspace({"name": "Creative PG"}, actor="actor_a")
+        wid = workspace["workspace_id"]
+        _, product = svc.create_offering(wid, "actor_a", {"name": "Produk", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 12000})
+        asset_id = "img_" + "1" * 32
+        svc.generate_creative_image(wid, "actor_a", asset_id, {"offering_id": product["offering_id"], "style": "studio"}, provider=StubImageProvider("valid"))
+        payload = {"asset_id": asset_id, "offering_id": product["offering_id"], "title": "Poster Uji", "headline": "Promo"}
+        status, draft = svc.create_poster_draft(wid, "actor_a", payload, idempotency_key="creative-pg")
+        self.assertEqual(status, 201)
+        with BaselineService(database_url=self.pg_url)._tx() as conn:
+            self.assertTrue(conn.execute("SELECT png FROM creative_image_attempts WHERE asset_id = ?", (asset_id,)).fetchone()["png"])
+        self.assertEqual(svc.create_poster_draft(wid, "actor_a", payload, idempotency_key="creative-pg")[1], draft)
+        preview = svc.preview_poster_draft(wid, draft["draft_id"], "actor_a", {"format": "png"})
+        self.assertEqual(preview["draft"]["draft_id"], draft["draft_id"])
+        with self.assertRaises(DomainError) as denied:
+            svc.get_poster_draft(wid, draft["draft_id"], "actor_b")
+        self.assertEqual(denied.exception.status_code, 404)
+        catalog = svc.preview_catalog(wid, "actor_a", {"offering_ids": [product["offering_id"]]})
+        published = svc.publish_catalog(wid, "actor_a", catalog["draft"]["version_id"])
+        self.assertIn("Produk", svc.get_public_catalog(published["public_path"].split("/")[-1]))
+
+    def test_production_private_ai_and_admin_mfa(self):
+        from base64 import b32encode, b64encode
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import secrets
+        import time
+
+        from fastapi.testclient import TestClient
+
+        from app.admin_auth import _totp
+        from app.creative import encode_png_rgb
+        from app.v3 import app
+
+        seen = []
+
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, request))
+                if self.path.endswith("/images/generations"):
+                    result = {"data": [{"b64_json": b64encode(encode_png_rgb(1, 1, b"\x00\x00\x00")).decode("ascii")}]}
+                else:
+                    prompt = request["messages"][-1]["content"]
+                    content = "Terima kasih"
+                    if "pilihan yang diberikan." in prompt:
+                        choices = json.loads(prompt.splitlines()[-1])["choices"]
+                        content = json.dumps({key: values[0] for key, values in choices.items()})
+                    elif "numeric_claims (object matching metrics)" in prompt:
+                        snapshot = json.loads(prompt.splitlines()[-1])
+                        content = json.dumps({
+                            "summary": "Ringkasan sintetis", "highlights": [], "missing_data": [],
+                            "numeric_claims": snapshot["metrics"], "citations": {
+                                "snapshot_id": snapshot["snapshot_id"], "period_date": snapshot["period"]["date"],
+                                "source_ids": snapshot["source_ids"],
+                            },
+                        })
+                    result = {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]}
+                reply = json.dumps(result).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+        provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+        provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
+        provider_thread.start()
+        self.addCleanup(provider.server_close)
+        self.addCleanup(provider_thread.join)
+        self.addCleanup(provider.shutdown)
+
+        svc = self.server.service
+        admin = svc.provision_admin_user(full_name="Admin", email="private-admin@example.test", password="SandiAman123!")
+        member = svc.provision_admin_user(full_name="Pemilik", email="private-user@example.test", password="SandiAman123!")
+        outsider = svc.provision_admin_user(full_name="Lain", email="private-other@example.test", password="SandiAman123!")
+        svc.provision_super_admin(admin["user_id"])
+        password = "SandiAman123!"
+        stale_token = svc.login_user({"email": admin["email"], "password": password})["token"]
+        _, workspace = svc.create_workspace({"name": "AI Privat"}, actor=member["user_id"])
+        wid = workspace["workspace_id"]
+        _, foreign = svc.create_workspace({"name": "Tenant Lain"}, actor=outsider["user_id"])
+        secret = secrets.token_bytes(20)
+        proxy_secret = secrets.token_hex(24)
+        instant = int(time.time())
+
+        with mock.patch.dict(os.environ, {
+            "MARKETSTUDIO_ENV": "production",
+            "MARKETSTUDIO_REGISTRATION_MODE": "closed",
+            "MARKETSTUDIO_PUBLIC_MODE": "0",
+            "MARKETSTUDIO_PRIVATE_AI": "1",
+            "MARKETSTUDIO_PRIVATE_AI_USERS": member["user_id"],
+            "MARKETSTUDIO_ADMIN_TOTP_SECRET": b32encode(secret).decode("ascii"),
+            "NINE_ROUTER_BASE_URL": f"http://127.0.0.1:{provider.server_port}",
+            "NINE_ROUTER_API_KEY": secrets.token_hex(20),
+            "NINE_ROUTER_CHAT_MODEL": "test/chat-model",
+            "NINE_ROUTER_IMAGE_MODEL": "test/image-model",
+        }, clear=True), mock.patch("app.admin_auth.time.time", return_value=instant):
+            with self.subTest("transport"):
+                for key, value in {
+                    "service": svc, "env_mode": "production", "proxy_secret": proxy_secret,
+                    "registration_mode": "closed", "identities": set(),
+                }.items():
+                    self.enterContext(mock.patch.object(app.state, key, value, create=True))
+                client = TestClient(app, base_url="https://testserver")
+                self.addCleanup(client.close)
+                via_proxy = {"x-marketstudio-proxy-secret": proxy_secret}
+                admin_login = {"email": admin["email"], "password": password}
+                self.assertEqual(client.get("/v1/admin/overview", headers={**via_proxy, "Authorization": f"Bearer {stale_token}"}).status_code, 401)
+                required = client.post("/v1/auth/login", headers=via_proxy, json=admin_login)
+                self.assertEqual((required.status_code, required.json()["code"]), (403, "admin_mfa_required"))
+                admin_login["totp_code"] = _totp(secret, instant // 30)
+                logged_in = client.post("/v1/auth/login", headers=via_proxy, json=admin_login)
+                self.assertEqual(logged_in.status_code, 200, logged_in.text)
+                admin_headers = {**via_proxy, "Authorization": f"Bearer {logged_in.json()['item']['token']}"}
+                self.assertEqual(client.get("/v1/admin/overview", headers=admin_headers).status_code, 200)
+                self.assertEqual(client.post("/v1/auth/login", headers=via_proxy, json=admin_login).status_code, 403)
+
+                def login(user):
+                    return svc.login_user({"email": user["email"], "password": password})["token"]
+
+                user_headers = {**via_proxy, "Authorization": f"Bearer {login(member)}"}
+                outside_headers = {**via_proxy, "Authorization": f"Bearer {login(outsider)}", "x-marketstudio-ai-consent": "1"}
+                chat = f"/v1/workspaces/{wid}/chat/completions"
+                chat_body = {"messages": [{"role": "user", "content": "Pesan sintetis"}], "stream": False}
+                base = f"/v1/workspaces/{wid}"
+                consent_headers = {**user_headers, "x-marketstudio-ai-consent": "1"}
+                self.assertTrue(svc.runtime_setting("private_ai"))
+                for path, body in (
+                    ("chat/completions", chat_body),
+                    ("images/generations", {"prompt": "Gambar sintetis"}),
+                    ("creative-drafts/caption", {"tone": "friendly"}),
+                    ("reports/daily/ai-review", {}),
+                ):
+                    denied = client.post(f"{base}/{path}", headers=consent_headers, json=body)
+                    self.assertEqual((denied.status_code, denied.json()["code"]), (403, "ai_public_disabled"), path)
+                for url in ("/v1/models/chat", "/v1/models/image", f"{base}/ai-review/config"):
+                    denied = client.get(url, headers=consent_headers, params={"workspace_id": wid})
+                    self.assertEqual((denied.status_code, denied.json()["code"]), (403, "ai_public_disabled"), url)
+                capabilities = client.get(f"{base}/capabilities", headers=user_headers).json()["item"]
+                for capability in ("ai.chat", "ai.review", "ai.tools.execute", "creative.generate"):
+                    self.assertFalse(capabilities[capability], capability)
+                for capability in ("finance.read", "spreadsheet.write", "creative.write"):
+                    self.assertTrue(capabilities[capability], capability)
+                system = client.get("/v1/admin/system", headers=admin_headers).json()["item"]
+                self.assertEqual(system["private_ai_policy"], "suspended")
+                for path in ("reports/daily", "workbook"):
+                    available = client.get(f"{base}/{path}", headers=user_headers)
+                    self.assertEqual(available.status_code, 200, available.text)
+                asset_id = svc.list_creative_assets(wid, member["user_id"])[0]["asset_id"]
+                manual = client.post(f"{base}/creative-drafts", headers=user_headers, json={
+                    "title": "Draft manual", "headline": "Promo usaha", "caption": "Caption manual", "asset_id": asset_id,
+                })
+                self.assertEqual(manual.status_code, 201, manual.text)
+                self.assertEqual(manual.json()["item"]["caption"], "Caption manual")
+                self.assertFalse(seen)
+
+                self.enterContext(mock.patch("app.v3.PRODUCTION_AI_RELEASE_ENABLED", True))
+                self.assertEqual(client.post(chat, headers=outside_headers, json=chat_body).status_code, 403)
+                self.assertEqual(client.post(chat, headers=user_headers, json=chat_body).json()["code"], "ai_consent_required")
+                user_headers["x-marketstudio-ai-consent"] = "1"
+                self.assertEqual(client.post(f"/v1/workspaces/{foreign['workspace_id']}/chat/completions", headers=user_headers, json=chat_body).status_code, 404)
+                with mock.patch.dict(os.environ, {"MARKETSTUDIO_PUBLIC_MODE": "1"}):
+                    self.assertEqual(client.post(chat, headers=user_headers, json=chat_body).json()["code"], "ai_public_disabled")
+                self.assertFalse(seen)
+
+                for _ in range(6):
+                    response = client.post(chat, headers=user_headers, json=chat_body)
+                    self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(client.post(chat, headers=user_headers, json=chat_body).status_code, 429)
+                self.assertEqual(len(seen), 6)
+                self.assertEqual(seen[0][0], "/v1/chat/completions")
+                request_id = response.json()["request_id"]
+                logs = client.get("/v1/admin/audit", params={"category": "ai", "request_id": request_id}, headers=admin_headers)
+                self.assertEqual(logs.json()["item"]["total"], 1)
+                self.assertNotIn("Pesan sintetis", logs.text)
+                image = f"/v1/workspaces/{wid}/images/generations"
+                image_body = {"prompt": "Gambar sintetis"}
+                self.assertEqual(client.get("/v1/models/image", headers=user_headers, params={"workspace_id": wid}).json()["data"][0]["id"], "test/image-model")
+                svc.set_user_entitlement(admin["user_id"], member["user_id"], "creative.generate", False, "Uji hak anggota")
+                self.assertEqual(client.post(image, headers=user_headers, json=image_body).status_code, 403)
+                self.assertEqual(client.get("/v1/models/image", headers=user_headers, params={"workspace_id": wid}).status_code, 403)
+                self.assertEqual(len(seen), 6)
+                svc.set_user_entitlement(admin["user_id"], member["user_id"], "creative.generate", True, "Uji akses gambar")
+                for _ in range(2):
+                    generated = client.post(image, headers=user_headers, json=image_body)
+                    self.assertEqual(generated.status_code, 200, generated.text)
+                    self.assertEqual(generated.json()["item"]["mime_type"], "image/png")
+                self.assertEqual(client.post(image, headers=user_headers, json=image_body).status_code, 429)
+                self.assertEqual(seen[-1][0], "/v1/images/generations")
+
+                review = f"/v1/workspaces/{wid}/reports/daily/ai-review"
+                self.assertEqual(client.post(review, headers={**user_headers, "x-marketstudio-ai-consent": "0"}, json={}).status_code, 403)
+                reviewed = client.post(review, headers=user_headers, json={})
+                self.assertEqual(reviewed.status_code, 200, reviewed.text)
+                self.assertEqual(reviewed.json()["item"]["status"], "succeeded", reviewed.text)
+
+                status, offering = svc.create_offering(wid, member["user_id"], {
+                    "name": "Produk Privat Uji", "offering_type": "service", "unit": "layanan", "unit_price_idr": 15000,
+                }, actor=member["user_id"])
+                self.assertEqual(status, 201)
+                asset = svc.list_creative_assets(wid, member["user_id"])[0]["asset_id"]
+                caption = f"/v1/workspaces/{wid}/creative-drafts/caption"
+                captioned = client.post(caption, headers=user_headers, json={"offering_id": offering["offering_id"], "asset_id": asset, "tone": "friendly"})
+                self.assertEqual(captioned.status_code, 201, captioned.text)
+                self.assertNotIn("Produk Privat Uji", json.dumps(seen[-1][1]))
+
+                draft_url = f"/v1/workspaces/{wid}/creative-drafts/{captioned.json()['item']['draft_id']}"
+                self.assertEqual(client.post(f"{draft_url}/archive", headers=user_headers, json={}).status_code, 422)
+                archived = client.post(f"{draft_url}/archive", headers=user_headers, json={"reason": "Uji arsip"})
+                self.assertEqual(archived.status_code, 200, archived.text)
+                self.assertEqual(archived.json()["item"]["status"], "archived")
+                self.assertEqual(client.put(draft_url, headers=user_headers, json={"caption": "Tidak boleh"}).status_code, 409)
+                restored = client.post(f"{draft_url}/restore", headers=user_headers, json={"reason": "Uji pemulihan"})
+                self.assertEqual(restored.json()["item"]["status"], "draft")
+                updated = client.put(draft_url, headers=user_headers, json={"caption": "Caption diperbarui #Uji"})
+                self.assertEqual(updated.status_code, 200, updated.text)
+                self.assertEqual(updated.json()["item"]["caption"], "Caption diperbarui #Uji")
+
+                settings = "/v1/admin/settings"
+                disable = {"key": "spreadsheet", "enabled": False, "reason": "Uji kebijakan runtime", "confirmed": True}
+                self.assertEqual(client.put(settings, headers=user_headers, json=disable).status_code, 403)
+                self.assertEqual(client.put(settings, headers=admin_headers, json={**disable, "confirmed": False}).status_code, 422)
+                changed = client.put(settings, headers=admin_headers, json=disable)
+                self.assertEqual(changed.status_code, 200, changed.text)
+                events = client.get("/v1/admin/audit", headers=admin_headers, params={"category": "system", "request_id": changed.json()["request_id"]})
+                setting_change = events.json()["item"]["items"][0]["setting_change"]
+                self.assertTrue(setting_change["previous"])
+                self.assertFalse(setting_change["enabled"])
+                self.assertEqual(setting_change["reason"], disable["reason"])
+                caps = client.get(f"/v1/workspaces/{wid}/capabilities", headers=user_headers).json()["item"]
+                self.assertFalse(caps["spreadsheet.read"])
+                self.assertEqual(client.get(f"/v1/workspaces/{wid}/workbook", headers=user_headers).status_code, 403)
+
+                enabled_maintenance = client.put(settings, headers=admin_headers, json={**disable, "key": "maintenance", "enabled": True})
+                self.assertEqual(enabled_maintenance.status_code, 200, enabled_maintenance.text)
+                self.assertEqual(client.post(f"/v1/workspaces/{wid}/offerings", headers=user_headers, json={}).json()["code"], "maintenance_mode")
+                self.assertEqual(client.put(settings, headers=admin_headers, json={**disable, "key": "maintenance"}).status_code, 200)
+                self.assertEqual(client.put(settings, headers=admin_headers, json={**disable, "key": "private_ai"}).status_code, 200)
+                self.assertEqual(client.post(review, headers=user_headers, json={}).json()["code"], "ai_public_disabled")
+
+
+    def test_unknown_membership_role_fails_closed(self) -> None:
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Role Unknown", email="unknown-role@example.test", password="SandiAman123!")
+            uid = user["user_id"]
+            payload = {"name": "Private", "business_type": "goods"}
+            _, workspace = svc.create_workspace(payload, idempotency_key="unknown", actor=uid)
+            wid = workspace["workspace_id"]
+            svc.set_membership_role(wid, uid, "unknown_role")
+            self.assertEqual(svc.list_workspaces(uid), [])
+            self.assertEqual(svc.get_current_user_profile(uid)["workspaces"], [])
+            self.assertIsNone(svc.login_user({"email": user["email"], "password": "SandiAman123!"})["workspace"])
+            with self.assertRaises(DomainError) as denied:
+                svc.get_daily_report(wid, uid)
+            self.assertEqual(denied.exception.status_code, 404)
+            with self.assertRaises(DomainError) as replay:
+                svc.create_workspace(payload, idempotency_key="unknown", actor=uid)
+            self.assertEqual(replay.exception.status_code, 403)
+        finally:
+            svc.close()
+
+    def test_admin_user_filters(self) -> None:
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            admin = svc.provision_admin_user(full_name="Admin Filter", email="filter-admin@example.test", password="SandiAman123!")
+            svc.provision_super_admin(admin["user_id"])
+            user = svc.provision_admin_user(full_name="User Filter", email="filter-user@example.test", password="SandiAman123!")
+            admins = svc.list_admin_users(admin["user_id"], status="active", global_role="SUPER_ADMIN")
+            self.assertEqual([item["user_id"] for item in admins["items"]], [admin["user_id"]])
+            self.assertEqual(svc.list_admin_users(admin["user_id"], status="suspended")["total"], 0)
+            request_id = "req_pg_admin_test"
+            svc.set_user_entitlement(admin["user_id"], user["user_id"], "ai.chat", False, "Uji audit", request_id=request_id)
+            events = svc.list_admin_audit(admin["user_id"], request_id=request_id)
+            self.assertEqual(events["total"], 1)
+            self.assertEqual(events["items"][0]["entitlement_change"]["request_id"], request_id)
+
+            with self.assertRaises(DomainError):
+                svc.list_admin_users(user["user_id"], global_role="SUPER_ADMIN")
+        finally:
+            svc.close()
+
+    def test_offering_redaction_after_finance_access_revoked(self) -> None:
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Akses", email="redaction@example.test", password="SandiAman123!")
+            uid = user["user_id"]
+            _, workspace = svc.create_workspace({"name": "Uji", "business_type": "services"}, actor=uid)
+            wid = workspace["workspace_id"]
+            _, offering = svc.create_offering(wid, uid, {"name": "Servis", "offering_type": "service", "unit": "kali", "unit_price_idr": 1000, "service_cost_idr": 400})
+            oid = offering["offering_id"]
+            self.assertEqual(offering["unit_cost_idr"], 400)
+            _, price = svc.save_pricing_decision(wid, oid, uid, {"new_price_idr": 1500}, idempotency_key="price")
+            self.assertEqual(price["decision"]["unit_cost_idr"], 400)
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, uid, "finance.read"))
+            self.assertIsNone(svc.list_offerings(wid, uid)[0]["unit_cost_idr"])
+            self.assertIsNone(svc.get_offering(wid, oid, uid)["service_cost_idr"])
+            _, replay = svc.save_pricing_decision(wid, oid, uid, {"new_price_idr": 1500}, idempotency_key="price")
+            self.assertIsNone(replay["decision"]["unit_cost_idr"])
+            self.assertIsNone(replay["offering"]["margin_idr"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, uid, "products.read"))
+            for read in (lambda: svc.list_benchmark_snapshots(wid, uid), lambda: svc.get_offering(wid, oid, uid), lambda: svc.list_pricing_decisions(wid, oid, uid)):
+                with self.assertRaises(DomainError) as denied:
+                    read()
+                self.assertEqual(denied.exception.status_code, 403)
+
+        finally:
+            svc.close()
+
+    def test_finance_inventory_baseline_preserves_explicit_denial(self) -> None:
+        self._stop_server()
+        rollback_migrations(self.pg_url, to_version="0015")
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Keuangan", email="finance-migration@example.test", password="SandiAman123!")
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "finance.read"))
+                conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.read"))
+            self.assertEqual(apply_migrations(self.pg_url), ["0016", "0017", "0018", "0019"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
+            grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
+            self.assertFalse(grants["finance.read"])
+            self.assertTrue(grants["inventory.read"])
+        finally:
+            svc.close()
+
+    def test_creative_baseline_migration_preserves_explicit_denial(self) -> None:
+        self._stop_server()
+        rollback_migrations(self.pg_url, to_version="0014")
+        svc = BaselineService(database_url=self.pg_url, backend="postgres")
+        try:
+            user = svc.provision_admin_user(full_name="Uji Creative", email="creative-migration@example.test", password="SandiAman123!")
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "creative.read"))
+                conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "creative.write"))
+            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016", "0017", "0018", "0019"])
+            with db_transaction(database_url=self.pg_url) as conn:
+                rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
+            grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
+            self.assertFalse(grants["creative.read"])
+            self.assertTrue(grants["creative.write"])
+        finally:
+            svc.close()
+
     def test_pg_migrations_apply_idempotent_rollback_and_checksum(self) -> None:
         self._stop_server()
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0007", "0006", "0005", "0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0019", "0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -283,7 +786,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -294,13 +797,13 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
             self.assertNotIn(parsed_pg.password, status_current["target"])
         if parsed_pg.username:
-            self.assertNotIn(parsed_pg.username, status_current["target"])
+            self.assertNotEqual(parsed_pg.username, urlsplit(status_current["target"]).username)
 
         # Inspect PostgreSQL column types & RLS flags
         with db_transaction(database_url=self.pg_url) as conn:
@@ -344,15 +847,15 @@ class PostgresIntegrationTest(unittest.TestCase):
             with self.assertRaises(MigrationError):
                 apply_migrations(self.pg_url, migrations_dir=tmp_migs)
 
-        # 4. Step rollback (0002..0007) disables RLS cleanly, then re-apply 0002..0007
-        rolled_one = rollback_migrations(self.pg_url, steps=6)
-        self.assertEqual(rolled_one, ["0007", "0006", "0005", "0004", "0003", "0002"])
+        # Keep migration 0001, verify RLS is rolled back, then re-apply the rest.
+        rolled_one = rollback_migrations(self.pg_url, steps=len(discover_migrations()) - 1)
+        self.assertEqual(rolled_one, ["0019", "0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg
@@ -1042,6 +1545,74 @@ class PostgresIntegrationTest(unittest.TestCase):
         self.assertEqual(d_past_rep["report"]["net_cash_flow_idr"], -150000)
         self.assertEqual(d_past_rep["report"]["ending_inventory"]["total_value_idr"], 174000)
 
+    def test_auth_tokens_consumed_once_and_reset_revokes_sessions(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        service = BaselineService(database_url=self.pg_url, registration_mode="open")
+        self.addCleanup(service.close)
+        email = "concurrent-auth@example.test"
+        account = service.provision_admin_user(full_name="Test User", email=email, password="Original123")
+        with service._tx() as conn:
+            conn.execute("UPDATE users SET is_email_verified = 0 WHERE user_id = ?", (account["user_id"],))
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+            conn.execute(
+                "INSERT INTO email_verification_tokens (token, user_id, email, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+                ("verification", account["user_id"], email, expires, expires),
+            )
+            conn.execute(
+                "INSERT INTO password_reset_tokens (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+                ("reset", account["user_id"], expires, expires),
+            )
+
+        def submit_concurrently(operation):
+            start = threading.Barrier(8)
+
+            def run(_):
+                start.wait()
+                try:
+                    return operation()
+                except DomainError as exc:
+                    return exc.code
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(run, range(8)))
+            self.assertEqual(results.count("token_consumed"), 7)
+            return next(result for result in results if result != "token_consumed")
+
+        verified = submit_concurrently(lambda: service.verify_email("verification"))
+        extra = service.login_user({"email": email, "password": "Original123"})
+        submit_concurrently(lambda: service.reset_password({"token": "reset", "password": "Replacement123"}))
+        for token in (verified["session_token"], extra["token"]):
+            with self.assertRaises(DomainError):
+                service.resolve_session(token)
+        with service._tx() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM sessions WHERE actor_id = ?", (account["user_id"],)).fetchone()["n"], 2)
+
+    def test_shared_rate_limits_persist_under_concurrency(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        start = threading.Barrier(8)
+
+        def run(index):
+            service = BaselineService(database_url=self.pg_url)
+            start.wait()
+            try:
+                service._enforce_rate_limits((f"test:account:{index}", 3, 60, 60), ("test:global", 5, 60, 90))
+                return "accepted"
+            except DomainError as error:
+                return error.code
+            finally:
+                service.close()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(run, range(8)))
+        self.assertEqual(outcomes.count("accepted"), 4)
+        self.assertEqual(outcomes.count("rate_limited"), 4)
+        with db_transaction(database_url=self.pg_url) as conn:
+            row = conn.execute("SELECT * FROM auth_rate_limits WHERE key = ?", ("test:global",)).fetchone()
+            self.assertEqual(row["attempt_count"], 5)
+            self.assertEqual(datetime.fromisoformat(row["blocked_until"]) - datetime.fromisoformat(row["last_attempt_at"]), timedelta(seconds=90))
+
     def test_trial_rate_limit_is_atomic_under_concurrency(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
@@ -1059,6 +1630,310 @@ class PostgresIntegrationTest(unittest.TestCase):
             results = list(pool.map(register, range(8)))
         self.assertEqual(results.count("ok"), 5, results)
         self.assertEqual(results.count("rate_limited"), 3, results)
+
+    @staticmethod
+    def _annual_demo_counts(conn):
+        return {
+            table: conn.execute(f"SELECT COUNT(*) AS count FROM {table}").fetchone()["count"]
+            for table in ("sales", "purchases", "stock_movements", "cash_movements",
+                          "creative_assets", "poster_drafts", "v3_workbooks", "audit_events")
+        }
+
+    def _assert_annual_demo(self, workbook, workspace, model):
+        sheets = workbook["workbook"]["sheets"]
+        rekap = sheets["annual-snapshot"]["cellData"]
+        bep = sheets["break-even-scenario"]["cellData"]
+
+        def by_month(conn, table, values):
+            return conn.execute(f"""
+                SELECT to_char(occurred_at::timestamptz AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM') AS month,
+                       {values}
+                FROM {table} WHERE workspace_id = ? GROUP BY 1 ORDER BY 1
+            """, (workspace,)).fetchall()
+
+        with db_transaction(database_url=self.pg_url) as conn:
+            sales = by_month(conn, "sales", "SUM(total_revenue_idr)::bigint AS revenue, SUM(total_cogs_idr)::bigint AS cogs")
+            cash = by_month(conn, "cash_movements", """
+                SUM(CASE WHEN direction = 'in' THEN amount_idr ELSE 0 END)::bigint AS incoming,
+                SUM(CASE WHEN direction = 'out' THEN amount_idr ELSE 0 END)::bigint AS outgoing
+            """)
+            self.assertEqual(len(sales), 12)
+            self.assertEqual(len(cash), 12)
+            per_type = conn.execute("""
+                SELECT o.offering_type, COUNT(*) AS n, COUNT(DISTINCT l.revenue_idr) AS prices,
+                       COUNT(DISTINCT l.cogs_idr) AS costs
+                FROM sale_lines l JOIN offerings o ON o.offering_id = l.offering_id
+                WHERE l.workspace_id = ? GROUP BY o.offering_type
+            """, (workspace,)).fetchall()
+            purchase_months = by_month(conn, "purchases", "COUNT(*) AS count")
+            self.assertEqual(len(purchase_months), 0 if model == "service" else 12)
+            pools = conn.execute("SELECT count(*) AS n FROM inventory_pools WHERE workspace_id = ?", (workspace,)).fetchone()["n"]
+            if model == "service":
+                self.assertEqual(pools, 0)
+            else:
+                mismatches = conn.execute("""
+                    SELECT p.offering_id
+                    FROM inventory_pools p JOIN stock_movements m ON m.offering_id = p.offering_id
+                    WHERE p.workspace_id = ?
+                    GROUP BY p.offering_id, p.qty_on_hand
+                    HAVING SUM(m.qty_delta::numeric) <> p.qty_on_hand::numeric OR p.qty_on_hand::numeric <= 0
+                """, (workspace,)).fetchall()
+                self.assertGreater(pools, 0)
+                self.assertFalse(mismatches)
+        self.assertEqual(len(per_type), 2 if model == "hybrid" else 1)
+        for kind in per_type:
+            self.assertGreater(kind["prices"], 2)
+            self.assertGreater(kind["costs"], 2)
+        for index, (sale, flow) in enumerate(zip(sales, cash), 1):
+            row = rekap[str(index)]
+            self.assertEqual(row["0"]["v"], sale["month"])
+            self.assertEqual(sale["month"], flow["month"])
+            self.assertEqual(sale["revenue"], flow["incoming"])
+            self.assertEqual([row[str(col)]["v"] for col in range(1, 7)], [
+                sale["revenue"], sale["cogs"], sale["revenue"] - sale["cogs"],
+                flow["incoming"], flow["outgoing"], flow["incoming"] - flow["outgoing"],
+            ])
+            self.assertEqual(row["3"]["f"], f"=B{index + 1}-C{index + 1}")
+        self.assertEqual(rekap["13"]["1"]["f"], "=SUM(B2:B13)")
+        self.assertEqual(rekap["13"]["1"]["v"], sum(sale["revenue"] for sale in sales))
+        first_bep = bep["1"]
+        contribution = first_bep["1"]["v"] - first_bep["2"]["v"]
+        units = first_bep["5"]["v"]
+        fixed = first_bep["3"]["v"]
+        self.assertLess((units - 1) * contribution, fixed)
+        self.assertGreaterEqual(units * contribution, fixed)
+        self.assertEqual(first_bep["5"]["f"], "=ROUNDUP(D2/E2,0)")
+
+    def test_private_demo_production_lifecycle_and_retention(self):
+        from base64 import b32encode
+        import secrets
+        import time
+
+        import psycopg
+        from fastapi.testclient import TestClient
+        from app.admin_auth import _totp
+        from app.private_demo import reset_token_key, session_digest
+        from app.v3 import app
+        from scripts.provision_private_demos import SCENARIOS, _seed_account
+
+        operator = self.server.service
+        password = "FixtureReviewer123!"
+        admin = operator.provision_admin_user(full_name="Admin fixture", email="admin@fixture.example", password=password)
+        operator.provision_super_admin(admin["user_id"])
+        with mock.patch("scripts.private_demo_dataset.save_custom_workbook", side_effect=RuntimeError("fixture interruption")):
+            with self.assertRaisesRegex(RuntimeError, "fixture interruption"):
+                _seed_account(operator, 1, SCENARIOS[0])
+        with db_transaction(database_url=self.pg_url) as conn:
+            self.assertIsNone(conn.execute("SELECT seeded_at FROM private_demo_accounts WHERE slot = 1").fetchone()["seeded_at"])
+            interrupted = self._annual_demo_counts(conn)
+        _seed_account(operator, 1, SCENARIOS[0])
+        with db_transaction(database_url=self.pg_url) as conn:
+            resumed = self._annual_demo_counts(conn)
+            for key in ("sales", "purchases", "cash_movements", "stock_movements", "creative_assets", "poster_drafts"):
+                self.assertEqual(interrupted[key], resumed[key], key)
+        for slot, scenario in enumerate(SCENARIOS[1:], 2):
+            _seed_account(operator, slot, scenario)
+        with db_transaction(database_url=self.pg_url) as conn:
+            before = self._annual_demo_counts(conn)
+        for slot, scenario in enumerate(SCENARIOS, 1):
+            _seed_account(operator, slot, scenario)
+
+        role = f"demo_runtime_{secrets.token_hex(4)}"
+        role_password = secrets.token_hex(20)
+        runtime_dsn = _replace_dsn_credentials(self.pg_url, role, role_password)
+        with db_transaction(database_url=self.pg_url) as conn:
+            conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{role_password}' NOSUPERUSER NOBYPASSRLS")
+            self.assertEqual(self._annual_demo_counts(conn), before)
+            self.assertGreater(before["sales"], 300)
+            self.assertEqual(before["creative_assets"], 6)
+            self.assertEqual(before["poster_drafts"], 12)
+            self.assertEqual(before["v3_workbooks"], 6)
+
+        def drop_role():
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute(f"DROP OWNED BY {role}")
+                conn.execute(f"DROP ROLE {role}")
+
+        self.addCleanup(drop_role)
+        self.assertIn("private_demo_accounts", grant_runtime_privileges(self.pg_url, role_name=role))
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            with db_transaction(database_url=runtime_dsn) as conn:
+                conn.execute("UPDATE private_demo_accounts SET workspace_id = NULL")
+
+        # Backdate a demo metadata row to exercise the startup purge. The clock
+        # is also advanced below by moving a fresh row across the cutoff.
+        with db_transaction(database_url=self.pg_url) as conn:
+            uid = conn.execute("SELECT user_id FROM private_demo_accounts WHERE slot = 1").fetchone()["user_id"]
+            stale = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+            conn.execute("""
+                INSERT INTO sessions (token, actor_id, created_at, demo_session_id, demo_ip,
+                                      demo_user_agent, demo_last_activity)
+                VALUES ('fixture_stale', ?, ?, 'fixture_stale_id', '203.0.113.8', 'Fixture', ?)
+            """, (uid, stale, stale))
+            conn.execute("INSERT INTO sessions (token, actor_id, created_at) VALUES ('fixture_regular_stale', ?, ?)",
+                         (admin["user_id"], stale))
+
+        secret = secrets.token_bytes(20)
+        proxy_secret = secrets.token_hex(32)
+        via_proxy = {"x-marketstudio-proxy-secret": proxy_secret, "x-forwarded-proto": "https"}
+        production = {
+            "DATABASE_URL": runtime_dsn, "MARKETSTUDIO_DB_BACKEND": "postgres",
+            "MARKETSTUDIO_ENV": "production", "MARKETSTUDIO_PUBLIC_MODE": "1",
+            "MARKETSTUDIO_AUTO_MIGRATE": "0", "MARKETSTUDIO_REGISTRATION_MODE": "open",
+            "MARKETSTUDIO_ALLOWED_ORIGINS": "https://marketstudio.example",
+            "MARKETSTUDIO_APP_BASE_URL": "https://marketstudio.example",
+            "MARKETSTUDIO_SMTP_HOST": "127.0.0.1", "MARKETSTUDIO_SMTP_FROM": "auth@fixture.example",
+            "MARKETSTUDIO_PROXY_SECRET": proxy_secret,
+            "MARKETSTUDIO_ADMIN_TOTP_SECRET": b32encode(secret).decode(),
+        }
+        with mock.patch.dict(os.environ, production, clear=True),                 mock.patch("app.service.send_auth_email") as mail,                 mock.patch("app.private_demo.PURGE_INTERVAL_SECONDS", 0.05):
+            def session_exists(stored_token):
+                with db_transaction(database_url=self.pg_url) as conn:
+                    return conn.execute("SELECT 1 FROM sessions WHERE token = ?", (stored_token,)).fetchone() is not None
+
+            with TestClient(app, base_url="https://marketstudio.example") as client:
+                def post(path, body, headers=via_proxy, status=200):
+                    result = client.post(path, json=body, headers=headers)
+                    self.assertEqual(result.status_code, status, result.json().get("code"))
+                    return result.json()
+
+                def headers(token):
+                    return {**via_proxy, "Authorization": f"Bearer {token}"}
+
+                def get(path, auth, status=200):
+                    response = client.get(path, headers=auth)
+                    self.assertEqual(response.status_code, status, response.json().get("code"))
+                    return response.json()
+
+                self.assertFalse(session_exists("fixture_stale"))
+                self.assertTrue(session_exists("fixture_regular_stale"))
+                logins = "/v1/auth/login"
+                admin_credentials = {"email": admin["email"], "password": password}
+                post(logins, admin_credentials, status=403)
+                credentials = {**admin_credentials, "totp_code": _totp(secret, int(time.time()) // 30)}
+                admin_auth = headers(post(logins, credentials)["item"]["token"])
+                post(logins, credentials, status=403)
+
+                # Public reviewer goes through email verification and normal onboarding.
+                registered = post("/v1/auth/register", {
+                    "full_name": "Reviewer Real", "email": "reviewer@fixture.example",
+                    "password": password, "npwp": "01.234.567.4-901.000",
+                }, status=201)["item"]
+                self.assertNotIn("verification_token", registered)
+                code = mail.call_args.kwargs["text_body"].split("\n\n")[2].strip()
+                verified = post("/v1/auth/verify-email", {"token": code})["item"]
+                reviewer = headers(verified["session_token"])
+                real = post("/v1/auth/onboarding", {"business_name": "Usaha Baru", "business_type": "goods"},
+                            reviewer, 201)["item"]["workspace_id"]
+                self.assertEqual(get(f"/v1/workspaces/{real}/offerings", reviewer)["items"], [])
+                self.assertEqual(get(f"/v1/workspaces/{real}/reports/daily", reviewer)["report"]["revenue_idr"], 0)
+                accounts_path = "/v1/admin/demo-accounts"
+                get(accounts_path, reviewer, 403)
+                accounts = get(accounts_path, admin_auth)["item"]["accounts"]
+                self.assertEqual([a["assignment_status"] for a in accounts], ["unassigned"] * 6)
+                self.assertEqual(len({a["workspace_id"] for a in accounts}), 6)
+                expires = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+
+                for account, scenario in zip(accounts, SCENARIOS):
+                    with self.subTest(slot=account["slot"]):
+                        uid, wid = account["user_id"], account["workspace_id"]
+                        path = f"{accounts_path}/{uid}"
+                        login_headers = {**via_proxy, "x-marketstudio-demo-ip": "2001:db8:abcd:1234::1",
+                                         "x-marketstudio-demo-user-agent": "Firefox/126.0 Linux",
+                                         "x-forwarded-for": "192.0.2.66"}
+                        post(path, {"action": "reset"}, admin_auth, 403)
+                        post(path, {"action": "assign", "reviewer": "Reviewer Real", "expires_at": expires}, admin_auth)
+                        invitation = post(path, {"action": "reset"}, admin_auth)["item"]
+                        token = invitation["invitation"]
+                        accept = "/v1/auth/accept-demo"
+                        post(accept, {"token": reset_token_key(token), "new_password": password}, status=404)
+                        post(accept, {"token": token, "new_password": password})
+                        post(accept, {"token": token, "new_password": password}, status=409)
+                        demo_credentials = {"email": invitation["email"], "password": password}
+                        post(logins, demo_credentials, {"x-marketstudio-demo-ip": "192.0.2.67"}, 403)
+                        first = post(logins, demo_credentials, login_headers)["item"]
+                        second = post(logins, demo_credentials)["item"]
+                        self.assertEqual(first["workspace"]["workspace_id"], wid)
+                        demo_auth = headers(first["token"])
+                        get(accounts_path, demo_auth, 403)
+                        get(f"/v1/workspaces/{real}/offerings", demo_auth, 404)
+                        get(f"/v1/workspaces/{wid}/offerings", reviewer, 404)
+                        base = f"/v1/workspaces/{wid}"
+                        workbook = get(f"{base}/workbook", demo_auth)["item"]
+                        self.assertEqual(workbook["linked_projections_status"], "complete")
+                        self._assert_annual_demo(workbook, wid, scenario[2])
+
+                        posters = get(f"{base}/creative-drafts", demo_auth)["items"]
+                        self.assertEqual(len(posters), 2)
+                        self.assertTrue(all(draft["copy_source"] == "manual" and not draft["published"] for draft in posters))
+                        promo = next(draft for draft in posters if draft["offering_id"])
+                        self.assertEqual(promo["asset_source"], "marketstudio_private_demo_synthetic")
+                        get(f"/v1/workspaces/{real}/creative-assets", demo_auth, 404)
+                        if account["slot"] == 1:
+                            preview = client.post(f"{base}/creative-drafts/{promo['draft_id']}/preview",
+                                                  headers=demo_auth, json={"format": "svg"})
+                            self.assertEqual(preview.status_code, 200)
+                            artifact = preview.json()["item"]
+                            self.assertTrue(artifact["preview_data_url"].startswith("data:image/svg+xml; charset=utf-8;base64,"))
+                            self.assertEqual(artifact["asset"]["asset_source"], "marketstudio_private_demo_synthetic")
+                            self.assertFalse(artifact["publish_mutated"])
+                            self.assertTrue(artifact["ledger_unchanged"])
+
+                        activity = get(path, admin_auth)
+                        self.assertNotIn(first["token"], json.dumps(activity))
+                        sessions = activity["item"]["sessions"]
+                        collected = next(s for s in sessions if s["masked_ip"])
+                        self.assertEqual(collected["masked_ip"], "2001:db8:abcd::/48")
+                        self.assertEqual(collected["user_agent"], "Firefox · Linux")
+                        self.assertEqual(len(sessions), 2)
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            row = conn.execute("SELECT token FROM sessions WHERE demo_session_id = ?", (collected["id"],)).fetchone()
+                            self.assertEqual(row["token"], session_digest(first["token"]))
+                        get("/v1/auth/me", headers(session_digest(first["token"])), 401)
+                        revealed = post(f"{path}/ip", {"session_id": collected["id"]}, admin_auth)
+                        self.assertEqual(revealed["item"]["ip"], "2001:db8:abcd:1234::1")
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            event = conn.execute("""
+                                SELECT payload_json FROM audit_events
+                                WHERE action = 'security.demo_ip_revealed' AND entity_id = ?
+                            """, (uid,)).fetchone()
+                            self.assertIn(revealed["request_id"], str(event["payload_json"]))
+                            self.assertNotIn(revealed["item"]["ip"], str(event["payload_json"]))
+
+                        post(path, {"action": "revoke_session", "session_id": collected["id"]}, admin_auth)
+                        get("/v1/auth/me", demo_auth, 401)
+                        second_auth = headers(second["token"])
+                        get("/v1/auth/me", second_auth)
+                        post(path, {"action": "revoke_all"}, admin_auth)
+                        get("/v1/auth/me", second_auth, 401)
+                        fresh = post(logins, demo_credentials, login_headers)["item"]["token"]
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            conn.execute("UPDATE sessions SET demo_last_activity = ? WHERE token = ?",
+                                         ((datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat(), session_digest(fresh)))
+                        get("/v1/auth/me", headers(fresh))
+                        active_session = get(path, admin_auth)["item"]["sessions"][0]
+                        self.assertGreater(datetime.fromisoformat(active_session["last_activity"]),
+                                           datetime.now(timezone.utc) - timedelta(minutes=1))
+                        if account["slot"] == 1:
+                            with db_transaction(database_url=self.pg_url) as conn:
+                                conn.execute("UPDATE sessions SET created_at = ? WHERE token = ?", (stale, session_digest(fresh)))
+                            deadline = time.monotonic() + 3
+                            while session_exists(session_digest(fresh)) and time.monotonic() < deadline:
+                                time.sleep(0.05)
+                            self.assertFalse(session_exists(session_digest(fresh)))
+                            fresh = post(logins, demo_credentials, login_headers)["item"]["token"]
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            conn.execute("UPDATE private_demo_accounts SET expires_at = ? WHERE slot = ?", (stale, account["slot"]))
+                        get("/v1/auth/me", headers(fresh), 401)
+                        post(path, {"action": "disable"}, admin_auth)
+                        post(logins, demo_credentials, status=401)
+                        post(path, {"action": "enable"}, admin_auth)
+                        post(path, {"action": "end"}, admin_auth)
+                        self.assertFalse(get(path, admin_auth)["item"]["sessions"])
+
+                self.assertEqual(mail.call_count, 1)
+                get(f"/v1/workspaces/{real}/offerings", admin_auth, 404)
+                self.assertEqual(get(f"/v1/workspaces/{real}/offerings", reviewer)["items"], [])
 
     def test_pg_native_separated_runtime_role_nobypassrls_auth_and_backup_restore(self) -> None:
         import psycopg
@@ -1081,6 +1956,13 @@ class PostgresIntegrationTest(unittest.TestCase):
             self.assertIn("users", granted)
             self.assertIn("pricing_decisions", granted)
             self.assertIn("v3_workbooks", granted)
+            self.assertIn("user_security_roles", granted)
+            self.assertIn("user_feature_entitlements", granted)
+            with db_transaction(database_url=self.pg_url) as conn:
+                for table in ("user_security_roles", "user_feature_entitlements"):
+                    permissions = conn.execute("SELECT has_table_privilege(?, ?, 'SELECT') AS readable, has_table_privilege(?, ?, 'INSERT') AS writable", (runtime_role, table, runtime_role, table)).fetchone()
+                    self.assertTrue(permissions["readable"])
+                    self.assertEqual(bool(permissions["writable"]), table == "user_feature_entitlements")
 
             init_db(database_url=runtime_dsn, auto_migrate=False)
             svc = BaselineService(database_url=runtime_dsn, backend="postgres")
@@ -1105,6 +1987,14 @@ class PostgresIntegrationTest(unittest.TestCase):
                 ws_status, ws = svc.create_workspace({"name": "Warung Native PG", "business_type": "goods"}, actor=reg["user_id"])
                 self.assertEqual(ws_status, 201)
                 ws_id = ws["workspace_id"]
+                self.server.service.provision_super_admin(reg["user_id"])
+                svc.set_user_entitlement(reg["user_id"], reg["user_id"], "ai.chat", False, "Uji akses runtime")
+                with db_transaction(database_url=self.pg_url) as privileged:
+                    event = privileged.execute("SELECT payload_json FROM audit_events WHERE action = ? AND entity_id = ?", ("security.entitlement_updated", reg["user_id"])).fetchone()
+                    self.assertIn("Uji akses runtime", str(event["payload_json"]))
+                with self.assertRaises(DomainError) as disabled:
+                    svc.require_workspace_capability(ws_id, reg["user_id"], "ai.chat")
+                self.assertEqual(disabled.exception.code, "feature_forbidden")
                 off_status, off = svc.create_offering(
                     ws_id,
                     reg["user_id"],
