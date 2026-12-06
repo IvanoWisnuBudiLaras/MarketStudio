@@ -75,3 +75,5 @@ Regresi Business pada run lokal pertama menerima HTTP 502 saat simulasi retry pe
 Product Owner mensyaratkan enam akun demo privat pada PostgreSQL production, penugasan reviewer, kontrol sesi dan status, reset aman, serta metadata koneksi yang terbatas pada Super Admin dengan MFA. Implementasi belum tersedia. Tabel sesi saat ini memakai token sebagai primary key. Jangan mengirim token tersebut ke UI atau audit. Jalur proxy saat ini hanya meneruskan identitas IP untuk registrasi trial. Metadata IP login belum tersedia dan tidak boleh berasal dari header klien yang dapat dipalsukan.
 
 Sebelum release, review end-to-end harus mencakup penugasan dan expiry, pencabutan sesi, reset satu kali, tenant isolation, retensi metadata yang ditegakkan, masking, privacy notice, audit pembacaan dan perubahan, serta spoofing proxy. Enam akun production belum diprovisikan.
+
+Product Owner menetapkan Vercel sebagai satu-satunya ingress IP tepercaya dan retensi metadata koneksi 30 hari. Pembersihan terikat waktu, masking dan perlindungan header tetap perlu diimplementasikan serta diuji.
