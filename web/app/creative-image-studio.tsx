@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Archive, ArchiveRestore, Download, Image as ImageIcon, RefreshCw, Sparkles } from "lucide-react";
-import { api, formatUserError } from "./client";
+import { api, formatUserError, type Offering } from "./client";
 import { Panel } from "./panel";
 import { trapTabKey } from "./glossary";
 import {
@@ -55,10 +55,14 @@ export function CreativeImageStudio({
   workspaceId,
   accountId,
   token = "",
+  offerings = [],
+  aiConsent = false,
 }: {
   workspaceId: string;
   accountId: string;
   token?: string;
+  offerings?: Pick<Offering, "offering_id" | "name">[];
+  aiConsent?: boolean;
 }) {
   const [prompt, setPrompt] = useState("");
   const [size, setSize] = useState<ImageSize>("1024x1024");
@@ -79,6 +83,7 @@ export function CreativeImageStudio({
   const archiveTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const generatingRef = useRef(false);
+  const generationRequestRef = useRef<AbortController | null>(null);
   const archiveRunningRef = useRef(false);
   const mountedRef = useRef(true);
   const partitionKey = `${accountId}::${workspaceId}`;
@@ -111,6 +116,7 @@ export function CreativeImageStudio({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      generationRequestRef.current?.abort();
     };
   }, []);
 
@@ -166,6 +172,8 @@ export function CreativeImageStudio({
     const reqWorkspace = workspaceId;
     const reqPartition = `${reqAccount}::${reqWorkspace}`;
 
+    const controller = new AbortController();
+    generationRequestRef.current = controller;
     generatingRef.current = true;
     setGenerating(true);
     setError("");
@@ -175,6 +183,9 @@ export function CreativeImageStudio({
         `workspaces/${reqWorkspace}/images/generations`,
         token,
         { prompt: cleanPrompt, size: targetSize },
+        undefined,
+        "POST",
+        { aiConsent, signal: controller.signal },
       );
 
       if (!mountedRef.current || activePartitionRef.current !== reqPartition) {
@@ -218,6 +229,7 @@ export function CreativeImageStudio({
         setError(formatUserError(err, "Gagal membuat gambar AI."));
       }
     } finally {
+      generationRequestRef.current = null;
       generatingRef.current = false;
       if (mountedRef.current) {
         setGenerating(false);
@@ -227,7 +239,15 @@ export function CreativeImageStudio({
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    void runGenerate(prompt, size);
+    const fields = new FormData(e.currentTarget as HTMLFormElement);
+    const product = offerings.find((item) => item.offering_id === fields.get("offering"));
+    const platform = fields.get("platform");
+    const style = fields.get("style");
+    const brief = [
+      prompt.trim(), product && `Produk: ${product.name}.`,
+      platform && `Platform: ${platform}.`, style && `Gaya visual: ${style}.`,
+    ].filter(Boolean).join("\n");
+    void runGenerate(brief, size);
   }
 
   async function handleDownload(item: StoredCreativeImage) {
@@ -404,6 +424,15 @@ export function CreativeImageStudio({
             <p className="text-xs text-[var(--text-muted)]">Gambar disimpan lokal di browser ini per akun dan ruang kerja.</p>
             <form onSubmit={handleSubmit} className="grid gap-3">
               <label>Prompt Gambar<textarea name="imagePrompt" rows={4} maxLength={MAX_PROMPT_CHARS} required disabled={generating} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Jelaskan gambar promosi" /></label>
+              {!!offerings.length && <label>Produk untuk gambar (opsional)<select name="offering" disabled={generating}>
+                <option value="">Umum</option>{offerings.map((item) => <option key={item.offering_id} value={item.offering_id}>{item.name}</option>)}
+              </select></label>}
+              <label>Platform tujuan (opsional)<select name="platform" disabled={generating}>
+                <option value="">Umum</option><option>Instagram</option><option>TikTok</option><option>WhatsApp</option><option>Katalog</option>
+              </select></label>
+              <label>Gaya visual (opsional)<select name="style" disabled={generating}>
+                <option value="">Sesuai deskripsi</option><option>Foto produk</option><option>Minimalis</option><option>Ilustrasi</option>
+              </select></label>
               <label>Ukuran Gambar<select name="imageSize" disabled={generating} value={size} onChange={(event) => setSize(event.target.value as ImageSize)}>{IMAGE_SIZE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
               {error && <div role="alert" className="auth-alert error m-0">{error}</div>}
               <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" disabled={generating} onClick={() => { setCreateOpen(false); createButtonRef.current?.focus(); }}>Batal</button><button type="submit" disabled={generating || !prompt.trim()}>{generating ? "Membuat Gambar…" : "Buat Gambar"}</button></div>

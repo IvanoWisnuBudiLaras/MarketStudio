@@ -418,6 +418,24 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("43500");
 
+    // An incomplete projection must fail before modifying any linked cell.
+    const syncPath = `**/api/workspaces/${workspaceId}/workbook`;
+    const incompleteProjection = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      body.item.linked_sheets = body.item.linked_sheets.filter((sheet: { id: string }) => sheet.id !== "keuangan");
+      body.item.linked_sheets[0].cellData["1"]["2"].v = 1;
+      await route.fulfill({ response, json: body });
+    };
+    await page.route(syncPath, incompleteProjection);
+    await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
+    await expect(page.getByText("Proyeksi lembar terhubung tidak lengkap.")).toBeVisible();
+    await worksheetCanvas.click({ position: { x: 64, y: 30 } });
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("43500");
+    await page.unroute(syncPath, incompleteProjection);
+
     // Another client writes a sale. Sync updates linked data and formulas in the same workbook.
     await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-sync-probe", "same-workbook"));
     const newSale = await page.evaluate(async (wsId) => {
@@ -693,6 +711,22 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     sql(db, `UPDATE workspace_memberships SET role = 'owner' ${membership}`);
     await page.getByRole("button", { name: "Sinkronkan", exact: true }).click();
     await expect(page.getByRole("button", { name: "Simpan lembar kerja" })).toBeVisible();
+
+    let remoteFormulaRequests = 0;
+    const remoteFormulaUrl = "https://images.example.test/workbook-formula.png";
+    await page.route(remoteFormulaUrl, (route) => {
+      remoteFormulaRequests += 1;
+      return route.fulfill({ status: 404 });
+    });
+    await worksheetCanvas.dblclick({ position: { x: 157, y: 32 } });
+    await page.keyboard.insertText(`=IMAGE("${remoteFormulaUrl}")`);
+    await page.keyboard.press("Enter");
+    await worksheetCanvas.click({ position: { x: 157, y: 32 } });
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("#NAME?");
+    expect(remoteFormulaRequests).toBe(0);
+    await page.keyboard.press("Delete");
+    await page.unroute(remoteFormulaUrl);
 
     // Create a second workspace -> must NOT see first workspace's legacy sheet or button
     await page.getByRole("link", { name: "Business Studio", exact: true }).click();

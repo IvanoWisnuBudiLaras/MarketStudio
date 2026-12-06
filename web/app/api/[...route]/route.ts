@@ -3,9 +3,9 @@ import type { NextRequest } from "next/server";
 import { isLocalAiEnabled, isLocalDevMode, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
 const routes = {
-  GET: /^(?:admin\/(?:overview|system|audit|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/members)?|users(?:\/usr_[a-zA-Z0-9_-]+\/entitlements)?)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
-  PUT: /^(?:admin\/users\/usr_[a-zA-Z0-9_-]+\/entitlements|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|profile))$/,
-  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/preview)?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
+  GET: /^(?:admin\/(?:overview|system|settings|audit|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/members)?|users(?:\/usr_[a-zA-Z0-9_-]+\/entitlements)?)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
+  PUT: /^(?:admin\/settings|admin\/users\/usr_[a-zA-Z0-9_-]+\/entitlements|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|profile|creative-drafts\/[a-zA-Z0-9_-]+))$/,
+  POST: /^(?:sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/(?:preview|archive|restore))?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
 };
 const AI_ROUTES = {
   GET: /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/ai-review\/config)$/,
@@ -54,7 +54,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   const privateAi = process.env.MARKETSTUDIO_PRIVATE_AI === "1" && isRegistrationClosed()
     && !["1", "true", "yes"].includes((process.env.MARKETSTUDIO_PUBLIC_MODE ?? "").trim().toLowerCase())
     && (process.env.MARKETSTUDIO_PROXY_SECRET ?? "").trim().length >= 24
-    && /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:chat\/completions|images\/generations))$/.test(path);
+    && /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:chat\/completions|images\/generations|reports\/daily\/ai-review|ai-review\/config|creative-drafts\/caption))$/.test(path);
   if (!isLocalAiEnabled() && !privateAi && (method === "GET" || method === "POST") && AI_ROUTES[method].test(path)) {
     return failure(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.");
   }

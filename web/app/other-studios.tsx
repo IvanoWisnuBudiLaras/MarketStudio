@@ -1,5 +1,6 @@
 "use client";
 
+import type { AiPreferences } from "./intelligence-chat-sse";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Calculator,
@@ -44,6 +45,8 @@ export function IntelligenceStudioView({
   token,
   offerings,
   aiEnabled = true,
+  aiConsent = false,
+  aiPreferences,
   aiReview,
   loadingReview,
   reviewError,
@@ -56,6 +59,8 @@ export function IntelligenceStudioView({
   token: string;
   offerings: Offering[];
   aiEnabled?: boolean;
+  aiConsent?: boolean;
+  aiPreferences?: AiPreferences;
   aiReview?: AIReviewItem;
   loadingReview: boolean;
   reviewError: string;
@@ -169,6 +174,8 @@ export function IntelligenceStudioView({
           workspace={workspace}
           actorId={actorId}
           token={token}
+          aiConsent={aiConsent}
+            aiPreferences={aiPreferences}
           offerings={offerings}
           aiReview={aiReview}
           loadingReview={loadingReview}
@@ -345,6 +352,7 @@ export function CreativeStudioView({
   token,
   offerings,
   aiEnabled = true,
+  aiConsent = false,
   canWrite,
 }: {
   submenu: "aset" | "draft";
@@ -353,12 +361,21 @@ export function CreativeStudioView({
   token: string;
   offerings: Offering[];
   aiEnabled?: boolean;
+  aiConsent?: boolean;
   canWrite: boolean;
 }) {
   const path = `workspaces/${workspace.workspace_id}`;
   const [assets, setAssets] = useState<{ asset_id: string; title: string; license_status: string; origin: string }[]>([]);
   const [drafts, setDrafts] = useState<{ draft_id: string; title: string; headline: string; caption: string; status: string; version: number }[]>([]);
   const [previewUrl, setPreviewUrl] = useState("");
+  const [draftQuery, setDraftQuery] = useState("");
+  const [draftFilter, setDraftFilter] = useState("draft");
+  const [draftAction, setDraftAction] = useState<{ id: string; action: "edit" | "archive" | "restore" } | null>(null);
+  const activeDraft = drafts.find((draft) => draft.draft_id === draftAction?.id);
+  const [copyStatus, setCopyStatus] = useState("");
+  const visibleDrafts = drafts.filter(({ title, headline, caption, status }) =>
+    status === draftFilter && `${title} ${headline} ${caption}`.toLocaleLowerCase().includes(draftQuery.trim().toLocaleLowerCase()),
+  );
   const [previewBusyId, setPreviewBusyId] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -448,7 +465,7 @@ export function CreativeStudioView({
       ) : (
         <div className="grid gap-5">
           {aiEnabled && (
-            <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} />
+            <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} offerings={offerings} aiConsent={aiConsent} />
           )}
 
           <div className="bento-grid-12">
@@ -504,21 +521,75 @@ export function CreativeStudioView({
                 </ActionForm>
               )}
             </Panel>
+            {aiEnabled && !!offerings.length && !!assets.length && (
+              <Panel title="Caption AI">
+                <ActionForm label="Buat caption AI" onSubmit={async (fields) => {
+                  await api(`${path}/creative-drafts/caption`, token, {
+                    offering_id: String(fields.get("offering_id")),
+                    asset_id: String(fields.get("asset_id")),
+                    tone: String(fields.get("tone")),
+                  }, crypto.randomUUID(), "POST", { aiConsent });
+                  setRev((value) => value + 1);
+                }}>
+                  <label>Produk untuk caption
+                    <select name="offering_id">{offerings.map((item) => <option key={item.offering_id} value={item.offering_id}>{item.name}</option>)}</select>
+                  </label>
+                  <label>Aset untuk caption
+                    <select name="asset_id">{assets.map((item) => <option key={item.asset_id} value={item.asset_id}>{item.title}</option>)}</select>
+                  </label>
+                  <label>Gaya caption
+                    <select name="tone"><option value="friendly">Ramah</option><option value="direct">Langsung</option></select>
+                  </label>
+                </ActionForm>
+              </Panel>
+            )}
           </div>}
 
           <div className="col-span-7 grid gap-4 content-start">
             <Panel title="Daftar Draft Creative">
-              {!drafts.length ? (
+              <label>Cari draft<input type="search" value={draftQuery} onChange={(event) => setDraftQuery(event.target.value)} /></label>
+              <label>Status draft<select value={draftFilter} onChange={(event) => setDraftFilter(event.target.value)}><option value="draft">Aktif</option><option value="archived">Arsip</option></select></label>
+              {activeDraft && draftAction && (
+                <ActionForm key={`${draftAction.id}:${draftAction.action}`} label="Simpan perubahan draft" onSubmit={async (fields) => {
+                  const base = `${path}/creative-drafts/${activeDraft.draft_id}`;
+                  if (draftAction.action === "edit") {
+                    await api(base, token, { caption: String(fields.get("caption")), expected_version: activeDraft.version }, undefined, "PUT");
+                  } else {
+                    await api(`${base}/${draftAction.action}`, token, { reason: String(fields.get("reason")) });
+                  }
+                  setDraftAction(null);
+                  setPreviewUrl("");
+                  setRev((value) => value + 1);
+                }}>
+                  <strong>{activeDraft.title}</strong>
+                  {draftAction.action === "edit"
+                    ? <label>Ubah caption dan hashtag<textarea name="caption" rows={4} maxLength={1400} defaultValue={activeDraft.caption} /></label>
+                    : <label>Alasan {draftAction.action === "archive" ? "arsip" : "pemulihan"}<textarea name="reason" required maxLength={300} /></label>}
+                  <button type="button" className="btn-secondary" onClick={() => setDraftAction(null)}>Batal</button>
+                </ActionForm>
+              )}
+              {copyStatus && <p role="status">{copyStatus}</p>}
+              {!visibleDrafts.length ? (
                 <div className="state-box empty"><p className="text-xs">Belum ada draft poster tersimpan.</p></div>
               ) : (
                 <ul className="grid gap-2.5">
-                  {drafts.map((d) => (
+                  {visibleDrafts.map((d) => (
                     <li key={d.draft_id} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)]">
                       <div>
                         <div className="text-sm font-semibold">{d.title}</div>
                         <div className="text-xs text-[var(--text-muted)]">{d.headline} · v{d.version}</div>
                       </div>
-                      {canWrite && <button
+                      {d.caption && <button type="button" className="btn-secondary text-xs" onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(d.caption);
+                          setCopyStatus("Caption disalin.");
+                        } catch {
+                          setCopyStatus("Caption gagal disalin.");
+                        }
+                      }}>Salin caption</button>}
+                      {canWrite && <button type="button" className="btn-secondary text-xs" onClick={() => setDraftAction({ id: d.draft_id, action: d.status === "archived" ? "restore" : "archive" })}>{d.status === "archived" ? "Pulihkan draft" : "Arsipkan draft"}</button>}
+                      {canWrite && d.status === "draft" && <button type="button" className="btn-secondary text-xs" onClick={() => setDraftAction({ id: d.draft_id, action: "edit" })}>Edit caption</button>}
+                      {canWrite && d.status === "draft" && <button
                         type="button"
                         className="btn-secondary text-xs"
                         disabled={previewBusyId === d.draft_id}
@@ -798,12 +869,16 @@ export function PengaturanView({
   profile,
   token,
   onProfileUpdated,
+  aiPreferences,
+  onAiPreferencesUpdated,
   onCreateWorkspace,
 }: {
   workspace?: Workspace;
   profile: WorkspaceProfile | null;
   token: string;
   onProfileUpdated: (p: WorkspaceProfile) => void;
+  aiPreferences?: AiPreferences;
+  onAiPreferencesUpdated?: (preferences: AiPreferences) => void;
   onCreateWorkspace: (data: FormData) => Promise<void>;
 }) {
   const { preset, mode, resolvedMode, setPreset, setMode, primaryColor, accentColor, setCustomColors } = useTheme();
@@ -877,6 +952,26 @@ export function PengaturanView({
         </p>
       </div>
 
+      {aiPreferences && onAiPreferencesUpdated && (
+        <Panel title="Preferensi Respons AI">
+          <ActionForm label="Simpan preferensi AI" onSubmit={async (fields) => {
+            const detail = fields.get("detail");
+            if (detail !== "simple" && detail !== "standard" && detail !== "detailed") return;
+            onAiPreferencesUpdated({ detail, instructions: String(fields.get("instructions") ?? "").trim() });
+          }}>
+            <label>Tingkat detail
+              <select name="detail" defaultValue={aiPreferences.detail}>
+                <option value="simple">Sederhana</option>
+                <option value="standard">Standar</option>
+                <option value="detailed">Mendetail</option>
+              </select>
+            </label>
+            <label>Instruksi kustom
+              <textarea name="instructions" rows={3} maxLength={1000} defaultValue={aiPreferences.instructions} />
+            </label>
+          </ActionForm>
+        </Panel>
+      )}
       <div className="bento-grid-12">
         <div className="col-span-6">
           <Panel title="Tema &amp; Tampilan Global">

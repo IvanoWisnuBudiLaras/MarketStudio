@@ -244,6 +244,7 @@ CREATE TABLE IF NOT EXISTS poster_drafts (
     version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     revision_hash TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status = 'draft'),
+    archived_at TEXT,
     last_previewed_version INTEGER,
     last_previewed_hash TEXT,
     last_previewed_format TEXT,
@@ -371,6 +372,11 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens (user_id, consumed_at);
+
+CREATE TABLE IF NOT EXISTS runtime_settings (
+    key TEXT PRIMARY KEY CHECK (key IN ('maintenance', 'registration', 'private_ai', 'spreadsheet', 'creative', 'intelligence')),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+);
 
 CREATE TABLE IF NOT EXISTS auth_rate_limits (
     key TEXT NOT NULL,
@@ -960,6 +966,8 @@ def _init_sqlite_db(db_path: str) -> str:
             )
         if "admin_mfa_verified_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}:
             conn.execute("ALTER TABLE sessions ADD COLUMN admin_mfa_verified_at TEXT")
+        if "archived_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(poster_drafts)")}:
+            conn.execute("ALTER TABLE poster_drafts ADD COLUMN archived_at TEXT")
         offering_cols = {r["name"] for r in conn.execute("PRAGMA table_info(offerings)")}
         if "description" not in offering_cols:
             conn.execute("ALTER TABLE offerings ADD COLUMN description TEXT NOT NULL DEFAULT ''")

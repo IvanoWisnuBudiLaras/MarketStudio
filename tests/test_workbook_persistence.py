@@ -278,7 +278,7 @@ class WorkbookPersistenceTest(unittest.TestCase):
         self.assertEqual(init_item["linked_projections_status"], "complete")
         self.assertEqual(
             [s["id"] for s in init_item["linked_sheets"]],
-            ["ringkasan", "produk-jasa", "pembelian", "penjualan", "persediaan", "keuangan"],
+            ["ringkasan", "produk-jasa", "pembelian", "penjualan", "persediaan", "keuangan", "hpp-costing", "bep"],
         )
         self.assertTrue(all(s["read_only"] and s["server_owned"] for s in init_item["linked_sheets"]))
         self.assertTrue(init_item["linked_sheets"][0]["materialized"])
@@ -599,6 +599,15 @@ class WorkbookPersistenceTest(unittest.TestCase):
         self.assertEqual(inventory["cellData"]["1"]["4"]["v"], report["ending_inventory"]["total_value_idr"])
         finance = next(sheet for sheet in refreshed_item["linked_sheets"] if sheet["id"] == "keuangan")
         self.assertEqual(finance["cellData"]["1"]["5"]["v"], -120000)
+        costing = next(sheet for sheet in refreshed_item["linked_sheets"] if sheet["id"] == "hpp-costing")
+        self.assertEqual(costing["cellData"]["1"]["4"]["v"], 12000)
+        self.assertEqual(costing["cellData"]["2"]["5"]["v"], 24000)
+        with_bep = self.client.get(f"{wb_path}?date={tx_date}&bep_fixed_cost_idr=10000", headers=headers)
+        self.assertEqual(with_bep.status_code, 200, with_bep.text)
+        bep = next(sheet for sheet in with_bep.json()["item"]["linked_sheets"] if sheet["id"] == "bep")
+        # Rp 10,000 fixed costs and Rp 2,500 contribution per unit.
+        self.assertEqual(bep["cellData"]["1"]["6"]["v"], 4)
+        self.assertEqual(bep["cellData"]["1"]["7"]["v"], 58000)
         self.assertEqual(finance["cellData"]["2"]["5"]["v"], report["net_cash_flow_idr"])
         self.assertEqual(self._ledger_counts(ws_id), ledger_before_refresh)
 

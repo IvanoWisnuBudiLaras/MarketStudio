@@ -399,6 +399,12 @@ def grant_runtime_privileges(
                     f"CREATE POLICY {policy_name} ON {target_schema}.{tbl} FOR ALL TO {clean_role} USING (true) WITH CHECK (true)"
                 )
                 granted.append(tbl)
+            if cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.runtime_settings",)).fetchone()[0]:
+                cur.execute(f"REVOKE ALL ON TABLE {target_schema}.runtime_settings FROM {clean_role}")
+                cur.execute(f"GRANT SELECT, INSERT, UPDATE ON TABLE {target_schema}.runtime_settings TO {clean_role}")
+                cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.runtime_settings")
+                cur.execute(f"CREATE POLICY {policy_name} ON {target_schema}.runtime_settings TO {clean_role} USING (true) WITH CHECK (true)")
+                granted.append("runtime_settings")
             for tbl in ("user_security_roles", "user_feature_entitlements"):
                 cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.{tbl}",))
                 reg = cur.fetchone()

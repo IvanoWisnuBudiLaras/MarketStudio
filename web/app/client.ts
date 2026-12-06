@@ -240,16 +240,19 @@ export async function api<T>(
   body?: object,
   key?: string,
   method = body ? "POST" : "GET",
+  options?: { aiConsent?: boolean; signal?: AbortSignal },
 ): Promise<T> {
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (key) headers.set("Idempotency-Key", key);
   if (body) headers.set("Content-Type", "application/json");
+  if (options?.aiConsent) headers.set("X-MarketStudio-AI-Consent", "1");
   const response = await fetch(`/api/${path}`, {
     method,
     headers,
     credentials: "same-origin",
     cache: "no-store",
+    signal: options?.signal,
     body: body ? JSON.stringify(body) : undefined,
   });
   let data: { code?: string; message?: string; field_errors?: Record<string, string> } = {};

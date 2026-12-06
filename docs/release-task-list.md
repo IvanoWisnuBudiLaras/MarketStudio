@@ -7,7 +7,7 @@ Baseline tindak lanjut review ini `c592f68`. SHA kandidat adalah commit terakhir
 - [x] Spreadsheet Studio. Workbook, lembar lama, penulisan dan ekspor diperiksa oleh backend. Proyeksi bisnis memakai kebijakan sumber. XLSX mengemas snapshot yang dikirim pengguna. CSV berjalan pada data yang sudah diterima browser. Persediaan dan keuangan terisi dari laporan. Sinkronkan memperbarui data terhubung dan rumus pada workbook yang sama.
 - [x] Otorisasi Creative Studio. Draft mandiri memakai izin Creative; draft, replay, ekspor dan aset tersimpan yang berasal dari produk juga memerlukan izin produk. Penyimpanan draft, PNG dan metadata aset, serta katalog tersedia pada PostgreSQL melalui migrasi `0017`.
 - [x] Navigasi dan data administratif. Satu layout, akun aktif terverifikasi dengan role Super Admin, pencarian dan filter pengguna, entitlement dengan alasan audit, anggota tenant, health check, dan detail audit izin dan AI privat dengan filter request ID. Admin production memerlukan TOTP.
-- [ ] Kemampuan admin yang belum tersedia. Pengaturan server masih baca saja. Telemetry AI, system dan job yang belum terintegrasi tetap `Not configured`. Severity, job ID dan status belum tersedia sebagai filter sumber telemetry.
+- [ ] Worker/job, CPU dan RAM host, serta pemeriksaan ketersediaan provider berkala belum terintegrasi. Pengukuran proses backend dan audit AI tersedia.
 - [x] Daftar lembar Univer. Astryx memakai Facade Univer untuk sheet aktif, daftar aktual dan unhide. Adapter CSS lokal menyembunyikan hanya trigger daftar bawaan karena 1.6.2 hanya memiliki toggle untuk seluruh sheet bar. Tab, tambah, menu konteks dan zoom tetap tersedia.
 - [ ] Screen reader nyata. Verifikasi eksternal tertunda.
 - [ ] Review independen. Lihat [handoff review](release-review-handoff.md).
@@ -25,9 +25,10 @@ Baseline tindak lanjut review ini `c592f68`. SHA kandidat adalah commit terakhir
 - [x] B1. Autosave CAS mengantrekan perubahan saat request aktif. Playwright menahan respons hingga debounce kedua lewat.
 - [x] B2. Sinkronisasi snapshot sumber, izin editor langsung, pemulihan proyeksi saat gagal, dan pemberitahuan truncation.
 - [x] B3. Batasi formula eksternal dan validasi paket XLSX. Verifikasi browser, parser XML, dan matriks aksesibilitas final masih perlu dilengkapi.
-- [ ] C1. AI privat dengan consent, model/provider, audit, preferensi, dan IndexedDB.
-- [ ] D1. Expected values Business, template HPP/BEP, dan gap Creative.
-- [ ] E1. Pengaturan admin, monitoring AI, dan Log Center.
-- [ ] F1. Docker reproducible.
+- [x] C1. AI privat melalui consent UI, pemilihan model sesuai entitlement workspace, preferensi sebagai pesan pengguna, dan penyimpanan artefak setelah commit IndexedDB. Jalur provider live dan alur browser produksi penuh tetap perlu verifikasi eksternal.
+- [x] D1. HPP/BEP terhubung ke data otoritatif. Tes menghitung contoh HPP Rp12.000/unit dan BEP 4 unit dengan omzet Rp58.000.
+- [x] D2. Creative menambah pilihan brief, produk, platform, gaya, aspek, tone caption, hashtag, edit, pencarian, serta arsip/pemulihan draft dengan alasan. Riwayat gambar generatif tetap browser-local.
+- [x] E1. Runtime settings allowlist dan audit perubahan dengan MFA. Log Center memuat status dan severity AI, sinyal dugaan, latensi, model, token yang dilaporkan provider, dan perubahan sistem. Telemetri worker tetap `Not configured`.
+- [x] F1. Docker backend memakai base digest, uv lock, UID 10001, dan health check. Smoke terisolasi memakai role PostgreSQL NOBYPASSRLS untuk login, workbook, dan aset Creative.
 - [ ] G1. Verifikasi final, CI SHA kandidat, handoff, dan prosedur deployment.
 - [ ] E2. Provider live, TOTP production, screen reader. PENDING EXTERNAL VERIFICATION.

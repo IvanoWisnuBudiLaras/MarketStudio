@@ -194,10 +194,11 @@ function mapHttpFailure(status: number, code?: string, message?: string, fieldEr
 export async function fetchChatModelStatus(
   token = "",
   fetchImpl: typeof fetch = fetch,
+  workspaceId?: string,
 ): Promise<ChatModelStatus> {
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetchImpl("/api/models/chat", {
+  const response = await fetchImpl(workspaceId ? `/api/models/chat?workspace_id=${encodeURIComponent(workspaceId)}` : "/api/models/chat", {
     method: "GET",
     headers,
     credentials: "same-origin",
@@ -222,9 +223,16 @@ export async function fetchChatModelStatus(
   };
 }
 
+export type AiPreferences = {
+  detail: "simple" | "standard" | "detailed";
+  instructions: string;
+};
+
 export async function streamWorkspaceChat(params: {
   workspaceId: string;
   token?: string;
+  aiConsent?: boolean;
+  preferences?: AiPreferences;
   messages: Array<{ role: ChatRole; content: string }>;
   context?: ChatContextPayload;
   signal?: AbortSignal;
@@ -237,6 +245,8 @@ export async function streamWorkspaceChat(params: {
   const {
     workspaceId,
     token = "",
+    aiConsent = false,
+    preferences,
     messages,
     context,
     signal,
@@ -259,6 +269,8 @@ export async function streamWorkspaceChat(params: {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
+  if (aiConsent) headers.set("X-MarketStudio-AI-Consent", "1");
+
   let response: Response;
   try {
     response = await fetchImpl(`/api/workspaces/${workspaceId}/chat/completions`, {
@@ -270,6 +282,7 @@ export async function streamWorkspaceChat(params: {
       body: JSON.stringify({
         messages,
         ...(context ? { context } : {}),
+        ...(preferences ? { preferences } : {}),
         stream: true,
       }),
     });

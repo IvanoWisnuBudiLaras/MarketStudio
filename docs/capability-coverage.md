@@ -18,15 +18,19 @@ Snapshot implementasi lokal. Capability berbeda dari relevansi menu. Semua route
 | `GET /v1/workspaces/{id}/reports/{daily,range}` | `finance.read`, `inventory.read`, `products.read`, membership | Laporan harian hanya menyertakan metadata audit dari domain bisnis |
 | `POST /v1/workspaces/{id}/simulations`; `GET /price-benchmarks/snapshots`; `POST /price-benchmarks/compare` | Simulasi: `finance.read`; produk terpilih juga `products.read` dan `inventory.read`. Benchmark dan perbandingan: `products.read` | Pengecekan dilakukan juga pada service bersama server lama |
 | `GET /v1/workspaces/{id}/creative-assets`, `GET,POST /creative-drafts`, `POST /creative-drafts/{id}/preview` | `creative.read`; aksi perubahan juga `creative.write`; validasi resource | Konten terikat produk memerlukan `products.read`. Penyimpanan draft, aset, dan katalog tersedia pada SQLite lokal dan PostgreSQL |
+| `PUT /v1/workspaces/{id}/creative-drafts/{draft_id}`; `POST …/{draft_id}/{archive,restore}` | `creative.read` dan `creative.write`, lookup draft pada workspace, serta `products.read` untuk draft bergantung pada produk | Edit memeriksa versi bila dikirim dan menolak arsip. Arsip/pemulihan membutuhkan alasan dan dicatat |
 | `POST /v1/workspaces/{id}/creative-drafts/caption` | `creative.read`, `creative.write`; mode AI juga `creative.generate` dan gate AI | Kedua mode juga memerlukan `products.read`, termasuk replay |
 | `GET /v1/workspaces/{id}/catalog`; `POST /catalog/{preview,publish,unpublish}` | Owner, `creative.read`, `products.read`; perubahan juga `creative.write` | Token katalog publik tetap berlaku sampai dicabut |
 | `POST /v1/workspaces/{id}/reports/daily/ai-review`; `GET /ai-review/config` | `ai.review`, membership, gate AI | Snapshot menggunakan pemeriksaan laporan termasuk `finance.read`, `inventory.read`, dan `products.read` |
-| `GET /v1/models/{chat,image}` | Sesi dan gate AI | Tidak mengakses data tenant |
+| `GET /v1/models/{chat,image}` | Sesi dan gate AI. Mode privat memerlukan workspace, membership, dan entitlement chat atau generasi | Tidak memanggil provider |
 | `POST /v1/workspaces/{id}/images/generations` | `creative.read`, `creative.write`, `creative.generate`, membership, gate AI | Tidak mengakses data tenant lain |
 | `POST /v1/workspaces/{id}/chat/completions` | `ai.chat`, membership, gate AI | AI privat production memerlukan allowlist, persetujuan, proxy HTTPS, entitlement, dan rate limit. Isi chat tidak disimpan server sebagai percakapan historis |
 | `GET,PUT /v1/workspaces/{id}/worksheet`; `GET,PUT /workbook` | `spreadsheet.read`; perubahan juga owner dan `spreadsheet.write` | Proyeksi laporan hanya tersedia jika `finance.read`, `inventory.read`, dan `products.read` diizinkan |
 | `POST /v1/workspaces/{id}/worksheet/export` | `spreadsheet.read`, membership | XLSX mengemas snapshot klien. CSV memakai data yang sudah dikirim melalui jalur baca |
 | `GET /v1/admin/{overview,system,users,audit,workspaces} dan /workspaces/{id}/members`; `GET,PUT /v1/admin/users/{user_id}/entitlements` | Sesi dan akun aktif terverifikasi dengan role `SUPER_ADMIN` dari database; perubahan entitlement dicatat dengan alasan | Production juga memerlukan sesi TOTP untuk seluruh rute admin. Audit metadata tidak berisi transaksi atau chat |
+| `GET,PUT /v1/admin/settings` | Super Admin. Mutasi membutuhkan sesi MFA, konfirmasi, alasan, dan key allowlisted | Batas deployment tetap menentukan registrasi dan AI privat. Audit mencatat nilai sebelumnya, nilai baru, pelaku, waktu dan request ID. |
+
+Chat, gambar, caption dan review privat memakai gate yang sama. Persetujuan diperlukan hanya saat ada pemanggilan provider. Capability dan enforcement service menerapkan pembatas studio runtime untuk Spreadsheet, Creative, dan Intelligence. Maintenance mode memblokir perubahan workspace melalui FastAPI dan server lama.
 
 ## Tool AI yang terdaftar
 
@@ -45,6 +49,6 @@ Tool lain ditolak. Server lama menggunakan service yang sama untuk workspace, ka
 | `POST /v1/workspaces/{id}/creative-images/{asset_id}/{generate,cancel}` | Membership, izin Creative. Generate juga memerlukan gate AI, izin generasi, dan izin baca produk. Cancel dibatasi pada pembuat percobaan |
 | `GET /katalog/{token}` dan aset landing | Publik hanya untuk katalog yang diterbitkan dengan token aktif, serta aset branding |
 
-Migrasi `0016–0017` diuji secara terisolasi. Review independen dan smoke test rilis tetap diperlukan.
+Migrasi `0016–0018` diuji secara terisolasi. Review independen dan smoke test rilis tetap diperlukan.
 
 Workbook GET mengevaluasi membership, entitlement, dokumen dan proyeksi sumber dalam satu snapshot database. Sinkronkan menerapkan ulang izin tulis terbaru dan mengosongkan sel proyeksi yang tak tersedia. Data yang sebelumnya disalin atau diekspor tetap berada di luar kendali aplikasi.

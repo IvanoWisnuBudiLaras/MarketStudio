@@ -318,6 +318,51 @@ class BaselineService:
             return self._registration_mode
         return resolve_registration_mode()
 
+    _RUNTIME_DEFAULTS = {
+        "maintenance": False, "registration": True, "private_ai": True,
+        "spreadsheet": True, "creative": True, "intelligence": True,
+    }
+    _CAPABILITY_SETTINGS = {"spreadsheet": "spreadsheet", "creative": "creative", "ai": "intelligence"}
+
+    def runtime_setting(self, key: str) -> bool:
+        with self._tx() as conn:
+            return self._runtime_setting_tx(conn, key)
+
+    def _runtime_setting_tx(self, conn: Any, key: str) -> bool:
+        row = conn.execute("SELECT enabled FROM runtime_settings WHERE key = ?", (key,)).fetchone()
+        return bool(row["enabled"]) if row else self._RUNTIME_DEFAULTS[key]
+
+    def get_runtime_settings(self, principal: str) -> dict[str, bool]:
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, principal)
+            return {**self._RUNTIME_DEFAULTS, **{
+                row["key"]: bool(row["enabled"]) for row in conn.execute("SELECT key, enabled FROM runtime_settings").fetchall()
+            }}
+
+    def update_runtime_setting(self, principal: str, data: dict[str, Any], request_id: str) -> dict[str, Any]:
+        key, enabled, reason = (data.get(name) for name in ("key", "enabled", "reason"))
+        if (
+            set(data) != {"key", "enabled", "reason", "confirmed"} or data["confirmed"] is not True
+            or not isinstance(key, str) or key not in self._RUNTIME_DEFAULTS or type(enabled) is not bool
+            or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 300
+        ):
+            raise DomainError(422, "invalid_setting", "Pilih pengaturan, isi alasan, dan konfirmasi perubahan.")
+        with self._tx(immediate=True) as conn:
+            self._assert_super_admin_tx(conn, principal)
+            conn.acquire_write_lock(f"settings:{key}")
+            previous = self._runtime_setting_tx(conn, key)
+            conn.execute(
+                "INSERT INTO runtime_settings (key, enabled) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET enabled = excluded.enabled",
+                (key, int(enabled)),
+            )
+            change = {"key": key, "previous": previous, "enabled": enabled, "reason": reason.strip(), "request_id": request_id}
+            _record_audit(conn, "system", principal, "system.setting_updated", "setting", key, change)
+            return change
+
+    def require_available_for_write(self) -> None:
+        if self.runtime_setting("maintenance"):
+            raise DomainError(503, "maintenance_mode", "MarketStudio sementara dalam mode baca-saja.")
+
     def _can_access_unverified(self, conn: Any, user_id: str) -> bool:
         if self._active_registration_mode() != "trial":
             return False
@@ -462,7 +507,7 @@ class BaselineService:
         trial_client: str = "local",
     ) -> dict[str, Any]:
         """Register a user, with an optional NPWP."""
-        if self._active_registration_mode() == "closed":
+        if self._active_registration_mode() == "closed" or not self.runtime_setting("registration"):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -655,7 +700,7 @@ class BaselineService:
 
     def verify_email(self, token: str) -> dict[str, Any]:
         """Verify email using single-use time-bound verification token."""
-        if self._active_registration_mode() == "closed":
+        if self._active_registration_mode() == "closed" or not self.runtime_setting("registration"):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -713,6 +758,8 @@ class BaselineService:
         if not isinstance(email_raw, str) or not email_raw.strip() or not isinstance(password_raw, str) or not password_raw:
             raise DomainError(422, "validation_error", "Email dan password wajib diisi.")
         email = email_raw.strip().lower()
+        if len(email) > 254:
+            raise DomainError(422, "validation_error", "Alamat email terlalu panjang.")
 
         rate_key = f"login:{email}"
         self._enforce_rate_limits((rate_key, 5, 300, 900))
@@ -800,7 +847,7 @@ class BaselineService:
 
     def request_password_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Request a password reset token. Anti-enumeration: returns identical message even if email not found."""
-        if self._active_registration_mode() == "closed":
+        if self._active_registration_mode() == "closed" or not self.runtime_setting("registration"):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -853,7 +900,7 @@ class BaselineService:
 
     def reset_password(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Reset password using valid reset token."""
-        if self._active_registration_mode() == "closed":
+        if self._active_registration_mode() == "closed" or not self.runtime_setting("registration"):
             raise DomainError(
                 403,
                 "registration_closed",
@@ -1156,7 +1203,14 @@ class BaselineService:
         with (self._tx() if connection is None else nullcontext(connection)) as conn:
             role = self._assert_workspace_access(conn, workspace_id, user_id)
             grants = self._workspace_grants_tx(conn, user_id)
-            return {capability: effective_workspace_capability(role, capability, grants) for capability in CAPABILITIES}
+            feature_settings = {row["key"]: bool(row["enabled"]) for row in conn.execute(
+                "SELECT key, enabled FROM runtime_settings WHERE key IN ('spreadsheet', 'creative', 'intelligence')",
+            ).fetchall()}
+            return {
+                capability: effective_workspace_capability(role, capability, grants)
+                and feature_settings.get(self._CAPABILITY_SETTINGS.get(capability.split(".")[0], ""), True)
+                for capability in CAPABILITIES
+            }
 
     def require_workspace_capability(self, workspace_id: str, user_id: str, capability: str) -> None:
         with self._tx() as conn:
@@ -1168,23 +1222,37 @@ class BaselineService:
             message = "Akses ditolak: role ini tidak memiliki izin untuk mencatat transaksi." if capability == "transactions.create" else "Akses ditolak: role ini tidak memiliki izin untuk mencatat perubahan."
             raise DomainError(403, "forbidden", message)
         grants = self._workspace_grants_tx(conn, user_id)
-        if not effective_workspace_capability(role, capability, grants):
+        setting = self._CAPABILITY_SETTINGS.get(capability.split(".")[0])
+        if not effective_workspace_capability(role, capability, grants) or (setting and not self._runtime_setting_tx(conn, setting)):
             raise DomainError(403, "feature_forbidden", "Fitur tidak diizinkan untuk akun ini.")
         return role
 
     def admit_private_ai(self, workspace_id: str, principal: str, capability: str, operation: str) -> None:
         self.require_workspace_capability(workspace_id, principal, capability)
+        account_limit, global_limit = {
+            "chat": (7, 25), "image": (3, 9), "caption": (4, 13), "review": (4, 13),
+        }[operation]
         self._enforce_rate_limits(
-            (f"private_ai:{operation}:{principal}", 7 if operation == "chat" else 3, 60, 60),
-            (f"private_ai:{operation}:global", 25 if operation == "chat" else 9, 60, 60),
+            (f"private_ai:{operation}:{principal}", account_limit, 60, 60),
+            (f"private_ai:{operation}:global", global_limit, 60, 60),
         )
 
-    def record_private_ai_event(self, workspace_id: str, principal: str, request_id: str, operation: str, outcome: str) -> None:
+    def record_private_ai_event(
+        self, workspace_id: str, principal: str, request_id: str, operation: str, outcome: str,
+        latency_ms: int | None = None, model: str | None = None, reported_tokens: int | None = None,
+        rejected_tools: int = 0, suspected: tuple[str, ...] = (),
+    ) -> None:
         with self._tx(immediate=True) as conn:
             cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
             conn.execute("DELETE FROM audit_events WHERE action = 'ai.private_request' AND created_at < ?", (cutoff,))
-            _record_audit(conn, workspace_id, principal, "ai.private_request", "ai_request", request_id,
-                          {"request_id": request_id, "operation": operation, "outcome": outcome})
+            blocked = outcome in {"ai_consent_required", "rate_limited", "feature_forbidden", "forbidden", "not_found", "ai_public_disabled"}
+            _record_audit(conn, workspace_id, principal, "ai.private_request", "ai_request", request_id, {
+                "request_id": request_id, "operation": operation, "outcome": outcome,
+                "classification": "blocked" if blocked or rejected_tools else "suspected" if suspected else "confirmed",
+                "severity": "info" if not suspected and not rejected_tools and outcome in {"completed", "cancelled"} else "warning",
+                "latency_ms": latency_ms, "model": model, "reported_tokens": reported_tokens,
+                "rejected_tools": rejected_tools, "suspected": suspected,
+            })
 
     def get_global_role(self, user_id: str) -> str:
         """Return the stored security role; accounts without an override remain USER."""
@@ -1283,10 +1351,10 @@ class BaselineService:
             return {"user_id": user_id, "items": [{"feature": key, "enabled": values.get(key)} for key in CAPABILITIES],
                     "memberships": [{"workspace_id": row["workspace_id"], "name": row["name"], "business_type": row["business_type"], "role": row["role"]} for row in memberships]}
 
-    def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", target_user: str = "", category: str = "", request_id: str = "") -> dict[str, Any]:
-        if any(len(value) > 120 for value in (user, workspace, action, target_user, request_id)) or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+    def list_admin_audit(self, actor_id: str, user: str = "", workspace: str = "", action: str = "", limit: int = 20, offset: int = 0, from_time: str = "", to_time: str = "", target_user: str = "", category: str = "", request_id: str = "", severity: str = "", outcome: str = "") -> dict[str, Any]:
+        if any(len(value) > 120 for value in (user, workspace, action, target_user, request_id, outcome)) or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
             raise DomainError(422, "validation_error", "Parameter filter tidak valid.")
-        if category not in ("", "security", "ai", "activity"):
+        if category not in ("", "security", "ai", "activity", "system", "audit") or severity not in ("", "info", "warning"):
             raise DomainError(422, "validation_error", "Kategori audit tidak valid.")
         times = []
         for value in (from_time, to_time):
@@ -1316,13 +1384,18 @@ class BaselineService:
             elif category == "ai":
                 conditions.append("(action LIKE ? OR action LIKE ?)")
                 values.extend(("ai.%", "creative_image.%"))
+            elif category == "system":
+                conditions.append("action LIKE 'system.%'")
+            elif category == "audit":
+                conditions.append("action IN ('security.entitlement_updated', 'system.setting_updated')")
             elif category == "activity":
-                conditions.append("(action NOT LIKE ? AND action NOT LIKE ? AND action NOT LIKE ? AND action NOT LIKE ?)")
-                values.extend(("security.%", "auth.%", "ai.%", "creative_image.%"))
-            if request_id.strip():
-                request_field = "CAST(payload_json AS jsonb) ->> 'request_id'" if self.backend == "postgres" else "json_extract(payload_json, '$.request_id')"
-                conditions.append(f"CASE WHEN action IN ('security.entitlement_updated', 'ai.private_request') THEN {request_field} END = ?")
-                values.append(request_id.strip())
+                conditions.append("(action NOT LIKE ? AND action NOT LIKE ? AND action NOT LIKE ? AND action NOT LIKE ? AND action NOT LIKE ?)")
+                values.extend(("security.%", "auth.%", "ai.%", "creative_image.%", "system.%"))
+            for field, expected in (("request_id", request_id), ("severity", severity), ("outcome", outcome)):
+                if expected.strip():
+                    payload_field = f"CAST(payload_json AS jsonb) ->> '{field}'" if self.backend == "postgres" else f"json_extract(payload_json, '$.{field}')"
+                    conditions.append(f"CASE WHEN action IN ('security.entitlement_updated', 'ai.private_request', 'system.setting_updated') THEN {payload_field} END = ?")
+                    values.append(expected.strip())
             if target_user.strip():
                 conditions.append("entity_type = ? AND entity_id = ?")
                 values.extend(("user", target_user.strip()))
@@ -1335,7 +1408,8 @@ class BaselineService:
             rows = conn.execute(
                 f"""SELECT event_id, workspace_id, actor, action, entity_type, entity_id, created_at,
                     CASE WHEN action = 'security.entitlement_updated' THEN payload_json END AS entitlement_change,
-                    CASE WHEN action = 'ai.private_request' THEN payload_json END AS ai_event
+                    CASE WHEN action = 'ai.private_request' THEN payload_json END AS ai_event,
+                    CASE WHEN action = 'system.setting_updated' THEN payload_json END AS setting_change
                     FROM audit_events{where} ORDER BY created_at DESC, event_id DESC LIMIT ? OFFSET ?""",
                 (*values, limit, offset),
             ).fetchall()
@@ -1350,7 +1424,11 @@ class BaselineService:
                 ai_event = item.pop("ai_event")
                 if ai_event:
                     data = json.loads(ai_event)
-                    item["ai_event"] = {key: data.get(key) for key in ("request_id", "outcome", "operation")}
+                    item["ai_event"] = {key: data.get(key) for key in ("request_id", "outcome", "operation", "severity", "classification", "latency_ms", "model", "reported_tokens", "rejected_tools", "suspected")}
+                setting_change = item.pop("setting_change")
+                if setting_change:
+                    data = json.loads(setting_change)
+                    item["setting_change"] = {key: data.get(key) for key in ("key", "previous", "enabled", "reason", "request_id")}
                 items.append(item)
             return {"items": items, "total": int(total), "limit": limit, "offset": offset}
 
@@ -3080,16 +3158,18 @@ class BaselineService:
         self,
         workspace_id: str,
         actor_id: str | None,
+        *,
+        private_access: bool = False,
     ) -> dict[str, Any]:
         from app.ai_review import get_ai_provider_config_status, is_public_mode
 
-        if is_public_mode():
+        if is_public_mode() and not private_access:
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
         with self._tx() as conn:
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "ai.review")
         return {
             "workspace_id": workspace_id,
-            **get_ai_provider_config_status(),
+            **get_ai_provider_config_status(private_access=private_access),
         }
 
     def run_daily_ai_review(
@@ -3098,10 +3178,12 @@ class BaselineService:
         actor_id: str | None,
         payload: dict[str, Any] | None = None,
         provider_callable: Any = None,
+        *,
+        private_access: bool = False,
     ) -> dict[str, Any]:
         from app.ai_review import STUB_MODES, execute_ai_review, is_public_mode
 
-        if is_public_mode():
+        if is_public_mode() and not private_access:
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
 
         self.require_workspace_capability(workspace_id, actor_id, "ai.review")
@@ -3118,7 +3200,7 @@ class BaselineService:
 
         stub_mode = body.get("stub_mode") or None
         if stub_mode is not None:
-            if os.environ.get("MARKETSTUDIO_ENV") == "production" and os.environ.get("MARKETSTUDIO_ENABLE_AI_STUBS") != "1":
+            if private_access or (os.environ.get("MARKETSTUDIO_ENV") == "production" and os.environ.get("MARKETSTUDIO_ENABLE_AI_STUBS") != "1"):
                 raise DomainError(403, "stub_disabled", "Stub mode dinonaktifkan di production.")
             if stub_mode not in STUB_MODES:
                 raise DomainError(
@@ -3143,6 +3225,7 @@ class BaselineService:
             stub_mode=stub_mode,
             timeout_seconds=timeout_seconds,
             provider_callable=provider_callable,
+            private_access=private_access,
         )
         return {
             "workspace_id": workspace_id,
@@ -3377,7 +3460,8 @@ class BaselineService:
             "asset_provenance": asset_prov,
             "version": version,
             "revision_hash": row["revision_hash"],
-            "status": row["status"],
+            "status": "archived" if row["archived_at"] else row["status"],
+            "archived_at": row["archived_at"],
             "published": False,
             "last_previewed_version": last_prev_ver,
             "last_previewed_hash": row["last_previewed_hash"],
@@ -3641,6 +3725,8 @@ class BaselineService:
         actor_id: str,
         payload: dict[str, Any],
         idempotency_key: str | None,
+        *,
+        private_access: bool = False,
     ) -> tuple[int, dict[str, Any]]:
         offering_id = payload.get("offering_id")
         asset_id = payload.get("asset_id")
@@ -3649,7 +3735,7 @@ class BaselineService:
         if mode == "ai":
             from app.ai_review import is_public_mode
 
-            if is_public_mode():
+            if is_public_mode() and not private_access:
                 raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
             self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx() as conn:
@@ -3673,7 +3759,7 @@ class BaselineService:
         headline, caption = facts["name"], ""
         provenance = {"offering_facts": facts}
         if mode == "ai":
-            headline, caption, generation = generate_copy(facts, tone)
+            headline, caption, generation = generate_copy(facts, tone, private_access=True) if private_access else generate_copy(facts, tone)
             provenance.update(generation, generated_at=_utc_now())
         price = f'Rp {facts["unit_price_idr"]:,}'.replace(",", ".")
         cleaned = validate_poster_draft_input({
@@ -3805,6 +3891,33 @@ class BaselineService:
             )
             return 201, result
 
+    def archive_poster_draft(
+        self, workspace_id: str, draft_id: str, principal: str, archived: bool, reason: Any,
+    ) -> dict[str, Any]:
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 300:
+            raise DomainError(422, "invalid_archive_reason", "Alasan wajib diisi (1–300 karakter).")
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
+            self._assert_poster_write_access(conn, workspace_id, principal)
+            row = conn.execute(
+                "SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?", (workspace_id, draft_id),
+            ).fetchone()
+            if not row:
+                raise DomainError(404, "poster_draft_not_found", "Draft poster tidak ditemukan pada workspace ini.")
+            self._assert_creative_product_scope_tx(
+                conn, workspace_id, principal, row["offering_id"], row["asset_id"],
+                contains_offering_facts=bool(row["copy_provenance_json"]),
+            )
+            if bool(row["archived_at"]) != archived:
+                now = _utc_now()
+                row = conn.execute(
+                    "UPDATE poster_drafts SET archived_at = ?, updated_at = ? WHERE workspace_id = ? AND draft_id = ? RETURNING *",
+                    (now if archived else None, now, workspace_id, draft_id),
+                ).fetchone()
+                _record_audit(conn, workspace_id, principal, "poster_draft.archived" if archived else "poster_draft.restored",
+                              "poster_draft", draft_id, {"reason": reason.strip()})
+            return self._row_to_poster_draft(row)
+
     def update_poster_draft(
         self,
         workspace_id: str,
@@ -3832,6 +3945,8 @@ class BaselineService:
                 contains_offering_facts=bool(row["copy_provenance_json"]),
             )
 
+            if row["archived_at"]:
+                raise DomainError(409, "draft_archived", "Pulihkan draft sebelum mengubahnya.")
             body = payload if isinstance(payload, dict) else {}
             cleaned = validate_poster_draft_input(body, partial=True)
             cur_version = int(row["version"])
@@ -4113,7 +4228,7 @@ class BaselineService:
                     "Tampilkan pratinjau untuk versi draft dan format ekspor yang dipilih.",
                 )
 
-            if row["status"] != "draft":
+            if row["archived_at"] or row["status"] != "draft":
                 raise DomainError(
                     409,
                     "invalid_draft_status",

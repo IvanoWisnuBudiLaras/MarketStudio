@@ -141,7 +141,7 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
@@ -177,6 +177,7 @@ class PostgresIntegrationTest(unittest.TestCase):
     """Full end-to-end verification against an isolated local PostgreSQL 17 database."""
 
     _DOMAIN_TABLES = (
+        "runtime_settings",
         "creative_assets",
         "creative_image_attempts",
         "poster_drafts",
@@ -337,7 +338,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "ai.chat"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "ai.review"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -355,7 +356,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "products.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "products.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016", "0017"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -372,7 +373,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Transaksi", email="transaction-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "transactions.create"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016", "0017"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016", "0017", "0018"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "transactions.create")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -387,7 +388,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Persediaan", email="inventory-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "inventory.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016", "0017"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016", "0017", "0018"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.write")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -402,7 +403,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Spreadsheet", email="spreadsheet-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "spreadsheet.read"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016", "0017"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016", "0017", "0018"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "spreadsheet.read")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -457,7 +458,21 @@ class PostgresIntegrationTest(unittest.TestCase):
                 if self.path.endswith("/images/generations"):
                     result = {"data": [{"b64_json": b64encode(encode_png_rgb(1, 1, b"\x00\x00\x00")).decode("ascii")}]}
                 else:
-                    result = {"choices": [{"message": {"role": "assistant", "content": "Terima kasih"}, "finish_reason": "stop"}]}
+                    prompt = request["messages"][-1]["content"]
+                    content = "Terima kasih"
+                    if "pilihan yang diberikan." in prompt:
+                        choices = json.loads(prompt.splitlines()[-1])["choices"]
+                        content = json.dumps({key: values[0] for key, values in choices.items()})
+                    elif "numeric_claims (object matching metrics)" in prompt:
+                        snapshot = json.loads(prompt.splitlines()[-1])
+                        content = json.dumps({
+                            "summary": "Ringkasan sintetis", "highlights": [], "missing_data": [],
+                            "numeric_claims": snapshot["metrics"], "citations": {
+                                "snapshot_id": snapshot["snapshot_id"], "period_date": snapshot["period"]["date"],
+                                "source_ids": snapshot["source_ids"],
+                            },
+                        })
+                    result = {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]}
                 reply = json.dumps(result).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -545,9 +560,10 @@ class PostgresIntegrationTest(unittest.TestCase):
                 self.assertNotIn("Pesan sintetis", logs.text)
                 image = f"/v1/workspaces/{wid}/images/generations"
                 image_body = {"prompt": "Gambar sintetis"}
-                self.assertEqual(client.get("/v1/models/image", headers=user_headers).json()["data"][0]["id"], "test/image-model")
+                self.assertEqual(client.get("/v1/models/image", headers=user_headers, params={"workspace_id": wid}).json()["data"][0]["id"], "test/image-model")
                 svc.set_user_entitlement(admin["user_id"], member["user_id"], "creative.generate", False, "Uji hak anggota")
                 self.assertEqual(client.post(image, headers=user_headers, json=image_body).status_code, 403)
+                self.assertEqual(client.get("/v1/models/image", headers=user_headers, params={"workspace_id": wid}).status_code, 403)
                 self.assertEqual(len(seen), 6)
                 svc.set_user_entitlement(admin["user_id"], member["user_id"], "creative.generate", True, "Uji akses gambar")
                 for _ in range(2):
@@ -556,6 +572,56 @@ class PostgresIntegrationTest(unittest.TestCase):
                     self.assertEqual(generated.json()["item"]["mime_type"], "image/png")
                 self.assertEqual(client.post(image, headers=user_headers, json=image_body).status_code, 429)
                 self.assertEqual(seen[-1][0], "/v1/images/generations")
+
+                review = f"/v1/workspaces/{wid}/reports/daily/ai-review"
+                self.assertEqual(client.post(review, headers={**user_headers, "x-marketstudio-ai-consent": "0"}, json={}).status_code, 403)
+                reviewed = client.post(review, headers=user_headers, json={})
+                self.assertEqual(reviewed.status_code, 200, reviewed.text)
+                self.assertEqual(reviewed.json()["item"]["status"], "succeeded", reviewed.text)
+
+                status, offering = svc.create_offering(wid, member["user_id"], {
+                    "name": "Produk Privat Uji", "offering_type": "service", "unit": "layanan", "unit_price_idr": 15000,
+                }, actor=member["user_id"])
+                self.assertEqual(status, 201)
+                asset = svc.list_creative_assets(wid, member["user_id"])[0]["asset_id"]
+                caption = f"/v1/workspaces/{wid}/creative-drafts/caption"
+                captioned = client.post(caption, headers=user_headers, json={"offering_id": offering["offering_id"], "asset_id": asset, "tone": "friendly"})
+                self.assertEqual(captioned.status_code, 201, captioned.text)
+                self.assertNotIn("Produk Privat Uji", json.dumps(seen[-1][1]))
+
+                draft_url = f"/v1/workspaces/{wid}/creative-drafts/{captioned.json()['item']['draft_id']}"
+                self.assertEqual(client.post(f"{draft_url}/archive", headers=user_headers, json={}).status_code, 422)
+                archived = client.post(f"{draft_url}/archive", headers=user_headers, json={"reason": "Uji arsip"})
+                self.assertEqual(archived.status_code, 200, archived.text)
+                self.assertEqual(archived.json()["item"]["status"], "archived")
+                self.assertEqual(client.put(draft_url, headers=user_headers, json={"caption": "Tidak boleh"}).status_code, 409)
+                restored = client.post(f"{draft_url}/restore", headers=user_headers, json={"reason": "Uji pemulihan"})
+                self.assertEqual(restored.json()["item"]["status"], "draft")
+                updated = client.put(draft_url, headers=user_headers, json={"caption": "Caption diperbarui #Uji"})
+                self.assertEqual(updated.status_code, 200, updated.text)
+                self.assertEqual(updated.json()["item"]["caption"], "Caption diperbarui #Uji")
+
+                settings = "/v1/admin/settings"
+                disable = {"key": "spreadsheet", "enabled": False, "reason": "Uji kebijakan runtime", "confirmed": True}
+                self.assertEqual(client.put(settings, headers=user_headers, json=disable).status_code, 403)
+                self.assertEqual(client.put(settings, headers=admin_headers, json={**disable, "confirmed": False}).status_code, 422)
+                changed = client.put(settings, headers=admin_headers, json=disable)
+                self.assertEqual(changed.status_code, 200, changed.text)
+                events = client.get("/v1/admin/audit", headers=admin_headers, params={"category": "system", "request_id": changed.json()["request_id"]})
+                setting_change = events.json()["item"]["items"][0]["setting_change"]
+                self.assertTrue(setting_change["previous"])
+                self.assertFalse(setting_change["enabled"])
+                self.assertEqual(setting_change["reason"], disable["reason"])
+                caps = client.get(f"/v1/workspaces/{wid}/capabilities", headers=user_headers).json()["item"]
+                self.assertFalse(caps["spreadsheet.read"])
+                self.assertEqual(client.get(f"/v1/workspaces/{wid}/workbook", headers=user_headers).status_code, 403)
+
+                enabled_maintenance = client.put(settings, headers=admin_headers, json={**disable, "key": "maintenance", "enabled": True})
+                self.assertEqual(enabled_maintenance.status_code, 200, enabled_maintenance.text)
+                self.assertEqual(client.post(f"/v1/workspaces/{wid}/offerings", headers=user_headers, json={}).json()["code"], "maintenance_mode")
+                self.assertEqual(client.put(settings, headers=admin_headers, json={**disable, "key": "maintenance"}).status_code, 200)
+                self.assertEqual(client.put(settings, headers=admin_headers, json={**disable, "key": "private_ai"}).status_code, 200)
+                self.assertEqual(client.post(review, headers=user_headers, json={}).json()["code"], "ai_public_disabled")
 
 
     def test_unknown_membership_role_fails_closed(self) -> None:
@@ -637,7 +703,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "finance.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.read"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0016", "0017"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0016", "0017", "0018"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -655,7 +721,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "creative.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "creative.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016", "0017"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016", "0017", "0018"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -669,10 +735,10 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -686,7 +752,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -697,7 +763,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
@@ -747,15 +813,15 @@ class PostgresIntegrationTest(unittest.TestCase):
             with self.assertRaises(MigrationError):
                 apply_migrations(self.pg_url, migrations_dir=tmp_migs)
 
-        # 4. Step rollback (0002..0007) disables RLS cleanly, then re-apply 0002..0007
-        rolled_one = rollback_migrations(self.pg_url, steps=16)
-        self.assertEqual(rolled_one, ["0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
+        # Keep migration 0001, verify RLS is rolled back, then re-apply the rest.
+        rolled_one = rollback_migrations(self.pg_url, steps=len(discover_migrations()) - 1)
+        self.assertEqual(rolled_one, ["0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg

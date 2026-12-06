@@ -1,5 +1,6 @@
 "use client";
 
+import type { AiPreferences } from "./intelligence-chat-sse";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   AlertCircle,
@@ -64,6 +65,8 @@ export function IntelligenceChatPanel({
   workspace,
   accountId,
   token,
+  aiConsent = false,
+  aiPreferences,
   offerings,
   periodDate,
   store = intelligenceChatStore,
@@ -73,6 +76,8 @@ export function IntelligenceChatPanel({
   workspace: Workspace;
   accountId: string;
   token: string;
+  aiConsent?: boolean;
+  aiPreferences?: AiPreferences;
   offerings: Offering[];
   periodDate?: string;
   store?: IntelligenceChatStore;
@@ -328,7 +333,7 @@ export function IntelligenceChatPanel({
     }
     let active = true;
     setModelStatusError("");
-    fetchChatModelStatus(token)
+    fetchChatModelStatus(token, fetch, safeWorkspaceId)
       .then((status) => {
         if (active) setModelStatus(status);
       })
@@ -443,6 +448,8 @@ export function IntelligenceChatPanel({
       await streamWorkspaceChat({
         workspaceId: reqWorkspaceId,
         token,
+        aiConsent,
+        preferences: aiPreferences,
         messages: bounded,
         context,
         signal: controller.signal,

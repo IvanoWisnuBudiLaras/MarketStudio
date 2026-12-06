@@ -305,6 +305,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
         idem_key = self.headers.get("Idempotency-Key")
 
         try:
+            if path.startswith("/v1/workspaces"):
+                self.service.require_available_for_write()
             if catalog := _RE_CATALOG_ACTION.fullmatch(path):
                 workspace_id, action = catalog.groups()
                 actor = self._require_actor()
@@ -592,6 +594,8 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
 
         try:
+            if path.startswith("/v1/workspaces/"):
+                self.service.require_available_for_write()
             m_cre_detail = _RE_CREATIVE_DRAFT_DETAIL.match(path)
             if m_cre_detail:
                 actor_id = self._require_actor()

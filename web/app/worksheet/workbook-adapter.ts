@@ -73,6 +73,7 @@ export type LinkedSheetDescriptor = {
   max_rows?: number;
   truncated?: boolean;
   limit_notice?: string;
+  template_widths?: number[];
 };
 
 export type WorkbookDocumentResponse = {
@@ -320,6 +321,11 @@ export function buildUniverWorkbookFromResponse(
       columnCount: Math.max(linked.columnCount ?? 0, linked.columns?.length ?? 0, 6),
       ...(options?.tabColors?.linkedTab ? { tabColor: options.tabColors.linkedTab } : {}),
       cellData: styleLinkedHeaders(cellData),
+      ...(linked.template_widths ? {
+        columnData: Object.fromEntries(linked.template_widths.map((width, index) => [index, { w: width }])),
+        rowData: { 0: { h: 32 } },
+        defaultRowHeight: 24,
+      } : {}),
       freeze: { xSplit: 0, ySplit: 1, startRow: 1, startColumn: 0 },
     };
   }

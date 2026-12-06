@@ -11,6 +11,8 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
+from app.domain import DomainError
+
 STUB_MODES = frozenset(
     {
         "stub_valid",
@@ -43,8 +45,17 @@ def is_public_mode() -> bool:
     return env == "production" or public_flag in ("1", "true", "yes")
 
 
-def get_ai_provider_config_status() -> dict[str, Any]:
+def get_ai_provider_config_status(*, private_access: bool = False) -> dict[str, Any]:
     """Check AI provider env configuration presence without ever reading or exposing secret values."""
+    if private_access:
+        from app.chat_9router import require_configured_9router_chat
+
+        try:
+            _, model, _, _ = require_configured_9router_chat(private_access=True)
+        except DomainError:
+            return {"configured": False, "provider": "9router", "model": None, "live_integration_verified": False}
+        return {"configured": True, "provider": "9router", "model": model, "live_integration_verified": False}
+
     if is_public_mode():
         return {
             "configured": False,
@@ -424,14 +435,24 @@ def call_9router_json(
     model: str,
     timeout_seconds: float = 8.0,
     url: str | None = None,
+    *,
+    private_access: bool = False,
 ) -> tuple[Any, str | None]:
-    if is_public_mode():
-        return None, "ai_public_disabled"
-    target_url, is_private = _resolve_9router_endpoint() if url is None else (url, is_loopback_9router_url(url))
-    if not is_private:
-        return None, "provider_error"
+    if private_access:
+        from app.chat_9router import require_configured_9router_chat
 
-    api_key = get_9router_api_key()
+        try:
+            target_url, model, api_key, configured_timeout = require_configured_9router_chat(private_access=True)
+        except DomainError as exc:
+            return None, exc.code
+        timeout_seconds = min(timeout_seconds, configured_timeout)
+    else:
+        if is_public_mode():
+            return None, "ai_public_disabled"
+        target_url, loopback = _resolve_9router_endpoint() if url is None else (url, is_loopback_9router_url(url))
+        if not loopback:
+            return None, "provider_error"
+        api_key = get_9router_api_key()
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -482,6 +503,8 @@ def _call_9router_adapter(
     outbound_payload: dict[str, Any],
     model: str,
     timeout_seconds: float,
+    *,
+    private_access: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
     prompt = (
         "Anda adalah analis bisnis MarketStudio. Kembalikan HANYA JSON valid dengan keys: "
@@ -490,6 +513,8 @@ def _call_9router_adapter(
         "Jangan mengubah angka. Gunakan hanya data berikut:\n"
         + json.dumps(outbound_payload)
     )
+    if private_access:
+        return call_9router_json(prompt, model, timeout_seconds, private_access=True)
     return call_9router_json(prompt, model, timeout_seconds)
 
 
@@ -556,9 +581,10 @@ def execute_ai_review(
     stub_mode: str | None = None,
     timeout_seconds: float = 8.0,
     provider_callable: Any = None,
+    private_access: bool = False,
 ) -> dict[str, Any]:
     """Execute AI Business Review with strict validation and deterministic fallback."""
-    config_status = get_ai_provider_config_status()
+    config_status = get_ai_provider_config_status(private_access=True) if private_access else get_ai_provider_config_status()
     snapshot = build_metric_snapshot(report)
     outbound_payload = snapshot["outbound_payload"]
 
@@ -582,6 +608,7 @@ def execute_ai_review(
             outbound_payload,
             model=str(config_status["model"]),
             timeout_seconds=timeout_seconds,
+            **({"private_access": True} if private_access else {}),
         )
     else:
         raw_output, error_reason = _call_gemini_adapter(

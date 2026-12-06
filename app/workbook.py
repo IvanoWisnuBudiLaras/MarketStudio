@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Request
 
-from app.domain import DomainError
+from app.domain import DomainError, compute_price_simulation
 
 MAX_CUSTOM_SHEETS = 20
 MAX_ROWS = 500
@@ -101,6 +101,18 @@ LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
         "server_owned": True,
         "materialized": False,
         "columns": ["Tanggal", "Arah", "Kategori", "Referensi", "Nominal (Rp)", "Arus Kas Bersih Harian (Rp)"],
+    },
+    {
+        "id": "hpp-costing", "name": "HPP - Costing", "kind": "linked", "read_only": True,
+        "server_owned": True, "materialized": False,
+        "columns": ["Sumber biaya", "Produk / Jasa", "Jumlah", "Satuan", "HPP per unit", "HPP penjualan aktual"],
+        "template_widths": [155, 210, 85, 100, 150, 185],
+    },
+    {
+        "id": "bep", "name": "BEP", "kind": "linked", "read_only": True,
+        "server_owned": True, "materialized": False,
+        "columns": ["Produk / Jasa", "Harga jual", "HPP estimasi", "Biaya tetap", "Kontribusi per unit", "Margin kontribusi", "BEP unit", "Omzet pada BEP unit"],
+        "template_widths": [210, 120, 130, 125, 155, 150, 100, 155],
     },
 )
 
@@ -541,9 +553,63 @@ def _finance_projection(report: dict[str, Any], columns: list[str]) -> dict[str,
     return _period_projection(columns, rows, period)
 
 
+def _currency_cell(value: int | None) -> dict[str, Any]:
+    if value is None or abs(value) > 2**53 - 1:
+        return _text_cell("Belum tersedia")
+    return {**_number_cell(value), "s": {"n": {"pattern": '"Rp" #,##0'}}}
+
+
+def _costing_rows(offerings: list[dict[str, Any]], report: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    rows = [
+        [_text_cell({"inventory_wa": "Rata-rata tertimbang", "service_input": "Estimasi jasa", "hybrid": "Estimasi gabungan"}.get(item.get("cost_source"), "Estimasi")),
+         _text_cell(item["name"]), _number_cell(1), _text_cell(item["unit"]),
+         _currency_cell(item.get("unit_cost_idr")), _text_cell("Belum tersedia")]
+        for item in offerings if not item["is_archived"]
+    ]
+    rows.extend(
+        [_text_cell("Penjualan aktual"), _text_cell(line["offering_name"]), _decimal_number_cell(line.get("qty")),
+         _text_cell(line["unit"]), _text_cell("Belum tersedia"),
+         _currency_cell(line.get("cogs_idr") if line.get("cost_status") == "assessed" else None)]
+        for sale in report["drill_down"]["sales"] for line in sale.get("lines", [])
+    )
+    return rows
+
+
+def _bep_rows(offerings: list[dict[str, Any]], fixed_cost: int | None) -> list[list[dict[str, Any]]]:
+    rows = []
+    for item in offerings:
+        if item["is_archived"]:
+            continue
+        price = item["unit_price_idr"]
+        cost = item.get("unit_cost_idr")
+        result = compute_price_simulation(selling_price_idr=price, discount_percent=Decimal(0), unit_cost_idr=cost)
+        contribution = result["gross_delta_idr"]
+        margin = result["margin_percent"]
+        units = None
+        if fixed_cost is not None and contribution is not None and contribution > 0:
+            units = (fixed_cost + contribution - 1) // contribution
+        row = len(rows) + 2
+        unit_cell = _text_cell("Belum tersedia") if units is None else {
+            **_number_cell(units), "f": f"=ROUNDUP(D{row}/E{row},0)",
+        }
+        revenue_cell = _currency_cell(None if units is None else units * price)
+        if units is not None and revenue_cell["t"] == 2:
+            revenue_cell["f"] = f"=G{row}*B{row}"
+        rows.append([
+            _text_cell(item["name"]), _currency_cell(price), _currency_cell(cost), _currency_cell(fixed_cost),
+            _currency_cell(contribution),
+            _text_cell("Belum tersedia") if margin is None else {
+                **_number_cell(float(Decimal(margin) / 100)), "s": {"n": {"pattern": "0.00%"}},
+            },
+            unit_cell, revenue_cell,
+        ])
+    return rows
+
+
 def build_linked_sheets_metadata(
     ringkasan_report: dict[str, Any] | None = None,
     offerings: list[dict[str, Any]] | None = None,
+    fixed_cost_idr: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return fresh server-owned read-only descriptors for linked business sheets."""
     sheets: list[dict[str, Any]] = []
@@ -561,6 +627,10 @@ def build_linked_sheets_metadata(
             entry.update(_inventory_projection(ringkasan_report, entry["columns"]))
         elif item["id"] == "keuangan" and ringkasan_report is not None:
             entry.update(_finance_projection(ringkasan_report, entry["columns"]))
+        elif item["id"] == "hpp-costing" and ringkasan_report is not None and offerings is not None:
+            entry.update(_period_projection(entry["columns"], _costing_rows(offerings, ringkasan_report), ringkasan_report["period"]))
+        elif item["id"] == "bep" and ringkasan_report is not None and offerings is not None:
+            entry.update(_period_projection(entry["columns"], _bep_rows(offerings, fixed_cost_idr), ringkasan_report["period"]))
         sheets.append(entry)
     return sheets
 
@@ -900,7 +970,14 @@ def register_workbook_routes(
     @app.get("/v1/workspaces/{workspace_id}/workbook", response_model=item_model)
     def load_workbook(request: Request, workspace_id: str, principal: str = Depends(actor_dep)):
         service = request.app.state.service
-        date_param = parse_qs(request.url.query).get("date", [None])[0]
+        params = parse_qs(request.url.query)
+        date_param = params.get("date", [None])[0]
+        raw_fixed_cost = params.get("bep_fixed_cost_idr", [None])[0]
+        fixed_cost = None
+        if raw_fixed_cost is not None:
+            if not 1 <= len(raw_fixed_cost) <= 13 or not raw_fixed_cost.isascii() or not raw_fixed_cost.isdecimal() or int(raw_fixed_cost) > 10**12:
+                raise DomainError(422, "invalid_bep_fixed_cost", "Biaya tetap harus berupa rupiah bulat antara 0 dan 1 triliun.")
+            fixed_cost = int(raw_fixed_cost)
         with service._tx() as conn:
             if service.backend == "postgres":
                 conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -916,7 +993,7 @@ def register_workbook_routes(
             offerings = service.list_offerings(workspace_id, principal, connection=conn) if capabilities.get("products.read") else None
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0
-        linked_sheets = build_linked_sheets_metadata(report, offerings)
+        linked_sheets = build_linked_sheets_metadata(report, offerings, fixed_cost)
         return reply_fn(
             request,
             200,

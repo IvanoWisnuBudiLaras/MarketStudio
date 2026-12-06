@@ -575,6 +575,35 @@ test("Closed registration mode (admin-only without SMTP): CLI admin provisioning
     expect(aiCheck.status).toBe(403);
     expect(aiCheck.body.code).toBe("ai_public_disabled");
 
+    // Simulate a private capability response in the production frontend.
+    // The real public-denial assertions above run before any interception.
+    await page.route(`**/api/workspaces/${wsA}/capabilities`, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.item["ai.chat"] = true;
+      await route.fulfill({ response, json: body });
+    });
+    let providerRequests = 0;
+    let sentConsent: string | undefined;
+    await page.route("**/api/models/chat?*", (route) => route.fulfill({ json: { configured: true, data: [{ id: "fixture/model" }] } }));
+    await page.route(`**/api/workspaces/${wsA}/chat/completions`, (route) => {
+      providerRequests += 1;
+      sentConsent = route.request().headers()["x-marketstudio-ai-consent"];
+      return route.fulfill({ status: 503, json: { code: "chat_provider_unconfigured", message: "Konfigurasi provider uji belum tersedia." } });
+    });
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
+    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await expect(page.getByRole("button", { name: "Kirim", exact: true })).toHaveCount(0);
+    expect(providerRequests).toBe(0);
+    await page.getByRole("button", { name: "Setujui pengiriman data untuk AI" }).click();
+    await page.getByLabel("Pertanyaan asisten Intelligence Studio").fill("Data sintetis");
+    await page.getByRole("button", { name: "Kirim", exact: true }).click();
+    await expect.poll(() => providerRequests).toBe(1);
+    expect(sentConsent).toBe("1");
+    await page.getByRole("button", { name: "Cabut persetujuan AI" }).click();
+    await expect(page.getByRole("button", { name: "Kirim", exact: true })).toHaveCount(0);
+
     // 4. Logout works cleanly; Admin B logs in and cannot access Admin A's workspace (404)
     await page.getByRole("button", { name: "Keluar" }).click();
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();

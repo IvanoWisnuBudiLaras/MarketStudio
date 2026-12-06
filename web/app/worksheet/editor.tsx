@@ -67,8 +67,8 @@ export default function Worksheet({
   const { preset, resolvedMode, primaryColor } = useTheme();
   const hostRef = useRef<HTMLDivElement>(null);
   const univerApiRef = useRef<ReturnType<typeof createUniver>["univerAPI"] | null>(null);
-  const snapshotRef = useRef<(() => Promise<IWorkbookData>) | null>(null);
-  const syncLinkedSheetsRef = useRef<(() => Promise<string>) | null>(null);
+  const snapshotRef = useRef<(() => Promise<{ snapshot: IWorkbookData; generation: number }>) | null>(null);
+  const syncLinkedSheetsRef = useRef<((fixedCost: string) => Promise<string>) | null>(null);
   const syncingRef = useRef(false);
   const linkedIdsRef = useRef<Set<string>>(new Set());
   const revisionRef = useRef<number>(0);
@@ -105,6 +105,7 @@ export default function Worksheet({
   const [notice, setNotice] = useState("");
   const [unavailableSheets, setUnavailableSheets] = useState<string[]>([]);
   const [truncationNotices, setTruncationNotices] = useState<string[]>([]);
+  const [bepFixedCost, setBepFixedCost] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [saveState, setSaveState] = useState<SpreadsheetSaveState>("idle");
@@ -150,7 +151,6 @@ export default function Worksheet({
       const linkedIdsAtStart = linkedIdsRef.current;
       const snapFn = snapshotRef.current;
 
-      const generation = changeGenerationRef.current;
       savingRef.current = true;
       setBusy(true);
       setSaveState("saving");
@@ -159,7 +159,7 @@ export default function Worksheet({
       if (!opts?.isAutosave) setMessage("");
       setConflict(false);
       try {
-        const snap = await snapFn();
+        const { snapshot: snap, generation } = await snapFn();
         if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
         const body = modeWasLegacy
           ? { cells: extractLegacyWorksheetCells(snap), revision: expectedRevision }
@@ -235,6 +235,7 @@ export default function Worksheet({
     setSheetListOpen(false);
     setUnavailableSheets([]);
     setTruncationNotices([]);
+    setBepFixedCost("");
     changeGenerationRef.current = 0;
     persistedGenerationRef.current = 0;
     savingRef.current = false;
@@ -293,7 +294,7 @@ export default function Worksheet({
           if (workbook.isCellEditing() && !(await workbook.endEditingAsync())) {
             throw new Error("Active cell edit could not be committed.");
           }
-          return workbook.save();
+          return { snapshot: workbook.save(), generation: changeGenerationRef.current };
         };
         baselineRef.current = JSON.stringify(extractLegacyWorksheetCells(workbook.save()));
         revisionRef.current = item.revision;
@@ -399,13 +400,16 @@ export default function Worksheet({
         });
       };
       const sheetSubscriptions = [
-        univerAPI.Event.ActiveSheetChanged,
         univerAPI.Event.SheetCreated,
         univerAPI.Event.SheetDeleted,
         univerAPI.Event.SheetMoved,
         univerAPI.Event.SheetNameChanged,
         univerAPI.Event.SheetHideChanged,
-      ].map((event) => univerAPI.addEvent(event, syncSheetSelector));
+      ].map((event) => univerAPI.addEvent(event, () => {
+        syncSheetSelector();
+        if (isCurrent() && snapshotRef.current && canEditRef.current) markDirty(sessionId);
+      }));
+      sheetSubscriptions.push(univerAPI.addEvent(univerAPI.Event.ActiveSheetChanged, syncSheetSelector));
       syncSheetSelector();
 
 
@@ -462,7 +466,7 @@ export default function Worksheet({
         if (workbook.isCellEditing() && !(await workbook.endEditingAsync())) {
           throw new Error("Active cell edit could not be committed.");
         }
-        return workbook.save();
+        return { snapshot: workbook.save(), generation: changeGenerationRef.current };
       };
       const updateLinkedNotices = (doc: WorkbookDocumentResponse) => {
         setUnavailableSheets(doc.linked_sheets.filter((sheet) => !sheet.materialized).map((sheet) => sheet.name));
@@ -472,8 +476,9 @@ export default function Worksheet({
       };
       updateLinkedNotices(item);
 
-      syncLinkedSheetsRef.current = async () => {
-        const { item: latest } = await api<{ item: WorkbookDocumentResponse }>(apiPath, token).catch((failure) => {
+      syncLinkedSheetsRef.current = async (fixedCost) => {
+        const latestPath = fixedCost === "" ? apiPath : `${apiPath}?bep_fixed_cost_idr=${encodeURIComponent(fixedCost)}`;
+        const { item: latest } = await api<{ item: WorkbookDocumentResponse }>(latestPath, token).catch((failure) => {
           if (isCurrent() && failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
             canEditRef.current = false;
             clearAutosaveTimer();
@@ -640,7 +645,7 @@ export default function Worksheet({
     }
     const sessionId = activeSessionRef.current;
     try {
-      const snap = await snapshotRef.current();
+      const { snapshot: snap } = await snapshotRef.current();
       if (activeSessionRef.current !== sessionId || !mountedRef.current) return;
       const currentKey = isLegacyMode
         ? JSON.stringify(extractLegacyWorksheetCells(snap))
@@ -665,7 +670,7 @@ export default function Worksheet({
     setSyncState("syncing");
     setNotice("");
     try {
-      const result = await sync();
+      const result = await sync(bepFixedCost);
       if (activeSessionRef.current === sessionId) {
         setSyncState("connected");
         setNotice(result);
@@ -685,7 +690,7 @@ export default function Worksheet({
     let snap: IWorkbookData | undefined;
     try {
       snap = snapshotRef.current
-        ? await snapshotRef.current()
+        ? (await snapshotRef.current()).snapshot
         : univerApiRef.current?.getActiveWorkbook()?.save();
     } catch {
       snap = univerApiRef.current?.getActiveWorkbook()?.save();
@@ -903,6 +908,20 @@ export default function Worksheet({
           />
         </div>
       </div>
+
+      {ready && sheetSelector?.active === "bep" && !unavailableSheets.includes("BEP") && (
+        <form className="flex flex-wrap items-end gap-2 px-3" onSubmit={(event) => {
+          event.preventDefault();
+          void handleSyncClick();
+        }}>
+          <label className="text-xs">Biaya tetap untuk BEP (Rp)
+            <input type="number" min={0} max={1_000_000_000_000} step={1} value={bepFixedCost}
+              onChange={(event) => setBepFixedCost(event.target.value)} />
+          </label>
+          <Button type="submit" variant="secondary" size="sm" label="Hitung BEP" isDisabled={syncState === "syncing"} />
+          <p className="text-xs">Per produk, memakai harga katalog dan estimasi HPP. Omzet memakai jumlah unit BEP yang dibulatkan ke atas.</p>
+        </form>
+      )}
 
       {ready && !isLegacyMode && unavailableSheets.length > 0 && (
         <p role="status" className="m-0 px-3 py-1.5 text-xs text-[var(--text-muted)]">

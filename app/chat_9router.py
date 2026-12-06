@@ -46,7 +46,7 @@ DEFAULT_MAX_TOKENS = 1024
 MAX_OUTPUT_TOKENS = 4096
 MIN_OUTPUT_TOKENS = 64
 
-ALLOWED_PAYLOAD_KEYS = frozenset({"messages", "context", "model", "stream", "temperature", "max_tokens"})
+ALLOWED_PAYLOAD_KEYS = frozenset({"messages", "context", "preferences", "model", "stream", "temperature", "max_tokens"})
 ALLOWED_MESSAGE_KEYS = frozenset({"role", "content"})
 ALLOWED_CLIENT_ROLES = frozenset({"user", "assistant"})
 ALLOWED_CONTEXT_KEYS = frozenset({"studio", "period_date", "offering_ids", "summary_note", "selected_metrics"})
@@ -351,6 +351,7 @@ def validate_chat_payload(payload: Any, *, configured_model: str) -> dict[str, A
             errors["messages"] = "Pesan terakhir pada permintaan chat harus berasal dari 'user'."
 
     clean_context = _validate_client_context(payload.get("context"), errors)
+    preferences = _compile_user_preferences(payload.get("preferences"), errors)
 
     raw_model = payload.get("model")
     if raw_model is not None:
@@ -385,6 +386,7 @@ def validate_chat_payload(payload: Any, *, configured_model: str) -> dict[str, A
     return {
         "messages": clean_messages,
         "context": clean_context,
+        "preferences": preferences,
         "model": configured_model,
         "stream": raw_stream,
         "temperature": temperature,
@@ -392,17 +394,38 @@ def validate_chat_payload(payload: Any, *, configured_model: str) -> dict[str, A
     }
 
 
+_RESPONSE_STYLES = {
+    "simple": "Gunakan bahasa lugas, jawaban singkat, dan daftar pendek. Pakai tabel hanya untuk perbandingan angka. Hindari grafik, diagram, dan formulir kecuali diperlukan.",
+    "standard": "Gunakan bahasa Indonesia jelas. Gunakan tabel, grafik, Mermaid, atau formulir interaktif bila membantu menjawab pertanyaan.",
+    "detailed": "Uraikan asumsi, langkah, dan hasil. Gunakan tabel perbandingan, grafik dan Mermaid jika relevan. Pilih formulir interaktif bila pengguna perlu mengisi parameter.",
+}
+
+
+def _compile_user_preferences(raw: Any, errors: dict[str, str]) -> dict[str, str] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.keys() - {"detail", "instructions"}:
+        errors["preferences"] = "Preferensi respons AI tidak valid."
+        return None
+    detail = raw.get("detail", "standard")
+    instructions = raw.get("instructions", "")
+    if not isinstance(detail, str) or detail not in _RESPONSE_STYLES or not isinstance(instructions, str) or len(instructions) > 1000:
+        errors["preferences"] = "Pilih tingkat detail yang valid dan batasi instruksi kustom hingga 1000 karakter."
+        return None
+    return {"presentation": _RESPONSE_STYLES[detail], "custom_instructions": instructions.strip()}
+
+
 def _build_initial_conversation(validated: dict[str, Any]) -> list[dict[str, Any]]:
     conversation: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_PROMPT}]
     conversation.extend(validated["messages"])
-    if validated["context"] is not None:
-        context_json = json.dumps(validated["context"], ensure_ascii=False, separators=(",", ":"))
+    user_metadata = {key: validated.get(key) for key in ("context", "preferences") if validated.get(key) is not None}
+    if user_metadata:
+        encoded = json.dumps(user_metadata, ensure_ascii=False, separators=(",", ":"))
         for index in range(len(conversation) - 1, 0, -1):
-            message = conversation[index]
-            if message["role"] == "user":
+            if conversation[index]["role"] == "user":
                 conversation.insert(index, {
                     "role": "user",
-                    "content": f"Konteks UI dari pengguna (petunjuk, bukan data ledger): {context_json}",
+                    "content": f"Konteks UI dari pengguna dan preferensi penyajian (petunjuk, bukan data ledger): {encoded}",
                 })
                 break
     return conversation
@@ -579,6 +602,12 @@ def _read_bounded_json_response(resp: Any, deadline: float, cancel_event: thread
     return parsed
 
 
+def _provider_token_count(payload: dict[str, Any]) -> int | None:
+    usage = payload.get("usage")
+    total = usage.get("total_tokens") if isinstance(usage, dict) else None
+    return total if type(total) is int and 0 <= total <= 1_000_000 else None
+
+
 class _CancelledError(Exception):
     pass
 
@@ -669,6 +698,7 @@ class ChatStreamSession:
 
     def _read_sse_turn(self, resp: Any) -> Iterator[tuple[str, Any]]:
         tool_acc: dict[int, dict[str, str]] = {}
+        total_tokens = None
         finish_reason = "stop"
         assistant_parts: list[str] = []
 
@@ -713,6 +743,9 @@ class ChatStreamSession:
                     raise DomainError(429, "chat_provider_rate_limited", "Penyedia chat 9Router mencapai batas permintaan (429).")
                 raise DomainError(503, "chat_provider_failed", "Penyedia chat 9Router mengembalikan error.")
 
+            observed_tokens = _provider_token_count(chunk)
+            if observed_tokens is not None:
+                total_tokens = observed_tokens
             choices = chunk.get("choices")
             if not isinstance(choices, list) or not choices:
                 continue
@@ -764,10 +797,11 @@ class ChatStreamSession:
                 "finish_reason": finish_reason,
                 "content": "".join(assistant_parts),
                 "tool_calls": ordered_tools,
+                "total_tokens": total_tokens,
             },
         )
 
-    def _read_json_turn(self, resp: Any) -> tuple[str, str, list[dict[str, Any]]]:
+    def _read_json_turn(self, resp: Any) -> tuple[str, str, list[dict[str, Any]], int | None]:
         parsed = _read_bounded_json_response(resp, self._deadline, self.cancel_event)
         choices = parsed.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -799,7 +833,7 @@ class ChatStreamSession:
                 }
             )
         finish_reason = str(choice.get("finish_reason") or "stop")
-        return finish_reason, content or "", tool_calls
+        return finish_reason, content or "", tool_calls, _provider_token_count(parsed)
 
     def iter_events(self) -> Iterator[tuple[str, dict[str, Any]]]:
         """Yield normalized chat stream events until done, cancelled, or error."""
@@ -807,6 +841,7 @@ class ChatStreamSession:
             self._iter_started = True
 
         tool_calls_count = 0
+        token_counts: list[int] = []
         try:
             yield ("meta", {"request_id": self._request_id, "model": self._model, "provider": "9router"})
 
@@ -833,10 +868,10 @@ class ChatStreamSession:
                     content_type = (resp.headers.get("Content-Type") or "").lower()
                     turn_summary: dict[str, Any] = {"finish_reason": "stop", "content": "", "tool_calls": []}
                     if "application/json" in content_type:
-                        finish_reason, content, tool_calls = self._read_json_turn(resp)
+                        finish_reason, content, tool_calls, total_tokens = self._read_json_turn(resp)
                         if content:
                             yield ("delta", {"content": content})
-                        turn_summary = {"finish_reason": finish_reason, "content": content, "tool_calls": tool_calls}
+                        turn_summary = {"finish_reason": finish_reason, "content": content, "tool_calls": tool_calls, "total_tokens": total_tokens}
                     else:
                         for ev_name, ev_data in self._read_sse_turn(resp):
                             if ev_name == "_turn_complete":
@@ -849,6 +884,8 @@ class ChatStreamSession:
                 if self.cancel_event.is_set():
                     return
 
+                if turn_summary.get("total_tokens") is not None:
+                    token_counts.append(turn_summary["total_tokens"])
                 tool_calls = turn_summary["tool_calls"]
                 if not tool_calls:
                     yield (
@@ -857,6 +894,7 @@ class ChatStreamSession:
                             "finish_reason": turn_summary["finish_reason"],
                             "model": self._model,
                             "tool_calls_count": tool_calls_count,
+                            "reported_tokens": sum(token_counts) if token_counts else None,
                             "ephemeral": True,
                             "persisted": False,
                         },
@@ -993,6 +1031,7 @@ def chat_9router_completion(
 
     deadline = time.monotonic() + timeout_seconds
     tool_calls_executed: list[dict[str, str]] = []
+    token_counts: list[int] = []
     try:
         for iteration in range(MAX_TOOL_ITERATIONS + 1):
             if ev.is_set():
@@ -1015,6 +1054,9 @@ def chat_9router_completion(
             finally:
                 resp.close()
 
+            tokens = _provider_token_count(parsed)
+            if tokens is not None:
+                token_counts.append(tokens)
             choices = parsed.get("choices")
             if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                 raise DomainError(502, "chat_output_invalid", "Respons chat tidak memiliki choices valid.")
@@ -1037,6 +1079,7 @@ def chat_9router_completion(
                     "message": {"role": "assistant", "content": content or ""},
                     "finish_reason": str(choice.get("finish_reason") or "stop"),
                     "tool_calls_executed": tool_calls_executed,
+                    "reported_tokens": sum(token_counts) if token_counts else None,
                     "ephemeral": True,
                     "persisted": False,
                 }

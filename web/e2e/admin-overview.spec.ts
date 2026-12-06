@@ -91,8 +91,8 @@ test("provisioned administrator reaches protected overview without a workspace",
     await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("link", { name: "Pengaturan Sistem" }).click();
     await expect(page.getByRole("heading", { name: "Pengaturan Sistem" })).toBeVisible();
-    await expect(page.getByText("Registrasi", { exact: true })).toBeVisible();
-    await expect(page.getByText("Pengaturan ini dibaca dari konfigurasi server dan tidak dapat diubah melalui halaman ini.")).toBeVisible();
+    await expect(page.getByText("Registrasi efektif", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Simpan pengaturan" })).toBeDisabled();
     await page.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("link", { name: "Log Center" }).click();
     await page.getByLabel("Kategori").selectOption("security");

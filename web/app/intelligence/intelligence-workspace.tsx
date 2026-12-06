@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import type { AiPreferences } from "../intelligence-chat-sse";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import {
@@ -35,6 +36,8 @@ export function IntelligenceWorkspace({
   workspace,
   actorId,
   token,
+  aiConsent = false,
+  aiPreferences,
   offerings,
   aiReview,
   loadingReview,
@@ -45,6 +48,8 @@ export function IntelligenceWorkspace({
   workspace: Workspace;
   actorId: string;
   token: string;
+  aiConsent?: boolean;
+  aiPreferences?: AiPreferences;
   offerings: Offering[];
   aiReview?: AIReviewItem;
   loadingReview: boolean;
@@ -55,7 +60,10 @@ export function IntelligenceWorkspace({
   const partitionKey = getArtifactPartitionKey(actorId, workspace.workspace_id) ?? "";
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
-  const [tabsLoaded, setTabsLoaded] = useState(false);
+  const [hydratedPartition, setHydratedPartition] = useState("");
+  const [hydratedTabs, setHydratedTabs] = useState<WorkspaceTab[] | null>(null);
+  const [storageError, setStorageError] = useState("");
+  const storageSessionRef = useRef<AbortController | null>(null);
   const [activeTabId, setActiveTabId] = useState<string>(AI_REVIEW_TAB_ID);
   const [openSignal, setOpenSignal] = useState(0);
 
@@ -68,39 +76,42 @@ export function IntelligenceWorkspace({
   const [addMenuOpen, setAddMenuOpen] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    setTabsLoaded(false);
-    setActiveTabId(AI_REVIEW_TAB_ID);
-    setAddMenuOpen(false);
-    if (!partitionKey) {
-      setTabs([]);
-      setSavedArtifacts([]);
-      setTabsLoaded(true);
-      return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    storageSessionRef.current = controller;
+    if (partitionKey) {
+      Promise.all([loadWorkspaceTabs(partitionKey, signal), listArtifacts(partitionKey, signal)]).then(
+        ([loadedTabs, loadedArtifacts]) => {
+          if (signal.aborted) return;
+          setTabs(loadedTabs);
+          setHydratedTabs(loadedTabs);
+          setSavedArtifacts(loadedArtifacts);
+          setHydratedPartition(partitionKey);
+        },
+        () => {
+          if (!signal.aborted) setStorageError("Artefak lokal gagal dimuat. Muat ulang sebelum mengubahnya.");
+        },
+      );
     }
-
-    Promise.all([loadWorkspaceTabs(partitionKey), listArtifacts(partitionKey)]).then(
-      ([loadedTabs, loadedArtifacts]) => {
-        if (!active) return;
-        setTabs(loadedTabs);
-        setSavedArtifacts(loadedArtifacts);
-        setTabsLoaded(true);
-      },
-    );
-
-    return () => {
-      active = false;
-    };
+    return () => { controller.abort(); };
   }, [partitionKey]);
 
   useEffect(() => {
-    if (!tabsLoaded || !partitionKey) return;
-    void saveWorkspaceTabs(partitionKey, tabs);
-  }, [partitionKey, tabs, tabsLoaded]);
+    if (hydratedPartition !== partitionKey || !partitionKey || tabs === hydratedTabs) return;
+    const session = storageSessionRef.current;
+    if (!session) return;
+    let current = true;
+    void saveWorkspaceTabs(partitionKey, tabs, session.signal).then(
+      () => { if (current && !session.signal.aborted) setStorageError(""); },
+      () => { if (current && !session.signal.aborted) setStorageError("Tab belum tersimpan di browser. Kosongkan ruang penyimpanan atau coba lagi."); },
+    );
+    return () => { current = false; };
+  }, [hydratedPartition, partitionKey, tabs, hydratedTabs]);
 
   useEffect(() => { setSaveError(""); setSaveNotice(""); }, [activeTabId]);
 
   function addArtifactTab(type: ArtifactType, customTitle?: string, data: Record<string, unknown> = {}, origin?: "assistant") {
+    if (hydratedPartition !== partitionKey || !partitionKey) return;
     const def = ARTIFACT_CATALOG.find((c) => c.type === type);
     const id = `art_${crypto.randomUUID()}`;
     const newTab: WorkspaceTab = {
@@ -120,7 +131,8 @@ export function IntelligenceWorkspace({
   const activeArtifactTab = tabs.find((t) => t.id === activeTabId) ?? null;
 
   async function handleSaveActiveTab() {
-    if (!activeArtifactTab || !partitionKey) return;
+    const signal = storageSessionRef.current?.signal;
+    if (!activeArtifactTab || !signal || hydratedPartition !== partitionKey) return;
     if (!parseArtifact(activeArtifactTab.type, activeArtifactTab.data)) {
       setSaveError("Data artefak tidak valid atau melebihi batas.");
       return;
@@ -137,13 +149,14 @@ export function IntelligenceWorkspace({
     setSaveError("");
     setSaveNotice("");
     try {
-      await saveArtifact(artifact);
-      const updated = await listArtifacts(partitionKey);
+      await saveArtifact(artifact, signal);
+      const updated = await listArtifacts(partitionKey, signal);
+      if (signal.aborted) return;
       setSavedArtifacts(updated);
       setSaveNotice(`Artefak "${activeArtifactTab.title}" tersimpan.`);
-      setTimeout(() => setSaveNotice(""), 2000);
+      setTimeout(() => { if (!signal.aborted) setSaveNotice(""); }, 2000);
     } catch {
-      setSaveError("Artefak gagal disimpan di browser. Coba lagi.");
+      if (!signal.aborted) setSaveError("Artefak gagal disimpan di browser. Coba lagi.");
     }
   }
 
@@ -159,17 +172,33 @@ export function IntelligenceWorkspace({
 
   async function handleRenameSavedArtifact(art: SavedArtifact, nextTitle: string) {
     const trimmed = nextTitle.trim();
-    if (!trimmed || !partitionKey) return;
-    await saveArtifact({ ...art, title: trimmed, updatedAt: new Date().toISOString() });
-    setTabs((prev) => prev.map((t) => (t.id === art.id ? { ...t, title: trimmed } : t)));
-    setSavedArtifacts(await listArtifacts(partitionKey));
-    setRenamingArtifactId(null);
+    const signal = storageSessionRef.current?.signal;
+    if (!trimmed || !signal || art.accountKey !== partitionKey || hydratedPartition !== partitionKey) return;
+    try {
+      await saveArtifact({ ...art, title: trimmed, updatedAt: new Date().toISOString() }, signal);
+      const updated = await listArtifacts(partitionKey, signal);
+      if (signal.aborted) return;
+      setTabs((prev) => prev.map((t) => (t.id === art.id ? { ...t, title: trimmed } : t)));
+      setSavedArtifacts(updated);
+      setRenamingArtifactId(null);
+      setSaveError("");
+    } catch {
+      if (!signal.aborted) setSaveError("Nama artefak gagal disimpan di browser.");
+    }
   }
 
   async function handleDeleteSavedArtifact(id: string) {
-    if (!partitionKey) return;
-    await deleteArtifact(id, partitionKey);
-    setSavedArtifacts(await listArtifacts(partitionKey));
+    const signal = storageSessionRef.current?.signal;
+    if (!signal || hydratedPartition !== partitionKey) return;
+    try {
+      await deleteArtifact(id, partitionKey, signal);
+      const updated = await listArtifacts(partitionKey, signal);
+      if (signal.aborted) return;
+      setSavedArtifacts(updated);
+      setSaveError("");
+    } catch {
+      if (!signal.aborted) setSaveError("Artefak gagal dihapus dari browser.");
+    }
   }
 
   const toolbarLeading = (
@@ -181,6 +210,7 @@ export function IntelligenceWorkspace({
           icon={<Plus size={14} aria-hidden />}
           endContent={<ChevronDown size={12} aria-hidden />}
           label="Tambah Artefak"
+          isDisabled={!partitionKey || hydratedPartition !== partitionKey}
           onClick={() => setAddMenuOpen((v) => !v)}
         />
         {addMenuOpen && (
@@ -212,6 +242,7 @@ export function IntelligenceWorkspace({
       />
 
       {saveNotice && <Badge variant="success" label={saveNotice} />}
+      {storageError && <span role="alert" className="text-xs text-[var(--danger-text)]">{storageError}</span>}
       {saveError && <span role="alert" className="text-xs text-[var(--danger-text)]">{saveError}</span>}
     </div>
   );
@@ -328,6 +359,8 @@ export function IntelligenceWorkspace({
             workspace={workspace}
             accountId={actorId}
             token={token}
+            aiConsent={aiConsent}
+            aiPreferences={aiPreferences}
             offerings={offerings}
             onOpenDiagram={(source) => addArtifactTab("diagram", "Diagram dari percakapan", { source }, "assistant")}
             onOpenArtifact={(artifact) => {

@@ -442,6 +442,17 @@ class Chat9RouterSliceTest(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, 422)
         self.assertEqual(_Mock9RouterChatHandler.received_requests, [])
 
+    def test_preferences_remain_user_metadata(self) -> None:
+        from app.chat_9router import _build_initial_conversation, _compile_user_preferences
+
+        errors = {}
+        preferences = _compile_user_preferences({"detail": "detailed", "instructions": "Gunakan gaya formal"}, errors)
+        self.assertEqual(errors, {})
+        messages = _build_initial_conversation({"messages": [{"role": "user", "content": "Halo"}], "preferences": preferences})
+        self.assertEqual([item["role"] for item in messages], ["system", "user", "user"])
+        self.assertIn("Gunakan gaya formal", messages[1]["content"])
+        self.assertNotIn("Gunakan gaya formal", messages[0]["content"])
+
     def test_real_provider_error_propagation_and_no_redirects(self) -> None:
         with mock.patch.dict(os.environ, self._base_env(NINE_ROUTER_CHAT_TIMEOUT_SECONDS="1"), clear=True):
             for mode, expected_status, expected_code in (

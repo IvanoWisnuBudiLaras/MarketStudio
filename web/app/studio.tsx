@@ -1,5 +1,6 @@
 "use client";
 
+import type { AiPreferences } from "./intelligence-chat-sse";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
@@ -315,6 +316,8 @@ export default function Studio({
     setSession(undefined);
     setWorkspaces(undefined);
     setSelected("");
+    setActiveStudio("business");
+    setBusinessSub("ringkasan");
     setError("");
   }, [session?.token]);
 
@@ -884,7 +887,7 @@ export default function Studio({
           ) : (
             workspace && (
               <WorkspaceView
-                key={workspace.workspace_id}
+                key={`${session.actor_id}:${workspace.workspace_id}`}
                 workspace={workspace}
                 actorId={session.actor_id}
                 userName={displayName}
@@ -895,6 +898,7 @@ export default function Studio({
                 businessSub={businessSub}
                 creativeSub={creativeSub}
                 aiEnabled={aiEnabled}
+                capabilities={workspaceCapabilities}
                 canReadProducts={workspaceCapabilities?.["products.read"] === true}
                 canWriteProducts={workspaceCapabilities?.["products.write"] === true}
                 canCreateTransactions={workspaceCapabilities?.["transactions.create"] === true}
@@ -1055,6 +1059,7 @@ function WorkspaceView({
   businessSub,
   creativeSub,
   aiEnabled = true,
+  capabilities,
   canReadProducts,
   canWriteProducts,
   canCreateTransactions,
@@ -1076,6 +1081,7 @@ function WorkspaceView({
   businessSub: BusinessSubmenu;
   creativeSub: "aset" | "draft";
   aiEnabled?: boolean;
+  capabilities: Record<string, boolean> | null;
   canReadProducts: boolean;
   canWriteProducts: boolean;
   canCreateTransactions: boolean;
@@ -1088,20 +1094,30 @@ function WorkspaceView({
   onWorkspaceCreated: () => void;
 }) {
   const path = `workspaces/${workspace.workspace_id}`;
-  const [aiCapabilities, setAiCapabilities] = useState<Record<string, boolean> | null>(null);
+  const [aiConsent, setAiConsent] = useState(false);
+  const preferenceKey = `marketstudio.ai-preferences:${actorId}:${workspace.workspace_id}`;
+  const [aiPreferences, setAiPreferences] = useState<AiPreferences>({ detail: "standard", instructions: "" });
   useEffect(() => {
-    let active = true;
-    setAiCapabilities(null);
-    if (aiEnabled) {
-      api<{ item: Record<string, boolean> }>(`${path}/capabilities`, token)
-        .then((response) => { if (active) setAiCapabilities(response.item); })
-        .catch(() => { if (active) setAiCapabilities({}); });
+    try {
+      const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? "null");
+      if (saved && ["simple", "standard", "detailed"].includes(saved.detail) && typeof saved.instructions === "string") {
+        setAiPreferences({ detail: saved.detail, instructions: saved.instructions.slice(0, 1000) });
+      }
+    } catch {
+      // Preferences are optional. A failed read leaves the standard defaults.
     }
-    return () => { active = false; };
-  }, [aiEnabled, path, token]);
-  const chatAllowed = aiEnabled && aiCapabilities?.["ai.chat"] === true;
-  const reviewAllowed = aiEnabled && aiCapabilities?.["ai.review"] === true;
-  const creativeAllowed = aiEnabled && aiCapabilities?.["creative.generate"] === true;
+  }, [preferenceKey]);
+  const chatAllowed = capabilities?.["ai.chat"] === true;
+  const reviewAllowed = capabilities?.["ai.review"] === true && (aiEnabled || aiConsent);
+  const creativeAllowed = canWriteCreative && capabilities?.["creative.generate"] === true;
+  const consentControl = !aiEnabled && (
+    <div className="grid gap-2 rounded-lg border border-[var(--border)] p-3 text-sm">
+      <p>Data yang diperlukan untuk chat atau pembuatan gambar dapat dikirim ke penyedia AI, termasuk pesan, deskripsi gambar, dan hasil pembacaan data usaha sesuai izin akun Anda.</p>
+      <button type="button" className="btn-secondary w-fit" onClick={() => setAiConsent((value) => !value)}>
+        {aiConsent ? "Cabut persetujuan AI" : "Setujui pengiriman data untuk AI"}
+      </button>
+    </div>
+  );
   const [date, setDate] = useState(() =>
     new Intl.DateTimeFormat("sv-SE", { timeZone: workspace.timezone }).format(new Date()),
   );
@@ -1226,6 +1242,9 @@ function WorkspaceView({
         `${path}/reports/daily/ai-review`,
         token,
         { date },
+        undefined,
+        "POST",
+        { aiConsent },
       );
       setAiReview(item);
     } catch (failure) {
@@ -1250,33 +1269,42 @@ function WorkspaceView({
 
   if (activeStudio === "intelligence") {
     return (
-      <IntelligenceStudioView
+      <div className="grid gap-3">
+      {chatAllowed && consentControl}
+      {(!chatAllowed || aiEnabled || aiConsent) && <IntelligenceStudioView
         submenu="ai-review"
         workspace={workspace}
         actorId={actorId}
         token={token}
         offerings={offerings}
         aiEnabled={chatAllowed}
+        aiConsent={aiConsent}
+        aiPreferences={aiPreferences}
         aiReview={aiReview}
         loadingReview={loadingReview}
         reviewError={reviewError}
         onRunAiReview={runAiReview}
         hasReport={!!report && reviewAllowed}
-      />
+      />}
+      </div>
     );
   }
 
   if (activeStudio === "creative") {
     return (
+      <div className="grid gap-3">
+      {creativeAllowed && creativeSub === "draft" && consentControl}
       <CreativeStudioView
         submenu={creativeSub}
         workspace={workspace}
         actorId={actorId}
         token={token}
         offerings={offerings}
-        aiEnabled={creativeAllowed}
+        aiEnabled={creativeAllowed && (aiEnabled || aiConsent)}
+        aiConsent={aiConsent}
         canWrite={canWriteCreative}
       />
+      </div>
     );
   }
 
@@ -1286,6 +1314,11 @@ function WorkspaceView({
         workspace={workspace}
         profile={profile}
         token={token}
+        aiPreferences={aiPreferences}
+        onAiPreferencesUpdated={(preferences) => {
+          localStorage.setItem(preferenceKey, JSON.stringify(preferences));
+          setAiPreferences(preferences);
+        }}
         onProfileUpdated={(p) => {
           setProfile(p);
           onProfileSync(p);
