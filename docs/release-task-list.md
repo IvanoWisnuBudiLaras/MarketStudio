@@ -43,3 +43,10 @@ Baseline tindak lanjut review ini `c592f68`. Suspensi AI production dimulai dari
 - [ ] Production memakai PostgreSQL 17, registrasi `open`, mode publik, SMTP produksi, cookie aman, rate limit dan TOTP. Verifikasi operator dan pengiriman email nyata masih diperlukan.
 - [ ] Inventaris enam akun demo existing, akses aman bagi reviewer, dan login browser seluruh akun. Enam akun sintetis terisolasi berhasil login melalui service dan ditolak saat akses tenant lain atau admin. Ini bukan verifikasi akun demo production.
 - [ ] Acceptance browser production atau staging setara mencakup seluruh alur registrasi, transaksi, rekonsiliasi, workbook, Creative manual, reset, isolasi, TOTP admin, serta keenam akun demo.
+
+## Manajemen akun demo privat
+
+- [ ] Identitas enam akun demo dan penugasan reviewer, masa berlaku, serta pencabutan penugasan. Akun production belum diprovisikan.
+- [ ] Super Admin dengan MFA dapat melihat sesi dan aktivitas, menonaktifkan atau mengaktifkan akun, mencabut sesi, dan memulai reset password satu kali.
+- [ ] Metadata IP hanya dari trusted proxy yang tervalidasi, informasi browser/perangkat, masking, audit akses, retensi terbatas, dan pemberitahuan privasi. IP bukan bukti identitas.
+- [ ] Acceptance tests, review keamanan dan verifikasi tenant isolation. Fitur ini belum tersedia pada HEAD saat ini.

@@ -69,3 +69,9 @@ Product Owner mensyaratkan `MARKETSTUDIO_REGISTRATION_MODE=open`, PostgreSQL 17 
 Workspace dengan `is_demo` menampilkan DATA SIMULASI. Enam akun fixture terisolasi berhasil login pada service, memiliki data sintetis, dan ditolak saat akses tenant lain atau console admin. Lokasi keenam akun demo yang harus dipertahankan dan mekanisme aman untuk kredensial reviewer belum terverifikasi. Pengujian enam akun melalui browser masih pending. Jangan menganggap fixture sebagai akun production.
 
 Regresi Business pada run lokal pertama menerima HTTP 502 saat simulasi retry penjualan. Workbook lulus pada run yang sama. Kedua tes Business lulus saat dijalankan terpisah. Penyebab HTTP 502 belum diketahui dan perlu ditinjau bersama bukti CI, bukan diklasifikasikan selesai hanya berdasarkan rerun.
+
+## Manajemen akun demo privat
+
+Product Owner mensyaratkan enam akun demo privat pada PostgreSQL production, penugasan reviewer, kontrol sesi dan status, reset aman, serta metadata koneksi yang terbatas pada Super Admin dengan MFA. Implementasi belum tersedia. Tabel sesi saat ini memakai token sebagai primary key. Jangan mengirim token tersebut ke UI atau audit. Jalur proxy saat ini hanya meneruskan identitas IP untuk registrasi trial. Metadata IP login belum tersedia dan tidak boleh berasal dari header klien yang dapat dipalsukan.
+
+Sebelum release, review end-to-end harus mencakup penugasan dan expiry, pencabutan sesi, reset satu kali, tenant isolation, retensi metadata yang ditegakkan, masking, privacy notice, audit pembacaan dan perubahan, serta spoofing proxy. Enam akun production belum diprovisikan.
