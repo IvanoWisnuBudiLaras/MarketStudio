@@ -60,3 +60,12 @@ Regresi browser riwayat chat. `71aed0a` mereproduksi kegagalan akses saat pindah
 Pada release freeze dari `7fb0c85`, Playwright juga menemukan perintah resize biasa ditolak setelah izin tulis dicabut. Sinkronisasi sekarang memakai mutasi internal untuk mengubah ukuran proyeksi dan mengembalikan ukuran awal saat rollback.
 
 Tes provider loopback mereproduksi putaran kedua setelah setting `private_ai` dimatikan saat tool baca selesai, pada stream dan respons biasa. Chat kini membaca setting runtime bersama capability sebelum membuka putaran baru. Tes memastikan masing-masing jalur hanya mengirim satu request.
+
+
+## Registrasi publik
+
+Product Owner mensyaratkan `MARKETSTUDIO_REGISTRATION_MODE=open`, PostgreSQL 17 dan SMTP production, termasuk verifikasi email serta reset password. Mode publik dan suspensi AI tetap berlaku. Uji browser dengan SMTP loopback dan PostgreSQL terisolasi mencakup registrasi, verifikasi, onboarding, daftar produk dan stok awal kosong, penolakan console admin, reset dan isolasi tenant. Pengiriman SMTP production belum diverifikasi.
+
+Workspace dengan `is_demo` menampilkan DATA SIMULASI. Enam akun fixture terisolasi berhasil login pada service, memiliki data sintetis, dan ditolak saat akses tenant lain atau console admin. Lokasi keenam akun demo yang harus dipertahankan dan mekanisme aman untuk kredensial reviewer belum terverifikasi. Pengujian enam akun melalui browser masih pending. Jangan menganggap fixture sebagai akun production.
+
+Regresi Business pada run lokal pertama menerima HTTP 502 saat simulasi retry penjualan. Workbook lulus pada run yang sama. Kedua tes Business lulus saat dijalankan terpisah. Penyebab HTTP 502 belum diketahui dan perlu ditinjau bersama bukti CI, bukan diklasifikasikan selesai hanya berdasarkan rerun.

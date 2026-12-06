@@ -797,7 +797,9 @@ export default function Studio({
                   </div>
                   <p className="text-xs text-[var(--text-muted)] m-0">
                     {workspace
-                      ? `Memantau ${workspace.name} secara aktual tanpa data simulasi.`
+                      ? workspace.is_demo
+                        ? `Memantau data simulasi ${workspace.name}.`
+                        : `Memantau ${workspace.name} secara aktual.`
                       : "Buat ruang kerja usaha untuk mulai memantau stok dan transaksi."}
                   </p>
                 </div>
@@ -811,6 +813,12 @@ export default function Studio({
             )}
           </div>
         </header>
+
+        {workspace?.is_demo && (
+          <div role="status" className="px-6 py-2.5 bg-[var(--warning-bg)] border-b border-[var(--warning-border)] text-[var(--warning-text)] text-xs font-medium">
+            DATA SIMULASI
+          </div>
+        )}
 
         {isOffline && (
           <div role="status" className="px-6 py-2.5 bg-[var(--warning-bg)] border-b border-[var(--warning-border)] text-[var(--warning-text)] text-xs font-medium flex items-center gap-2">

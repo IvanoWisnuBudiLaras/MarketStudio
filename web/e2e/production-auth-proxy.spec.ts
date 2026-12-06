@@ -278,6 +278,20 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
 
     const wsA = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
 
+    const newAccountChecks = await page.evaluate(async (workspaceId) => {
+      const offerings = await fetch(`/api/workspaces/${workspaceId}/offerings`);
+      const batches = await fetch(`/api/workspaces/${workspaceId}/inventory/batches`);
+      const admin = await fetch("/api/admin/overview");
+      return {
+        offerings: await offerings.json(),
+        batches: await batches.json(),
+        adminStatus: admin.status,
+      };
+    }, wsA);
+    expect(newAccountChecks.offerings.items).toEqual([]);
+    expect(newAccountChecks.batches.items).toEqual([]);
+    expect(newAccountChecks.adminStatus).toBe(403);
+
     // 4. Proxy blocks dev auth & public AI + enforces CSRF origin & scheme
     const cookies = await page.context().cookies();
     const sessionCookie = cookies.find((c) => c.name === "ms_session");

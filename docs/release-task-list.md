@@ -34,3 +34,12 @@ Baseline tindak lanjut review ini `c592f68`. Suspensi AI production dimulai dari
 - [ ] G1. Verifikasi final, CI SHA kandidat, handoff, dan prosedur deployment.
 - [ ] E2. TOTP production dan screen reader. PENDING EXTERNAL VERIFICATION.
 - [ ] E3. Security review, backup dan verifikasi restore, dry-run migrasi, serta pemeriksaan hak role runtime sebelum rilis.
+
+
+## Registrasi publik dan demo
+
+- [x] Label DATA SIMULASI pada workspace dengan metadata `is_demo`. Regresi browser memeriksa perpindahan ke workspace biasa.
+- [x] Browser dengan PostgreSQL 17 dan SMTP loopback menguji registrasi, verifikasi email, onboarding, katalog dan stok awal kosong, penolakan admin, reset password, serta isolasi tenant. SMTP loopback adalah fixture.
+- [ ] Production memakai PostgreSQL 17, registrasi `open`, mode publik, SMTP produksi, cookie aman, rate limit dan TOTP. Verifikasi operator dan pengiriman email nyata masih diperlukan.
+- [ ] Inventaris enam akun demo existing, akses aman bagi reviewer, dan login browser seluruh akun. Enam akun sintetis terisolasi berhasil login melalui service dan ditolak saat akses tenant lain atau admin. Ini bukan verifikasi akun demo production.
+- [ ] Acceptance browser production atau staging setara mencakup seluruh alur registrasi, transaksi, rekonsiliasi, workbook, Creative manual, reset, isolasi, TOTP admin, serta keenam akun demo.
