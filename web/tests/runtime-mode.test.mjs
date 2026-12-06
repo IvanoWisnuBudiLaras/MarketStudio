@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isLocalAiEnabled, isLocalDevMode, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../app/lib/runtime-mode.ts";
+import { isLocalAiEnabled, isLocalDevMode, isPrivateAiProxyEnabled, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../app/lib/runtime-mode.ts";
 
 function withEnv(vars, fn) {
   const keys = Object.keys(vars);
@@ -149,5 +149,18 @@ test("isolated demo permits only its dedicated upstream prefix", () => {
   });
   withEnv({ MARKETSTUDIO_ENV: "production", VERCEL: "1", MARKETSTUDIO_ISOLATED_DEMO: "1", MARKETSTUDIO_V3_API_URL: "https://api.example.com" }, () => {
     assert.equal(resolveUpstreamApiBaseUrl(), null);
+  });
+});
+
+test("production private AI stays suspended with the previous proxy configuration", () => {
+  withEnv({
+    MARKETSTUDIO_ENV: "production",
+    MARKETSTUDIO_PUBLIC_MODE: "0",
+    MARKETSTUDIO_PRIVATE_AI: "1",
+    MARKETSTUDIO_REGISTRATION_MODE: "closed",
+    MARKETSTUDIO_PROXY_SECRET: "synthetic-proxy-secret-for-tests",
+  }, () => {
+    assert.equal(isPrivateAiProxyEnabled(), false);
+    assert.equal(isLocalAiEnabled(), false);
   });
 });

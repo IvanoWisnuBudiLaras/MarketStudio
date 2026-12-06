@@ -661,7 +661,10 @@ def admin_system_health(request: Request, principal: str = Depends(admin_actor))
         "requests": count, "errors": _HTTP_METRICS["errors"],
         "mean_response_ms": round(_HTTP_METRICS["elapsed"] * 1000 / count, 2) if count else None,
     }
-    item["private_ai_policy"] = "configured" if _private_ai_configured(request) else "not_configured"
+    if _is_production(request) and not PRODUCTION_AI_RELEASE_ENABLED:
+        item["private_ai_policy"] = "suspended"
+    else:
+        item["private_ai_policy"] = "configured" if _private_ai_configured(request) else "not_configured"
     return reply(request, 200, item=item)
 
 
@@ -984,7 +987,7 @@ def archive_offering(request: Request, workspace_id: str, offering_id: str, prin
 @app.get("/v1/workspaces/{workspace_id}/capabilities", response_model=Item)
 def workspace_capabilities(request: Request, workspace_id: str, principal: str = Depends(actor)):
     capabilities = request.app.state.service.get_workspace_capabilities(workspace_id, principal)
-    if is_public_mode() or (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower() not in {"development", "test"}:
+    if _is_production(request) or is_public_mode() or (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower() not in {"development", "test"}:
         allowed_private = {"ai.chat", "ai.review", "ai.tools.execute", "creative.generate"} if _private_ai_subject(request, principal) else set()
         for name in capabilities:
             if (name.startswith("ai.") or name == "creative.generate") and name not in allowed_private:
@@ -1299,16 +1302,21 @@ def create_creative_draft(request: Request, workspace_id: str, principal: str = 
     return reply(request, status, item=result)
 
 
-def _require_local_ai() -> None:
+# Product Owner release freeze. Re-enable with the Next proxy gate after approval.
+PRODUCTION_AI_RELEASE_ENABLED = False
+
+
+def _require_local_ai(request: Request) -> None:
     env = (os.environ.get("MARKETSTUDIO_ENV") or "").strip().lower()
-    if env not in {"development", "test"} or is_public_mode():
-        raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+    if _is_production(request) or env not in {"development", "test"} or is_public_mode():
+        raise DomainError(403, "ai_public_disabled", "Fitur AI belum tersedia pada lingkungan ini.")
 
 
 def _private_ai_configured(request: Request) -> bool:
     proxy = getattr(request.app.state, "proxy_secret", None)
     return (
-        _is_production(request)
+        PRODUCTION_AI_RELEASE_ENABLED
+        and _is_production(request)
         and os.environ.get("MARKETSTUDIO_PRIVATE_AI") == "1"
         and (os.environ.get("MARKETSTUDIO_PUBLIC_MODE") or "").strip().lower() not in {"1", "true", "yes"}
         and getattr(request.app.state, "registration_mode", "") == "closed"
@@ -1337,7 +1345,7 @@ def _require_ai_access(
 ) -> bool:
     private = _private_ai_subject(request, principal)
     if not private:
-        _require_local_ai()
+        _require_local_ai(request)
         return False
     if not workspace_id:
         raise DomainError(422, "workspace_required", "Ruang kerja wajib dipilih.")

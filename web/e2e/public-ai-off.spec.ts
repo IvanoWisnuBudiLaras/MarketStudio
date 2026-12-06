@@ -111,6 +111,8 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
     // Creative Studio: CreativeImageStudio hidden, manual poster draft panel remains visible
     await page.getByRole("button", { name: "Creative Studio", exact: true }).click();
     await expect(page.getByTestId("creative-image-studio")).toHaveCount(0);
+    await expect(page.getByText("AI belum tersedia pada lingkungan ini.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buat caption AI" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Buat Draft Poster Promosi" })).toBeVisible();
 
     // Proxy blocks dev sessions and all AI routes (403)
@@ -122,6 +124,7 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
         [`/api/workspaces/${id}/ai-review/config`, { method: "GET" }],
         [`/api/workspaces/${id}/reports/daily/ai-review`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
         [`/api/workspaces/${id}/chat/completions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) }],
+        [`/api/workspaces/${id}/creative-drafts/caption`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
         [`/api/workspaces/${id}/images/generations`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: "kopi" }) }],
       ];
       const out = [];

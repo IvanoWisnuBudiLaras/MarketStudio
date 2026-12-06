@@ -540,6 +540,39 @@ class PostgresIntegrationTest(unittest.TestCase):
                 outside_headers = {**via_proxy, "Authorization": f"Bearer {login(outsider)}", "x-marketstudio-ai-consent": "1"}
                 chat = f"/v1/workspaces/{wid}/chat/completions"
                 chat_body = {"messages": [{"role": "user", "content": "Pesan sintetis"}], "stream": False}
+                base = f"/v1/workspaces/{wid}"
+                consent_headers = {**user_headers, "x-marketstudio-ai-consent": "1"}
+                self.assertTrue(svc.runtime_setting("private_ai"))
+                for path, body in (
+                    ("chat/completions", chat_body),
+                    ("images/generations", {"prompt": "Gambar sintetis"}),
+                    ("creative-drafts/caption", {"tone": "friendly"}),
+                    ("reports/daily/ai-review", {}),
+                ):
+                    denied = client.post(f"{base}/{path}", headers=consent_headers, json=body)
+                    self.assertEqual((denied.status_code, denied.json()["code"]), (403, "ai_public_disabled"), path)
+                for url in ("/v1/models/chat", "/v1/models/image", f"{base}/ai-review/config"):
+                    denied = client.get(url, headers=consent_headers, params={"workspace_id": wid})
+                    self.assertEqual((denied.status_code, denied.json()["code"]), (403, "ai_public_disabled"), url)
+                capabilities = client.get(f"{base}/capabilities", headers=user_headers).json()["item"]
+                for capability in ("ai.chat", "ai.review", "ai.tools.execute", "creative.generate"):
+                    self.assertFalse(capabilities[capability], capability)
+                for capability in ("finance.read", "spreadsheet.write", "creative.write"):
+                    self.assertTrue(capabilities[capability], capability)
+                system = client.get("/v1/admin/system", headers=admin_headers).json()["item"]
+                self.assertEqual(system["private_ai_policy"], "suspended")
+                for path in ("reports/daily", "workbook"):
+                    available = client.get(f"{base}/{path}", headers=user_headers)
+                    self.assertEqual(available.status_code, 200, available.text)
+                asset_id = svc.list_creative_assets(wid, member["user_id"])[0]["asset_id"]
+                manual = client.post(f"{base}/creative-drafts", headers=user_headers, json={
+                    "title": "Draft manual", "headline": "Promo usaha", "caption": "Caption manual", "asset_id": asset_id,
+                })
+                self.assertEqual(manual.status_code, 201, manual.text)
+                self.assertEqual(manual.json()["item"]["caption"], "Caption manual")
+                self.assertFalse(seen)
+
+                self.enterContext(mock.patch("app.v3.PRODUCTION_AI_RELEASE_ENABLED", True))
                 self.assertEqual(client.post(chat, headers=outside_headers, json=chat_body).status_code, 403)
                 self.assertEqual(client.post(chat, headers=user_headers, json=chat_body).json()["code"], "ai_consent_required")
                 user_headers["x-marketstudio-ai-consent"] = "1"

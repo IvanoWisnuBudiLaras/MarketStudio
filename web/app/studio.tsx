@@ -1312,7 +1312,9 @@ function WorkspaceView({
   if (activeStudio === "creative") {
     return (
       <div className="grid gap-3">
-      {creativeAllowed && creativeSub === "draft" && consentControl}
+      {creativeSub === "draft" && (creativeAllowed ? consentControl : capabilities && (
+        <p role="status" className="text-sm text-[var(--text-muted)]">AI belum tersedia pada lingkungan ini.</p>
+      ))}
       <CreativeStudioView
         submenu={creativeSub}
         workspace={workspace}

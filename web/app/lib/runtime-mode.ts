@@ -20,6 +20,17 @@ export function isRegistrationClosed(): boolean {
   return raw === "closed";
 }
 
+// Product Owner release freeze. Re-enable with the FastAPI gate after approval.
+const PRODUCTION_AI_RELEASE_ENABLED = false;
+
+export function isPrivateAiProxyEnabled(): boolean {
+  return PRODUCTION_AI_RELEASE_ENABLED
+    && process.env.MARKETSTUDIO_PRIVATE_AI === "1"
+    && isRegistrationClosed()
+    && !["1", "true", "yes"].includes((process.env.MARKETSTUDIO_PUBLIC_MODE ?? "").trim().toLowerCase())
+    && (process.env.MARKETSTUDIO_PROXY_SECRET ?? "").trim().length >= 24;
+}
+
 export function resolveUpstreamApiBaseUrl(): string | null {
   const localRuntime = isLocalRuntime();
   const explicitUrl = (process.env.MARKETSTUDIO_V3_API_URL ?? "").trim();

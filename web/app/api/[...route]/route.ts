@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import type { NextRequest } from "next/server";
-import { isLocalAiEnabled, isLocalDevMode, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
+import { isLocalAiEnabled, isLocalDevMode, isPrivateAiProxyEnabled, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
 const routes = {
   GET: /^(?:admin\/(?:overview|system|settings|audit|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/members)?|users(?:\/usr_[a-zA-Z0-9_-]+\/entitlements)?)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
@@ -51,12 +51,9 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
     );
   }
 
-  const privateAi = process.env.MARKETSTUDIO_PRIVATE_AI === "1" && isRegistrationClosed()
-    && !["1", "true", "yes"].includes((process.env.MARKETSTUDIO_PUBLIC_MODE ?? "").trim().toLowerCase())
-    && (process.env.MARKETSTUDIO_PROXY_SECRET ?? "").trim().length >= 24
-    && /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:chat\/completions|images\/generations|reports\/daily\/ai-review|ai-review\/config|creative-drafts\/caption))$/.test(path);
-  if (!isLocalAiEnabled() && !privateAi && (method === "GET" || method === "POST") && AI_ROUTES[method].test(path)) {
-    return failure(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.");
+  if ((method === "GET" || method === "POST") && AI_ROUTES[method].test(path)
+    && !isLocalAiEnabled() && !isPrivateAiProxyEnabled()) {
+    return failure(403, "ai_public_disabled", "Fitur AI belum tersedia pada lingkungan ini.");
   }
 
   const upstreamBaseUrl = resolveUpstreamApiBaseUrl();
