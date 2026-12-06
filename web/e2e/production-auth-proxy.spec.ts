@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { request as httpRequest } from "node:http";
 import { createServer, type Socket } from "node:net";
+import { createServer as createTlsServer } from "node:tls";
+import AxeBuilder from "@axe-core/playwright";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -29,9 +31,9 @@ async function stop(child: ChildProcess) {
   });
 }
 
-function startLoopbackSmtp() {
+function startLoopbackSmtp(tls: { key: Buffer; cert: Buffer }) {
   const messages: { to: string; body: string }[] = [];
-  const server = createServer((conn: Socket) => {
+  const server = createTlsServer(tls, (conn: Socket) => {
     conn.write("220 localhost ESMTP MarketStudio-E2E\r\n");
     let buf = "";
     let inData = false;
@@ -133,7 +135,7 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     { stdio: "ignore" },
   );
 
-  const smtp = await startLoopbackSmtp();
+  const smtp = await startLoopbackSmtp({ key: readFileSync(keyPath), cert: readFileSync(certPath) });
   const apiPort = await freePort();
   const tlsPort = await freePort();
   const webPort = await freePort();
@@ -176,7 +178,8 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     MARKETSTUDIO_PROXY_SECRET: proxySecret,
     MARKETSTUDIO_SMTP_HOST: "127.0.0.1",
     MARKETSTUDIO_SMTP_PORT: String(smtp.port),
-    MARKETSTUDIO_SMTP_SECURITY: "none",
+    MARKETSTUDIO_SMTP_SECURITY: "ssl",
+    MARKETSTUDIO_SMTP_CA_FILE: certPath,
     MARKETSTUDIO_SMTP_FROM: "no-reply@marketstudio.test",
   };
 
@@ -738,6 +741,9 @@ finally:
     const demo = adminPage.getByRole("region", { name: "Akun demo privat" });
     const names = ["Toko Sembako", "Kedai Kopi", "Studio Desain", "Bengkel Sepeda", "Laundry Kiloan", "Toko Tanaman"];
     await expect(demo.getByRole("row")).toHaveCount(7);
+    const tags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+    expect((await new AxeBuilder({ page: adminPage }).include('[aria-labelledby="private-demo-heading"]').withTags(tags).analyze()).violations
+      .map(({ id }) => id)).toEqual([]);
 
     for (const name of names) {
       await demo.getByRole("button", { name: `Kelola Demo ${name}` }).click();
@@ -762,6 +768,11 @@ finally:
         const reviewer = await reviewerContext.newPage();
         await reviewer.goto(`${origin}/terima-demo`);
         await expect(reviewer.getByRole("link", { name: "Pemberitahuan privasi" })).toHaveAttribute("href", "/privasi");
+        if (name === names[0]) {
+          expect((await new AxeBuilder({ page: reviewer }).withTags(tags).analyze()).violations.map(({ id }) => id)).toEqual([]);
+          await reviewer.keyboard.press("Tab");
+          await expect(reviewer.getByLabel("Kode undangan")).toBeFocused();
+        }
         await reviewer.getByLabel("Kode undangan").fill(token);
         await reviewer.getByLabel("Kata sandi baru").fill(password);
         await reviewer.getByRole("button", { name: "Tetapkan kata sandi" }).click();
@@ -770,6 +781,11 @@ finally:
         await reviewer.getByLabel("Password", { exact: true }).fill(password);
         await reviewer.getByRole("button", { name: "Masuk", exact: true }).click();
         await expect(reviewer.getByText("DATA SIMULASI", { exact: true })).toBeVisible();
+        const wid = await reviewer.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+        const workbook = await (await reviewer.request.get(`${origin}/api/workspaces/${wid}/workbook`)).json();
+        expect(workbook.item.workbook.sheetOrder).toEqual(["annual-snapshot", "break-even-scenario"]);
+        const drafts = await (await reviewer.request.get(`${origin}/api/workspaces/${wid}/creative-drafts`)).json();
+        expect(drafts.items).toHaveLength(2);
 
         // Reopen detail for a fresh session snapshot.
         await details.getByRole("button", { name: "Tutup detail" }).click();

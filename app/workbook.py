@@ -957,6 +957,49 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
     return revision, normalized_wb, encoded
 
 
+def save_custom_workbook(service: Any, workspace_id: str, principal: str, data: dict[str, Any]) -> int:
+    """Persist a validated custom workbook under the owner and revision guards."""
+    with service._tx(immediate=True) as conn:
+        conn.acquire_write_lock(f"workbook:{workspace_id}")
+        role = service._assert_workspace_access(conn, workspace_id, principal)
+        if role != "owner":
+            raise DomainError(
+                403,
+                "forbidden",
+                "Hanya pemilik ruang kerja yang dapat menyimpan workbook.",
+            )
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.write")
+        expected_revision, _, encoded = validate_workbook_payload(data)
+        row = conn.execute(
+            "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
+            (workspace_id,),
+        ).fetchone()
+        current_revision = int(row["revision"]) if row else 0
+        if row and row["workbook_json"] == encoded and expected_revision in (current_revision, current_revision - 1):
+            return current_revision
+        if current_revision != expected_revision:
+            raise DomainError(
+                409,
+                "workbook_conflict",
+                "Workbook telah berubah. Muat ulang sebelum menyimpan perubahan Anda.",
+            )
+        new_revision = current_revision + 1
+        now_utc = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO v3_workbooks (workspace_id, workbook_json, revision, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (workspace_id) DO UPDATE SET
+                workbook_json = excluded.workbook_json,
+                revision = excluded.revision,
+                updated_at = excluded.updated_at
+            """,
+            (workspace_id, encoded, new_revision, now_utc),
+        )
+    return new_revision
+
+
 def register_workbook_routes(
     app: FastAPI,
     actor_dep: Callable[..., str],
@@ -1018,42 +1061,5 @@ def register_workbook_routes(
         data: dict = Depends(payload_dep),
     ):
         service = request.app.state.service
-        with service._tx(immediate=True) as conn:
-            conn.acquire_write_lock(f"workbook:{workspace_id}")
-            role = service._assert_workspace_access(conn, workspace_id, principal)
-            if role != "owner":
-                raise DomainError(
-                    403,
-                    "forbidden",
-                    "Hanya pemilik ruang kerja yang dapat menyimpan workbook.",
-                )
-            service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
-            service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.write")
-            expected_revision, _, encoded = validate_workbook_payload(data)
-            row = conn.execute(
-                "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
-                (workspace_id,),
-            ).fetchone()
-            current_revision = int(row["revision"]) if row else 0
-            if row and row["workbook_json"] == encoded and expected_revision in (current_revision, current_revision - 1):
-                return reply_fn(request, 200, item={"revision": current_revision})
-            if current_revision != expected_revision:
-                raise DomainError(
-                    409,
-                    "workbook_conflict",
-                    "Workbook telah berubah. Muat ulang sebelum menyimpan perubahan Anda.",
-                )
-            new_revision = current_revision + 1
-            now_utc = datetime.now(timezone.utc).isoformat()
-            conn.execute(
-                """
-                INSERT INTO v3_workbooks (workspace_id, workbook_json, revision, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT (workspace_id) DO UPDATE SET
-                    workbook_json = excluded.workbook_json,
-                    revision = excluded.revision,
-                    updated_at = excluded.updated_at
-                """,
-                (workspace_id, encoded, new_revision, now_utc),
-            )
-        return reply_fn(request, 200, item={"revision": new_revision})
+        revision = save_custom_workbook(service, workspace_id, principal, data)
+        return reply_fn(request, 200, item={"revision": revision})

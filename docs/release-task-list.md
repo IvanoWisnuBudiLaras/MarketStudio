@@ -48,7 +48,7 @@ Baseline tindak lanjut review ini `c592f68`. Suspensi AI production dimulai dari
 
 | Status | Acceptance criteria | Bukti |
 |---|---|---|
-| Lulus lokal | Enam akun dengan enam workspace berlabel DATA SIMULASI. Provisioning idempoten dan memakai layanan domain. | PostgreSQL 17.12 terisolasi. Pengulangan seed mempertahankan 186 penjualan. Integrasi memeriksa omzet, harga pokok penjualan (HPP), laba kotor, dan kas masuk untuk setiap jenis usaha. |
+| Lulus lokal | Enam akun dengan enam workspace berlabel DATA SIMULASI. Provisioning idempoten dan memakai layanan domain. | PostgreSQL 17.12 terisolasi. Pengulangan dan pemulihan setelah interupsi tidak menambah transaksi. Integrasi mencocokkan omzet, harga pokok penjualan (HPP), laba kotor, arus kas dan persediaan per jenis usaha. |
 | Lulus lokal | Reviewer mendaftar sendiri, memverifikasi email dan menyelesaikan onboarding. Workspace awal kosong. | Regresi API mode production PostgreSQL dan pengujian browser SMTP loopback. Akun reviewer biasa dan Super Admin tanpa membership ditolak pada tenant yang bukan miliknya. |
 | Lulus lokal | Satu Super Admin, TOTP dan perlindungan replay. | Tes singleton, tes login production, dan browser Chromium. Fixture memakai secret sintetis. |
 | Lulus lokal | Super Admin menugaskan reviewer, mengakhiri akses, mengaktifkan dan menonaktifkan akun, serta mencabut satu atau semua sesi. | Regresi PostgreSQL dengan role runtime NOBYPASSRLS dan browser HTTPS untuk keenam akun. |
@@ -56,7 +56,7 @@ Baseline tindak lanjut review ini `c592f68`. Suspensi AI production dimulai dari
 | Lulus lokal | Daftar sesi memakai ID opak. IP tersamar, alamat lengkap tercatat di audit tanpa menyalin IP, dan metadata koneksi dibersihkan setelah 30 hari. | Tes PostgreSQL menua-kan data dan memeriksa purge saat startup serta worker terjadwal. Browser meniru overwrite header Vercel dan FastAPI menolak request tanpa secret proxy. |
 | Lulus lokal | Pemberitahuan privasi terlihat sebelum login, pendaftaran, dan penerimaan akses demo. | Build Next.js dan pengujian browser terhadap tautan di halaman penerimaan. |
 | Ditahan sampai cutover | Validasi jalur ingress Vercel yang sebenarnya, SMTP production, inventaris akun lama, backup/restore target, migrasi dan provisioning production. | [Runbook operator](release-operator-runbook.md). |
-| Tertunda | Review independen dan hasil CI pada commit kandidat. | [PR #119](https://github.com/IvanoWisnuBudiLaras/MarketStudio/pull/119). |
+| Baseline terverifikasi | Review statis independen dan CI 3/3 pada `548cff2`. | [PR #119](https://github.com/IvanoWisnuBudiLaras/MarketStudio/pull/119). |
 
 Perintah verifikasi kandidat lokal memakai environment fixture loopback yang terpisah dari konfigurasi production.
 
@@ -64,3 +64,12 @@ Perintah verifikasi kandidat lokal memakai environment fixture loopback yang ter
 - Frontend. Dari `web/`, jalankan `npm run build`, `npm run typecheck`, dan `node --test tests/*.test.mjs`.
 - Browser. Dari `web/`, jalankan `npx playwright test` dengan dua DSN PostgreSQL fixture berbeda untuk registrasi dan akun demo. Variabel CI dan nama database tercantum dalam [workflow](../.github/workflows/ci.yml).
 - Pemeriksaan repo. `.venv/bin/python scripts/check_repository.py` dan `git diff --check`.
+
+## Dataset tahunan dan release freeze
+
+- [x] Enam workspace mencakup barang, jasa dan gabungan. Masing-masing memiliki transaksi dalam 12 bulan kalender WIB termasuk bulan berjalan. Jumlah, biaya, diskon dan restok bervariasi. Jasa memakai biaya langsung aktual tanpa mutasi stok.
+- [x] Rekap 12 Bulan menyimpan snapshot laporan sumber dengan formula laba kotor, arus kas dan total. Simulasi Titik Impas menghitung break-even point (BEP) per produk/jasa dari harga, HPP estimasi dan asumsi biaya tetap yang diberi label.
+- [x] Enam foto unggulan sintetis tersedia di Creative, satu per workspace. Tiap workspace punya dua draft manual, termasuk satu draft terkait produk atau jasa unggulan. [Aset dan provenance](../assets/creative/private-demo/README.md).
+- [x] Proses yang terputus sebelum workbook disimpan dapat diteruskan tanpa duplikasi. CLI menahan histori demo 31 hari yang sudah ada untuk rekonsiliasi operator.
+- [x] Dry-run PostgreSQL 17, backup/restore dataset, SMTP SSL loopback, TOTP, ingress fixture, axe, keyboard dan build image dilakukan pada lingkungan terisolasi. [Bukti dan gerbang eksternal](release-operator-runbook.md#bukti-kandidat-dataset-tahunan).
+- [ ] Setujui cutover dan selesaikan validasi lingkungan aktual. Pengembangan fitur berhenti pada kandidat ini. AI production tetap nonaktif.

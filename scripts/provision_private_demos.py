@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, time, timedelta
 import hmac
 import os
 from pathlib import Path
 import secrets
 import sys
-from zoneinfo import ZoneInfo
 
 from app.db import _import_psycopg, is_private_or_local_pg_host, resolve_db_config
 from app.domain import DomainError
@@ -16,6 +14,7 @@ from app.migrations import verify_migrations_current
 from app.service import BaselineService, _record_audit, _utc_now
 from app.v3 import _save_workspace_profile_tx
 from scripts.backup_restore import compute_sha256
+from scripts.private_demo_dataset import KEY, seed_annual_dataset
 from scripts.seed_sembako_demo import PRODUCTS
 
 # Name, model, and (name, price, cost, unit) rows. A service has unit cost
@@ -45,8 +44,33 @@ SCENARIOS = (
 )
 
 
+def _verify_dataset_generation(service, slot=None):
+    """Reject legacy histories before any annual provisioning write."""
+    conditions = "d.slot = COALESCE(?, d.slot)"
+    with service._tx() as conn:
+        existing = conn.execute(f"""
+            SELECT d.slot FROM private_demo_accounts d
+            WHERE {conditions} AND (
+                (d.seeded_at IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM audit_events e WHERE e.workspace_id = d.workspace_id
+                    AND e.action = 'demo.private_annual_seed_completed'
+                )) OR EXISTS (
+                    SELECT 1 FROM idempotency_keys k WHERE k.workspace_id = d.workspace_id
+                    AND k.idempotency_key LIKE 'private-demo-%'
+                    AND k.idempotency_key NOT LIKE ?
+                )
+            ) LIMIT 1
+        """, (slot, f"{KEY}-%")).fetchone()
+        if existing:
+            raise DomainError(
+                409, "demo_legacy_history",
+                f"Slot {existing['slot']} memakai histori demo lama. Rekonsiliasi slot melalui runbook sebelum provisioning tahunan.",
+            )
+
+
 def _seed_account(service, slot, scenario):
-    name, category, model, products = scenario
+    _verify_dataset_generation(service, slot)
+    name, category, model, _ = scenario
     with service._tx() as conn:
         account = conn.execute("""
             SELECT d.*, u.created_at FROM private_demo_accounts d
@@ -81,35 +105,10 @@ def _seed_account(service, slot, scenario):
         """, (slot, workspace_id)).fetchone()
         if not bound or not bound["is_demo"] or bound["role"] != "owner":
             raise DomainError(409, "demo_workspace_mismatch", "Workspace demo tidak cocok dengan slot.")
-    tz = ZoneInfo("Asia/Jakarta")
-    today = datetime.combine(datetime.fromisoformat(created).astimezone(tz).date(), time.min, tz)
-    offerings = []
-    for index, (label, price, cost, unit) in enumerate(products):
-        is_service = model == "service" or (model == "hybrid" and unit == "layanan")
-        payload = {"name": label, "offering_type": "service" if is_service else "goods",
-                   "unit": unit, "unit_price_idr": price}
-        if is_service:
-            payload["service_cost_idr"] = cost
-        _, item = service.create_offering(workspace_id, user_id, payload, idempotency_key=f"private-demo-offering-{index}")
-        offering = item["offering_id"]
-        offerings.append((offering, price, cost if is_service else None))
-        if not is_service:
-            service.create_purchase(workspace_id, user_id, {
-                "offering_id": offering, "qty": "100", "total_cost_idr": cost * 100,
-                "occurred_at": (today - timedelta(days=31)).isoformat(),
-            }, idempotency_key=f"private-demo-purchase-{index}", actor=user_id)
-    for day in range(31):
-        lines = [
-            {"offering_id": offering, "qty": "2", "total_price_idr": price * 2,
-             **({"direct_cost_idr": cost * 2} if cost is not None else {})}
-            for offering, price, cost in (offerings[(day + offset) % len(offerings)] for offset in range(2))
-        ]
-        service.create_sale(workspace_id, user_id, {
-            "lines": lines, "occurred_at": (today - timedelta(days=30 - day)).isoformat(),
-        }, idempotency_key=f"private-demo-sale-{day}", actor=user_id)
+    seed_annual_dataset(service, workspace_id, user_id, slot, scenario, created)
     with service._tx(immediate=True) as conn:
         conn.execute("UPDATE private_demo_accounts SET seeded_at = ? WHERE slot = ?", (_utc_now(), slot))
-        _record_audit(conn, workspace_id, "operator:provision-cli", "demo.private_seed_completed", "workspace", workspace_id, {})
+        _record_audit(conn, workspace_id, "operator:provision-cli", "demo.private_annual_seed_completed", "workspace", workspace_id, {"calendar_months": 12})
 
 
 def main(argv=None):
@@ -167,6 +166,7 @@ def main(argv=None):
                 raise ValueError("Provisioning lain sedang berjalan.")
             service = BaselineService(cfg, registration_mode="closed")
             try:
+                _verify_dataset_generation(service)
                 for slot, scenario in enumerate(SCENARIOS, start=1):
                     _seed_account(service, slot, scenario)
             finally:

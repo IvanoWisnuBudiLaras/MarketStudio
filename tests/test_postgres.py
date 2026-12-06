@@ -1631,11 +1631,83 @@ class PostgresIntegrationTest(unittest.TestCase):
         self.assertEqual(results.count("ok"), 5, results)
         self.assertEqual(results.count("rate_limited"), 3, results)
 
+    @staticmethod
+    def _annual_demo_counts(conn):
+        return {
+            table: conn.execute(f"SELECT COUNT(*) AS count FROM {table}").fetchone()["count"]
+            for table in ("sales", "purchases", "stock_movements", "cash_movements",
+                          "creative_assets", "poster_drafts", "v3_workbooks", "audit_events")
+        }
+
+    def _assert_annual_demo(self, workbook, workspace, model):
+        sheets = workbook["workbook"]["sheets"]
+        rekap = sheets["annual-snapshot"]["cellData"]
+        bep = sheets["break-even-scenario"]["cellData"]
+
+        def by_month(conn, table, values):
+            return conn.execute(f"""
+                SELECT to_char(occurred_at::timestamptz AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM') AS month,
+                       {values}
+                FROM {table} WHERE workspace_id = ? GROUP BY 1 ORDER BY 1
+            """, (workspace,)).fetchall()
+
+        with db_transaction(database_url=self.pg_url) as conn:
+            sales = by_month(conn, "sales", "SUM(total_revenue_idr)::bigint AS revenue, SUM(total_cogs_idr)::bigint AS cogs")
+            cash = by_month(conn, "cash_movements", """
+                SUM(CASE WHEN direction = 'in' THEN amount_idr ELSE 0 END)::bigint AS incoming,
+                SUM(CASE WHEN direction = 'out' THEN amount_idr ELSE 0 END)::bigint AS outgoing
+            """)
+            self.assertEqual(len(sales), 12)
+            self.assertEqual(len(cash), 12)
+            per_type = conn.execute("""
+                SELECT o.offering_type, COUNT(*) AS n, COUNT(DISTINCT l.revenue_idr) AS prices,
+                       COUNT(DISTINCT l.cogs_idr) AS costs
+                FROM sale_lines l JOIN offerings o ON o.offering_id = l.offering_id
+                WHERE l.workspace_id = ? GROUP BY o.offering_type
+            """, (workspace,)).fetchall()
+            purchase_months = by_month(conn, "purchases", "COUNT(*) AS count")
+            self.assertEqual(len(purchase_months), 0 if model == "service" else 12)
+            pools = conn.execute("SELECT count(*) AS n FROM inventory_pools WHERE workspace_id = ?", (workspace,)).fetchone()["n"]
+            if model == "service":
+                self.assertEqual(pools, 0)
+            else:
+                mismatches = conn.execute("""
+                    SELECT p.offering_id
+                    FROM inventory_pools p JOIN stock_movements m ON m.offering_id = p.offering_id
+                    WHERE p.workspace_id = ?
+                    GROUP BY p.offering_id, p.qty_on_hand
+                    HAVING SUM(m.qty_delta::numeric) <> p.qty_on_hand::numeric OR p.qty_on_hand::numeric <= 0
+                """, (workspace,)).fetchall()
+                self.assertGreater(pools, 0)
+                self.assertFalse(mismatches)
+        self.assertEqual(len(per_type), 2 if model == "hybrid" else 1)
+        for kind in per_type:
+            self.assertGreater(kind["prices"], 2)
+            self.assertGreater(kind["costs"], 2)
+        for index, (sale, flow) in enumerate(zip(sales, cash), 1):
+            row = rekap[str(index)]
+            self.assertEqual(row["0"]["v"], sale["month"])
+            self.assertEqual(sale["month"], flow["month"])
+            self.assertEqual(sale["revenue"], flow["incoming"])
+            self.assertEqual([row[str(col)]["v"] for col in range(1, 7)], [
+                sale["revenue"], sale["cogs"], sale["revenue"] - sale["cogs"],
+                flow["incoming"], flow["outgoing"], flow["incoming"] - flow["outgoing"],
+            ])
+            self.assertEqual(row["3"]["f"], f"=B{index + 1}-C{index + 1}")
+        self.assertEqual(rekap["13"]["1"]["f"], "=SUM(B2:B13)")
+        self.assertEqual(rekap["13"]["1"]["v"], sum(sale["revenue"] for sale in sales))
+        first_bep = bep["1"]
+        contribution = first_bep["1"]["v"] - first_bep["2"]["v"]
+        units = first_bep["5"]["v"]
+        fixed = first_bep["3"]["v"]
+        self.assertLess((units - 1) * contribution, fixed)
+        self.assertGreaterEqual(units * contribution, fixed)
+        self.assertEqual(first_bep["5"]["f"], "=ROUNDUP(D2/E2,0)")
+
     def test_private_demo_production_lifecycle_and_retention(self):
         from base64 import b32encode
         import secrets
         import time
-        from zoneinfo import ZoneInfo
 
         import psycopg
         from fastapi.testclient import TestClient
@@ -1648,8 +1720,22 @@ class PostgresIntegrationTest(unittest.TestCase):
         password = "FixtureReviewer123!"
         admin = operator.provision_admin_user(full_name="Admin fixture", email="admin@fixture.example", password=password)
         operator.provision_super_admin(admin["user_id"])
-        for slot, scenario in enumerate(SCENARIOS, 1):
+        with mock.patch("scripts.private_demo_dataset.save_custom_workbook", side_effect=RuntimeError("fixture interruption")):
+            with self.assertRaisesRegex(RuntimeError, "fixture interruption"):
+                _seed_account(operator, 1, SCENARIOS[0])
+        with db_transaction(database_url=self.pg_url) as conn:
+            self.assertIsNone(conn.execute("SELECT seeded_at FROM private_demo_accounts WHERE slot = 1").fetchone()["seeded_at"])
+            interrupted = self._annual_demo_counts(conn)
+        _seed_account(operator, 1, SCENARIOS[0])
+        with db_transaction(database_url=self.pg_url) as conn:
+            resumed = self._annual_demo_counts(conn)
+            for key in ("sales", "purchases", "cash_movements", "stock_movements", "creative_assets", "poster_drafts"):
+                self.assertEqual(interrupted[key], resumed[key], key)
+        for slot, scenario in enumerate(SCENARIOS[1:], 2):
             _seed_account(operator, slot, scenario)
+        with db_transaction(database_url=self.pg_url) as conn:
+            before = self._annual_demo_counts(conn)
+        for slot, scenario in enumerate(SCENARIOS, 1):
             _seed_account(operator, slot, scenario)
 
         role = f"demo_runtime_{secrets.token_hex(4)}"
@@ -1657,7 +1743,11 @@ class PostgresIntegrationTest(unittest.TestCase):
         runtime_dsn = _replace_dsn_credentials(self.pg_url, role, role_password)
         with db_transaction(database_url=self.pg_url) as conn:
             conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{role_password}' NOSUPERUSER NOBYPASSRLS")
-            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM sales").fetchone()["n"], 186)
+            self.assertEqual(self._annual_demo_counts(conn), before)
+            self.assertGreater(before["sales"], 300)
+            self.assertEqual(before["creative_assets"], 6)
+            self.assertEqual(before["poster_drafts"], 12)
+            self.assertEqual(before["v3_workbooks"], 6)
 
         def drop_role():
             with db_transaction(database_url=self.pg_url) as conn:
@@ -1768,17 +1858,26 @@ class PostgresIntegrationTest(unittest.TestCase):
                         get(accounts_path, demo_auth, 403)
                         get(f"/v1/workspaces/{real}/offerings", demo_auth, 404)
                         get(f"/v1/workspaces/{wid}/offerings", reviewer, 404)
-                        get(f"/v1/workspaces/{wid}/workbook", demo_auth)
-                        with db_transaction(database_url=self.pg_url) as conn:
-                            report_day = conn.execute("SELECT MAX(occurred_at) AS last_sale FROM sales WHERE workspace_id = ?", (wid,)).fetchone()["last_sale"]
-                        today = datetime.fromisoformat(report_day).astimezone(ZoneInfo("Asia/Jakarta")).date()
-                        summary = get(f"/v1/workspaces/{wid}/reports/daily?date={today}", demo_auth)["report"]
-                        products = scenario[3]
-                        final_items = (products[30 % len(products)], products[31 % len(products)])
-                        self.assertEqual(summary["revenue_idr"], sum(item[1] * 2 for item in final_items))
-                        self.assertEqual(summary["cogs_idr"], sum(item[2] * 2 for item in final_items))
-                        self.assertEqual(summary["gross_profit_idr"], summary["revenue_idr"] - summary["cogs_idr"])
-                        self.assertEqual(summary["cash_in_idr"], summary["revenue_idr"])
+                        base = f"/v1/workspaces/{wid}"
+                        workbook = get(f"{base}/workbook", demo_auth)["item"]
+                        self.assertEqual(workbook["linked_projections_status"], "complete")
+                        self._assert_annual_demo(workbook, wid, scenario[2])
+
+                        posters = get(f"{base}/creative-drafts", demo_auth)["items"]
+                        self.assertEqual(len(posters), 2)
+                        self.assertTrue(all(draft["copy_source"] == "manual" and not draft["published"] for draft in posters))
+                        promo = next(draft for draft in posters if draft["offering_id"])
+                        self.assertEqual(promo["asset_source"], "marketstudio_private_demo_synthetic")
+                        get(f"/v1/workspaces/{real}/creative-assets", demo_auth, 404)
+                        if account["slot"] == 1:
+                            preview = client.post(f"{base}/creative-drafts/{promo['draft_id']}/preview",
+                                                  headers=demo_auth, json={"format": "svg"})
+                            self.assertEqual(preview.status_code, 200)
+                            artifact = preview.json()["item"]
+                            self.assertTrue(artifact["preview_data_url"].startswith("data:image/svg+xml; charset=utf-8;base64,"))
+                            self.assertEqual(artifact["asset"]["asset_source"], "marketstudio_private_demo_synthetic")
+                            self.assertFalse(artifact["publish_mutated"])
+                            self.assertTrue(artifact["ledger_unchanged"])
 
                         activity = get(path, admin_auth)
                         self.assertNotIn(first["token"], json.dumps(activity))
