@@ -28,7 +28,8 @@
 - `.venv/bin/python -m unittest tests/test_poster_export.py -v` → **8/8 OK** (termasuk `test_layer_dimensions_persist_and_export_consistently` untuk `width` `20..100` & `height` `10..100`, persistensi `PATCH`/`GET`, paritas preview/export SVG & PNG, serta validasi `422`).
 - `cd web && npx tsc --noEmit` → **0 errors**
 - `cd web && node --test tests/*.test.mjs` → **52/52 pass**
-- Bukti screenshot tersimpan di `/tmp/creative-ux-verify/` (`login-1440.png`, `katalog-1440.png`, `creative-p08-1440.png`, `creative-p08-1280.png`, `creative-p08-768.png`, `creative-p08-375.png`, `landing-1440.png`, `landing-375.png`, `creative-p08-drag-1440.png`, `creative-p08-drag-375.png`).
+- Bukti screenshot tersimpan di `docs/production-readiness/evidence/creative-ux-20261213/screenshots/` (`landing-v2-1440.png`, `landing-v2-375.png`, `login-1440.png`, `katalog-1440.png`, `business-ringkasan-1440.png`, `creative-p08-drag-1440.png`, `creative-p08-drag-375.png`, `creative-error-retry-1440.png`, `creative-mobile-u07-375.png`, `spreadsheet-1440.png`, `intelligence-1440.png`).
+- Skrip verifikasi deterministik tersimpan di `docs/production-readiness/evidence/creative-ux-20261213/scripts/verify-creative-ux.mjs` dan `docs/production-readiness/evidence/creative-ux-20261213/scripts/verify-ux-batch2.mjs`.
 
 ## Pembaruan Lanjutan P08 & Visual Polish (Pasca-`e272ba9`)
 
@@ -65,7 +66,8 @@
 - `.venv/bin/python -m unittest tests/test_poster_export.py -v` → **8/8 OK**
 - `cd web && npx tsc --noEmit` → **0 errors**
 - `cd web && node --test tests/*.test.mjs` → **52/52 pass**
-- Bukti screenshot Batch 2 di `/tmp/creative-ux-verify/`: `landing-v2-1440.png`, `landing-v2-375.png`, `business-ringkasan-1440.png`, `creative-error-retry-1440.png`, `creative-mobile-u07-375.png`, `spreadsheet-1440.png`, `intelligence-1440.png`.
+- Bukti screenshot Batch 2 tersimpan di `docs/production-readiness/evidence/creative-ux-20261213/screenshots/` (`landing-v2-1440.png`, `landing-v2-375.png`, `business-ringkasan-1440.png`, `creative-error-retry-1440.png`, `creative-mobile-u07-375.png`, `spreadsheet-1440.png`, `intelligence-1440.png`).
+- Reproduksi Playwright: jalankan `node docs/production-readiness/evidence/creative-ux-20261213/scripts/verify-creative-ux.mjs` atau `node docs/production-readiness/evidence/creative-ux-20261213/scripts/verify-ux-batch2.mjs` setelah build `NEXT_DIST_DIR=.next-p08-verify` / `.next-ux-verify`.
 
 ## Keterbatasan Tersisa
 - Virtual keyboard fisik & notch safe-area (`U05`) baru diverifikasi secara konfigurasi CSS/viewport dan emulasi desktop/mobile Chromium, bukan pada perangkat iOS/Android fisik.
