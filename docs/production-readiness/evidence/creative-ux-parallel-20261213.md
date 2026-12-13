@@ -39,8 +39,33 @@
 
 5. **Creative Studio & Landing Page Polish (`web/app/creative-image-studio.tsx`, `web/app/landing.css`, `web/app/page.tsx`)**
    - Memperbaiki tab `Aktif` / `Arsip` di `creative-image-studio.tsx` menggunakan `.ms-seg` + `.ms-seg-btn` agar tombol tidak aktif tidak berwarna biru solid.
-   - Menyatukan palet `.lp.lp-blue-white` pada `landing.css` ke warna kanonik Ocean-Navy/Teal (`--primary: #137180`, `--primary-hover: #0E5A66`, `--primary-subtle: #E9F5F7`, `--focus-ring: #137180`, `--canvas: #F2F5F6`) dan menambahkan strip `"Studio Poster 4:5 — Layer teks & foto produk siap ekspor SVG/PNG"` pada preview hero `page.tsx`.
-   - Catatan visual `landing-375.png`: tombol `"Mulai Gratis"` pada topbar mobile `375px` cukup rapat di tepi kanan (tanpa horizontal overflow, `scrollWidth <= 375`); dapat dirapikan bila diperlukan pada iterasi polish berikutnya.
+   - Menambahkan strip `"Studio Poster 4:5 — Layer teks & foto produk siap ekspor SVG/PNG"` pada preview hero `page.tsx`.
+
+## Pembaruan Batch 2 — Brand #2563EB, Mobile Topbar, U03/U06/U07 & Visual Review Lintas-Studio (Pasca-`2e2d7b4`)
+
+6. **Landing Page Brand Color `#2563EB` & Mobile Topbar Spacing (`web/app/landing.css`)**
+   - Mengembalikan token primer `.lp.lp-blue-white` sesuai `docs/DESIGN_SYSTEM.md`: `--primary: #2563EB`, `--primary-hover: #1D4ED8`, `--primary-subtle: #EFF6FF`, `--focus-ring: #2563EB` (dengan permukaan `#F2F5F6` / `#FFFFFF` / `#071B2B` / `#DCE6EA`).
+   - Menambahkan aturan `@media (max-width: 480px)` pada `.lp-header-inner`, `.lp-brand`, dan `.lp-nav-actions .lp-btn` agar `"Mulai Gratis"` tidak terlalu rapat ke tepi kanan di viewport `375px` (`startFreeBox: { x: 252.08, width: 102.92 }`, tepi kanan `355px <= 360px`).
+
+7. **Creative Studio U03 Loading Skeleton & Error/Retry (`web/app/other-studios.tsx`)**
+   - Mengganti alert teks biasa dengan `role="alert"` berisi tombol `Coba lagi` (`setError(""); setRev((r) => r + 1);`) dan `Tutup`.
+   - Menambahkan `skeleton` (`role="status" aria-busy="true"`) saat `loading` daftar draft agar empty state tidak berkedip saat initial fetch.
+   - Uji deterministik Playwright (`node /tmp/verify-ux-batch2.mjs` terhadap `.next-ux-verify`):
+     - **U03:** Intercept `GET **/creative-drafts` HTTP `503` menampilkan `Layanan sedang tidak tersedia atau belum terkonfigurasi (503).` + `Coba lagi` (`creative-error-retry-1440.png`); klik `Coba lagi` pulih ke `"Belum ada draft poster tersimpan."`.
+     - **U07:** Pada `375x844`, buat draft poster, `Pratinjau SVG`, dan `Unduh SVG` berhasil mengunduh `poster-drf_e22f28e384e0-v1.svg` dengan `overflowIssues: []` (`creative-mobile-u07-375.png`).
+     - **U06:** `reducedMotion: "reduce"` + navigasi keyboard `Tab` mencapai `15` kontrol interaktif unik dan heading `h1` terverifikasi; `pageErrors: []`.
+
+8. **Visual Review Read-Only Lintas-Studio (`1440px`, tanpa memodifikasi file milik Codex)**
+   - **Ringkasan Usaha (`business-ringkasan-1440.png`):** Action Center rapi, 4 KPI `tabular-nums`, empty state jujur, checklist persiapan usaha `1/4 siap`, `0` overflow.
+   - **Spreadsheet (`spreadsheet-1440.png`):** Integrasi Univer selaras tema dan `0` overflow; catatan ringan untuk Codex: seluruh 9 tombol toolbar atas memakai biru solid primer yang sama (bisa dibedakan 1 primary + secondary) dan tab paling kiri di strip bawah sedikit tergeser di balik tombol `+` pada `1440px`.
+   - **Asisten AI (`intelligence-1440.png`):** Empty state fokus percakapan dengan maskot kucing dan 4 kartu starter rapi, `0` overflow; catatan ringan untuk Codex: 3 tombol aksi atas (`+ Chat Baru`, `+ Tambah Artefak`, `Artefak (0)`) sama-sama memakai biru solid primer.
+
+## Hasil Uji Terakhir Batch 2 (Pasca-Cleanup Build Temporer)
+
+- `.venv/bin/python -m unittest tests/test_poster_export.py -v` → **8/8 OK**
+- `cd web && npx tsc --noEmit` → **0 errors**
+- `cd web && node --test tests/*.test.mjs` → **52/52 pass**
+- Bukti screenshot Batch 2 di `/tmp/creative-ux-verify/`: `landing-v2-1440.png`, `landing-v2-375.png`, `business-ringkasan-1440.png`, `creative-error-retry-1440.png`, `creative-mobile-u07-375.png`, `spreadsheet-1440.png`, `intelligence-1440.png`.
 
 ## Keterbatasan Tersisa
 - Virtual keyboard fisik & notch safe-area (`U05`) baru diverifikasi secara konfigurasi CSS/viewport dan emulasi desktop/mobile Chromium, bukan pada perangkat iOS/Android fisik.

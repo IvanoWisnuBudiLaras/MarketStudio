@@ -569,7 +569,15 @@ export function CreativeStudioView({
 
   return (
     <div className="grid gap-3 lg:h-[calc(100dvh-104px)] min-h-[560px] flex flex-col">
-      {error && <p role="alert" className="auth-alert error m-0">{error}</p>}
+      {error && (
+        <div role="alert" className="auth-alert error m-0 flex flex-wrap items-center justify-between gap-2">
+          <span>{error}</span>
+          <div className="flex items-center gap-1.5">
+            <button type="button" className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => { setError(""); setRev((r) => r + 1); }}>Coba lagi</button>
+            <button type="button" className="link-btn text-xs" onClick={() => setError("")}>Tutup</button>
+          </div>
+        </div>
+      )}
 
       {/* Top Canva-style Toolbar */}
       <div className="bento-card !py-2.5 !px-3.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -919,7 +927,12 @@ export function CreativeStudioView({
                   draftId={activeDraft.draft_id} draftVersion={activeDraft.version} token={token} onReady={() => setRev((value) => value + 1)} />
               )}
               {copyStatus && <p role="status" className="text-xs text-[var(--success-text)] m-0">{copyStatus}</p>}
-              {!visibleDrafts.length ? (
+              {loading ? (
+                <div className="grid gap-2" role="status" aria-busy="true" aria-label="Memuat draft poster">
+                  <div className="skeleton h-16 rounded-xl" />
+                  <div className="skeleton h-16 rounded-xl" />
+                </div>
+              ) : !visibleDrafts.length ? (
                 <div className="state-box empty !py-4"><p className="text-xs">Belum ada draft poster tersimpan.</p></div>
               ) : (
                 <ul className="grid gap-2">

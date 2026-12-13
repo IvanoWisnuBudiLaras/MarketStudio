@@ -2,8 +2,8 @@
 
 - **Worktree:** `/tmp/marketstudio-creative-ux-20261213`
 - **Branch:** `antigravity/creative-ux-parallel-20261213`
-- **Base Commit:** `e272ba9` (Creative UX batch 1: P07 wrapping & Unicode PNG, P08 arrow nudge & checkerboard, Login/Register icon padding, Catalog `Aksi` width, Admin U02 copy, mobile `viewportFit` & safe-area)
-- **Follow-up Commit:** P08 independent layer dimensions (`width`/`height`), interactive canvas drag/resize overlay, `Ctrl+Z`/`Ctrl+Shift+Z` undo/redo, Creative Studio `.ms-seg` tabs, Landing Ocean-Teal `#137180` + Studio Poster 4:5 strip, and updated evidence.
+- **Base Commits:** `e272ba9` (Batch 1), `2e2d7b4` (P08 dimensions, drag/resize, undo/redo)
+- **Batch 2 Commit:** Landing primary `#2563EB` restoration & mobile `375px` topbar spacing, Creative Studio U03 loading skeleton & `Coba lagi` error recovery, U06/U07 mobile verification, and read-only cross-studio visual review notes.
 
 ## Scope & Isolation Guarantee
 
@@ -31,16 +31,17 @@ Perubahan hanya menyentuh file frontend/backend Creative Studio, P07/P08, Landin
 - `.venv/bin/python -m unittest tests/test_poster_export.py -v` → **8/8 OK**
 - `cd web && npx tsc --noEmit` → **0 errors**
 - `cd web && node --test tests/*.test.mjs` → **52/52 pass**
-- Playwright (`node /tmp/verify-creative-ux.mjs` against `.next-p08-verify` build):
-  - `emailPadLeft: "40px"`
-  - `overlayBox: { x: 623, y: 265.984375, width: 422, height: 528 }`
-  - `persistedWidth: "68"`, `reloadedWidth: "68"` (survives `Simpan perubahan draft` + reload)
+- Playwright Batch 2 (`node /tmp/verify-ux-batch2.mjs` against `.next-ux-verify`):
+  - `primaryBg: "rgb(37, 99, 235)"` (`#2563EB`), `startFreeBox: { x: 252.08, width: 102.92 }` (`landing-v2-375.png` clean 20px right gutter)
+  - U03 deterministic `503` -> `Coba lagi` -> recovery (`creative-error-retry-1440.png`)
+  - U07 mobile `375px` poster creation + `Pratinjau SVG` + `Unduh SVG` (`poster-drf_e22f28e384e0-v1.svg`, `creative-mobile-u07-375.png`)
+  - U06 `reducedMotion: "reduce"` + `15` unique keyboard `Tab` stops + `h1` verified
   - `overflowIssues: []`, `pageErrors: []`
-  - Visual screenshots verified: `landing-1440.png`, `landing-375.png`, `creative-p08-drag-1440.png`, `creative-p08-drag-375.png` in `/tmp/creative-ux-verify/`.
+  - Read-only visual review (`1440px`): `business-ringkasan-1440.png` (clean), `spreadsheet-1440.png` (note for Codex: 9 toolbar buttons all solid primary blue; bottom leftmost tab slightly clipped under `+`), `intelligence-1440.png` (note for Codex: top 3 action buttons all solid primary blue).
 
 ## Integration Checklist for Codex
 
 1. Review diff on `antigravity/creative-ux-parallel-20261213` against main/functional branch (`git diff main..antigravity/creative-ux-parallel-20261213`).
 2. Confirm no conflict with Codex changes in `app/creative.py` or shared `web/app/style.css` / `web/app/layout.tsx`.
 3. Run full integrated test suite + `02-acceptance.csv` update after merging both parallel branches.
-4. Minor visual follow-up (optional): on `landing-375.png`, the mobile topbar `"Mulai Gratis"` CTA sits close to the right edge (`overflowIssues: []` holds, zero clipping); tighten horizontal padding or compact label on `< 400px` if desired.
+4. Optional polish for Codex-owned surfaces: differentiate primary vs secondary action hierarchy in `Spreadsheet` and `Asisten AI` top toolbars.
