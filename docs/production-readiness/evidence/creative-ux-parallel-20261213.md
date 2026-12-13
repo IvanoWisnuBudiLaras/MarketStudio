@@ -25,10 +25,22 @@
 
 ## Hasil Uji Terakhir (Pasca-Cleanup Build Temporer)
 
-- `.venv/bin/python -m unittest tests/test_poster_export.py -v` → **7/7 OK**
+- `.venv/bin/python -m unittest tests/test_poster_export.py -v` → **8/8 OK** (termasuk `test_layer_dimensions_persist_and_export_consistently` untuk `width` `20..100` & `height` `10..100`, persistensi `PATCH`/`GET`, paritas preview/export SVG & PNG, serta validasi `422`).
 - `cd web && npx tsc --noEmit` → **0 errors**
 - `cd web && node --test tests/*.test.mjs` → **52/52 pass**
-- Bukti screenshot tersimpan di `/tmp/creative-ux-verify/` (`login-1440.png`, `katalog-1440.png`, `creative-p08-1440.png`, `creative-p08-1280.png`, `creative-p08-768.png`, `creative-p08-375.png`).
+- Bukti screenshot tersimpan di `/tmp/creative-ux-verify/` (`login-1440.png`, `katalog-1440.png`, `creative-p08-1440.png`, `creative-p08-1280.png`, `creative-p08-768.png`, `creative-p08-375.png`, `landing-1440.png`, `landing-375.png`, `creative-p08-drag-1440.png`, `creative-p08-drag-375.png`).
+
+## Pembaruan Lanjutan P08 & Visual Polish (Pasca-`e272ba9`)
+
+4. **P08 — Dimensi Layer Bebas (`width`/`height`), Manipulasi Kanvas Langsung & Undo/Redo (`app/creative.py`, `tests/test_poster_export.py`, `web/app/poster-photo-layout.tsx`, `web/app/other-studios.tsx`)**
+   - Menambahkan dukungan opsional `width` (`20..100`) dan `height` (`10..100`) pada `layer_layout` di semua 7 layer (`title`, `headline`, `caption`, `price`, `cta`, `background`, `photo`) serta `_layer_box_px` untuk menjaga paritas pembungkusan teks SVG & PNG.
+   - Menambahkan preset kanvas default `"4:5"` (`aspect-[4/5] max-w-[440px]`), heading semantik `<h1>Desain & Promosi</h1>`, overlay interaktif `Editor layer kanvas interaktif` (klik pilih, seret posisi `x`/`y`, handle resize sudut `width`/`height`, pill koordinat langsung), slider `Lebar`/`Tinggi`, dan `Ctrl+Z` / `Ctrl+Shift+Z` (serta `Cmd+Z`) undo/redo tersinkronisasi.
+   - Verifikasi Playwright (`node /tmp/verify-creative-ux.mjs` dengan `.next-p08-verify`): `overlayBox: { width: 422, height: 528 }`, `persistedWidth: "68"`, `reloadedWidth: "68"` (lolos reload + simpan draft), `overflowIssues: []`, `pageErrors: []`.
+
+5. **Creative Studio & Landing Page Polish (`web/app/creative-image-studio.tsx`, `web/app/landing.css`, `web/app/page.tsx`)**
+   - Memperbaiki tab `Aktif` / `Arsip` di `creative-image-studio.tsx` menggunakan `.ms-seg` + `.ms-seg-btn` agar tombol tidak aktif tidak berwarna biru solid.
+   - Menyatukan palet `.lp.lp-blue-white` pada `landing.css` ke warna kanonik Ocean-Navy/Teal (`--primary: #137180`, `--primary-hover: #0E5A66`, `--primary-subtle: #E9F5F7`, `--focus-ring: #137180`, `--canvas: #F2F5F6`) dan menambahkan strip `"Studio Poster 4:5 — Layer teks & foto produk siap ekspor SVG/PNG"` pada preview hero `page.tsx`.
+   - Catatan visual `landing-375.png`: tombol `"Mulai Gratis"` pada topbar mobile `375px` cukup rapat di tepi kanan (tanpa horizontal overflow, `scrollWidth <= 375`); dapat dirapikan bila diperlukan pada iterasi polish berikutnya.
 
 ## Keterbatasan Tersisa
 - Virtual keyboard fisik & notch safe-area (`U05`) baru diverifikasi secara konfigurasi CSS/viewport dan emulasi desktop/mobile Chromium, bukan pada perangkat iOS/Android fisik.

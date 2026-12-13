@@ -281,3 +281,75 @@ class PosterLongTextAndUnicodeTest(unittest.TestCase):
         with Image.open(BytesIO(png_bytes)) as img:
             self.assertEqual(img.size, (640, 800))
             self.assertEqual(img.mode, "RGB")
+
+    def test_layer_dimensions_persist_and_export_consistently(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = str(Path(temp) / "p08.sqlite3")
+            assets = Path(temp) / "assets"
+            shutil.copytree(DEFAULT_ASSETS_DIR, assets)
+            server = create_server(port=0, db_path=db_path, creative_assets_dir=assets)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}"
+                def call(method, path, token=None, body=None):
+                    headers = {"Content-Type": "application/json"}
+                    if token:
+                        headers["Authorization"] = f"Bearer {token}"
+                    req = urllib.request.Request(
+                        url + path,
+                        data=json.dumps(body).encode() if body is not None else None,
+                        headers=headers,
+                        method=method,
+                    )
+                    try:
+                        resp = urllib.request.urlopen(req)
+                    except urllib.error.HTTPError as err:
+                        resp = err
+                    with resp:
+                        raw_body = resp.read()
+                        return resp.code, json.loads(raw_body) if path.endswith("/export") is False or resp.code >= 400 else raw_body
+                _, sess = call("POST", "/v1/sessions", body={"actor_id": "actor_a", "passcode": "dev-a-pass"})
+                token = sess["item"]["token"]
+                _, demo = call("POST", "/v1/workspaces/demo", token, {})
+                ws_id = demo["item"]["workspace"]["workspace_id"]
+                _, sample = call("POST", f"/v1/workspaces/{ws_id}/creative-drafts/sample", token, {})
+                draft = sample["item"]
+                dpath = f"/v1/workspaces/{ws_id}/creative-drafts/{draft['draft_id']}"
+                custom_layers = {
+                    "headline": {"x": 12, "y": 26, "scale": 115, "width": 55, "height": 18},
+                    "cta": {"x": 35, "y": 64, "scale": 100, "width": 52, "height": 12},
+                    "photo": {"x": 14, "y": 36, "scale": 95, "width": 70, "height": 34},
+                }
+                code, saved = call("PATCH", dpath, token, {
+                    "title": draft["title"],
+                    "headline": draft["headline"],
+                    "caption": draft["caption"],
+                    "expected_version": draft["version"],
+                    "layer_layout": custom_layers,
+                })
+                self.assertEqual(code, 200, saved)
+                _, reloaded = call("GET", dpath, token)
+                self.assertEqual(reloaded["item"]["layer_layout"], custom_layers)
+                for fmt in ("svg", "png"):
+                    pcode, prev = call("POST", dpath + "/preview", token, {"format": fmt})
+                    self.assertEqual(pcode, 200)
+                    ecode, _ = call("POST", dpath + "/export", token, {
+                        "format": fmt,
+                        "expected_version": prev["item"]["draft"]["version"],
+                        "expected_revision_hash": prev["item"]["draft"]["revision_hash"],
+                        "preview_sha256": prev["item"]["preview_sha256"],
+                    })
+                    self.assertEqual(ecode, 200)
+                bad_code, _ = call("PATCH", dpath, token, {
+                    "title": draft["title"],
+                    "headline": draft["headline"],
+                    "caption": draft["caption"],
+                    "expected_version": prev["item"]["draft"]["version"],
+                    "layer_layout": {"headline": {"x": 10, "y": 10, "scale": 100, "width": 5}},
+                })
+                self.assertEqual(bad_code, 422)
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()

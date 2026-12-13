@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Archive, ArchiveRestore, Download, Image as ImageIcon, RefreshCw, Sparkles } from "lucide-react";
 import { api, formatUserError, type Offering } from "./client";
+import { enqueuePosterJob, waitForJob, type JobSummary } from "./lib/jobs";
 import { Panel } from "./panel";
 import { trapTabKey } from "./glossary";
 import {
@@ -11,6 +12,7 @@ import {
   listCreativeImages,
   saveCreativeImage,
   type ImageSize,
+  type PosterStyle,
   type StoredCreativeImage,
 } from "./creative-image-store";
 
@@ -23,6 +25,15 @@ const IMAGE_SIZE_OPTIONS: { value: ImageSize; label: string }[] = [
   { value: "1536x1024", label: "1536 × 1024 (Lanskap Banner)" },
   { value: "1200x800", label: "1200 × 800 (Kartu Katalog 3:2)" },
 ];
+
+type CreativeAssetItem = {
+  asset_id: string;
+  title: string;
+  mime_type: string;
+  sha256: string;
+  data_url?: string;
+  asset_provenance?: { provider?: string; width?: number; height?: number };
+};
 
 type ImageGenerationApiResponse = {
   item: {
@@ -65,11 +76,14 @@ export function CreativeImageStudio({
   aiConsent?: boolean;
 }) {
   const [prompt, setPrompt] = useState("");
+  const [offeringId, setOfferingId] = useState("");
+  const [posterStyle, setPosterStyle] = useState<PosterStyle>("studio");
   const [size, setSize] = useState<ImageSize>("1024x1024");
   const [artifacts, setArtifacts] = useState<StoredCreativeImage[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadingStorage, setLoadingStorage] = useState(true);
   const [generating, setGenerating] = useState(false);
+  const [posterJob, setPosterJob] = useState<JobSummary | null>(null);
   const [error, setError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -92,7 +106,9 @@ export function CreativeImageStudio({
 
   useEffect(() => {
     if (!createOpen) return;
-    dialogRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+    const initial = dialogRef.current?.querySelector<HTMLElement>("textarea")
+      ?? dialogRef.current?.querySelector<HTMLElement>("select");
+    initial?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !generatingRef.current) { setCreateOpen(false); createButtonRef.current?.focus(); }
       else trapTabKey(event, dialogRef.current);
@@ -125,7 +141,10 @@ export function CreativeImageStudio({
     setArtifacts([]);
     setSelectedId(null);
     setCreateOpen(false);
+    setPosterJob(null);
     setPrompt("");
+    setOfferingId("");
+    setPosterStyle("studio");
     setError("");
     setArchiveTarget(null);
     setShowArchived(false);
@@ -156,7 +175,7 @@ export function CreativeImageStudio({
   const visibleArtifacts = artifacts.filter((item) => !!item.archived === showArchived && String(item.prompt ?? "").toLocaleLowerCase("id-ID").includes(searchQuery.trim().toLocaleLowerCase("id-ID")));
   const activeItem = visibleArtifacts.find((a) => a.id === selectedId) ?? visibleArtifacts[0] ?? null;
 
-  async function runGenerate(rawPrompt: string, targetSize: ImageSize) {
+  async function runGenerate(rawPrompt: string, targetSize: ImageSize, offeringId?: string, style: PosterStyle = "studio") {
     const cleanPrompt = rawPrompt.trim();
     if (!cleanPrompt) {
       setError("Prompt gambar tidak boleh kosong.");
@@ -167,6 +186,57 @@ export function CreativeImageStudio({
       return;
     }
     if (!accountId || !workspaceId || generatingRef.current) return;
+
+    if (offeringId && token) {
+      const reqPartition = `${accountId}::${workspaceId}`;
+      const controller = new AbortController();
+      generationRequestRef.current = controller;
+      generatingRef.current = true;
+      setGenerating(true);
+      setError("");
+      try {
+        const job = await enqueuePosterJob(token, workspaceId, {
+          asset_id: `img_${crypto.randomUUID().replace(/-/g, "")}`,
+          offering_id: offeringId,
+          style,
+        }, crypto.randomUUID(), aiConsent);
+        if (controller.signal.aborted) return;
+        const done = await waitForJob(token, workspaceId, job.job_id, (update) => {
+          if (mountedRef.current && activePartitionRef.current === reqPartition) setPosterJob(update);
+        }, controller.signal);
+        if (done.status !== "succeeded") throw new Error(done.error?.message ?? "Pekerjaan poster gagal.");
+        const assetId = String((done.result as { asset_id?: string } | null)?.asset_id ?? "");
+        const asset = (await api<{ items: CreativeAssetItem[] }>(`workspaces/${workspaceId}/creative-assets`, token))
+          .items.find((item) => item.asset_id === assetId);
+        if (!mountedRef.current || activePartitionRef.current !== reqPartition) return;
+        if (!asset?.data_url) throw new Error("Poster selesai, tetapi gambar belum tersedia.");
+        const dataUrl = asset.data_url;
+        const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+        if (!match || !isSafeImageDataUrl(dataUrl)) throw new Error("Respons gambar dari server tidak valid.");
+        const saved = await saveCreativeImage({
+          id: crypto.randomUUID(), accountId, workspaceId, offeringId, posterStyle: style, prompt: cleanPrompt, size: targetSize,
+          model: "poster", provider: asset.asset_provenance?.provider ?? "server",
+          mimeType: match[1], width: asset.asset_provenance?.width ?? 0, height: asset.asset_provenance?.height ?? 0,
+          byteLength: Math.floor((match[2].length * 3) / 4), sha256: asset.sha256, dataUrl, createdAt: new Date().toISOString(),
+        });
+        if (!mountedRef.current || activePartitionRef.current !== reqPartition) return;
+        setArtifacts((prev) => [saved, ...prev]);
+        setShowArchived(false);
+        setSelectedId(saved.id);
+        setCreateOpen(false);
+        createButtonRef.current?.focus();
+      } catch (err) {
+        if (!controller.signal.aborted && mountedRef.current && activePartitionRef.current === reqPartition) setError(formatUserError(err, "Gagal membuat poster."));
+      } finally {
+        generationRequestRef.current = null;
+        generatingRef.current = false;
+        if (mountedRef.current) {
+          setPosterJob(null);
+          setGenerating(false);
+        }
+      }
+      return;
+    }
 
     const reqAccount = accountId;
     const reqWorkspace = workspaceId;
@@ -240,11 +310,16 @@ export function CreativeImageStudio({
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const fields = new FormData(e.currentTarget as HTMLFormElement);
-    const product = offerings.find((item) => item.offering_id === fields.get("offering"));
+    const product = offerings.find((item) => item.offering_id === offeringId);
+    if (product) {
+      const styleLabel = posterStyle === "studio" ? "Pencahayaan studio" : "Ilustrasi editorial";
+      void runGenerate(`Ilustrasi sintetis untuk ${product.name} · ${styleLabel}`, "1200x800", product.offering_id, posterStyle);
+      return;
+    }
     const platform = fields.get("platform");
     const style = fields.get("style");
     const brief = [
-      prompt.trim(), product && `Produk: ${product.name}.`,
+      prompt.trim(),
       platform && `Platform: ${platform}.`, style && `Gaya visual: ${style}.`,
     ].filter(Boolean).join("\n");
     void runGenerate(brief, size);
@@ -292,19 +367,19 @@ export function CreativeImageStudio({
       <div className="bento-grid-12" data-testid="creative-image-studio">
         <div className="col-span-12 flex flex-wrap items-center gap-2">
           <button ref={createButtonRef} type="button" onClick={() => { setError(""); setCreateOpen(true); }}><Sparkles size={15} aria-hidden /> Buat Konten</button>
-          {activeItem && !activeItem.archived && <button type="button" className="btn-secondary" disabled={generating} onClick={() => void runGenerate(activeItem.prompt, activeItem.size)}><RefreshCw size={15} aria-hidden /> Buat Ulang</button>}
+          {activeItem && !activeItem.archived && <button type="button" className="btn-secondary" disabled={generating} onClick={() => void runGenerate(activeItem.prompt, activeItem.size, activeItem.offeringId, activeItem.posterStyle)}><RefreshCw size={15} aria-hidden /> Buat Ulang</button>}
           {!createOpen && !archiveTarget && error && <div role="alert" className="auth-alert error m-0">{error}</div>}
         </div>
 
-        <div className="col-span-12 segmented-toggle" role="tablist" aria-label="Status gambar" onKeyDown={(event) => {
+        <div className="col-span-12 ms-seg w-fit" role="tablist" aria-label="Status gambar" onKeyDown={(event) => {
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
           event.preventDefault();
           const next = !showArchived;
           setShowArchived(next); setSelectedId(null);
           event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]")[next ? 1 : 0]?.focus();
         }}>
-          <button type="button" role="tab" tabIndex={showArchived ? -1 : 0} aria-selected={!showArchived} onClick={() => { setShowArchived(false); setSelectedId(null); }}>Aktif ({artifacts.filter((item) => !item.archived).length})</button>
-          <button type="button" role="tab" tabIndex={showArchived ? 0 : -1} aria-selected={showArchived} onClick={() => { setShowArchived(true); setSelectedId(null); }}>Arsip ({artifacts.filter((item) => item.archived).length})</button>
+          <button type="button" role="tab" className="ms-seg-btn" tabIndex={showArchived ? -1 : 0} aria-selected={!showArchived} onClick={() => { setShowArchived(false); setSelectedId(null); }}>Aktif ({artifacts.filter((item) => !item.archived).length})</button>
+          <button type="button" role="tab" className="ms-seg-btn" tabIndex={showArchived ? 0 : -1} aria-selected={showArchived} onClick={() => { setShowArchived(true); setSelectedId(null); }}>Arsip ({artifacts.filter((item) => item.archived).length})</button>
         </div>
 
         <label className="col-span-12">Cari gambar<input type="search" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSelectedId(null); }} placeholder="Cari berdasarkan deskripsi" /></label>
@@ -313,7 +388,10 @@ export function CreativeImageStudio({
           {generating ? (
             <div className="grid gap-2" role="status" aria-busy="true">
               <div className="skeleton h-64 rounded-xl" />
-              <p className="text-xs text-[var(--text-muted)] m-0">Sedang membuat gambar AI…</p>
+              <p className="text-xs text-[var(--text-muted)] m-0">
+                {posterJob?.status === "queued" ? "Poster menunggu antrean." : posterJob?.progress_message || "Sedang membuat gambar AI…"}
+              </p>
+              {posterJob?.status === "running" && <progress aria-label="Progres poster" value={posterJob.progress} max={100} />}
             </div>
           ) : activeItem ? (
             <div className="grid gap-3">
@@ -383,7 +461,7 @@ export function CreativeImageStudio({
                     >
                       <button
                         type="button"
-                        className="!p-0 !bg-transparent !border-0 text-left grid gap-1.5"
+                        className="!p-0 !bg-transparent !border-0 text-left !text-[var(--text-primary)] grid gap-1.5"
                         onClick={() => setSelectedId(item.id)}
                       >
                         <img
@@ -423,19 +501,27 @@ export function CreativeImageStudio({
             <h2>Buat Konten</h2>
             <p className="text-xs text-[var(--text-muted)]">Gambar disimpan lokal di browser ini per akun dan ruang kerja.</p>
             <form onSubmit={handleSubmit} className="grid gap-3">
-              <label>Prompt Gambar<textarea name="imagePrompt" rows={4} maxLength={MAX_PROMPT_CHARS} required disabled={generating} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Jelaskan gambar promosi" /></label>
-              {!!offerings.length && <label>Produk untuk gambar (opsional)<select name="offering" disabled={generating}>
+              {!!offerings.length && <label>Produk untuk gambar (opsional)<select name="offering" disabled={generating} value={offeringId} onChange={(event) => setOfferingId(event.target.value)}>
                 <option value="">Umum</option>{offerings.map((item) => <option key={item.offering_id} value={item.offering_id}>{item.name}</option>)}
               </select></label>}
-              <label>Platform tujuan (opsional)<select name="platform" disabled={generating}>
-                <option value="">Umum</option><option>Instagram</option><option>TikTok</option><option>WhatsApp</option><option>Katalog</option>
-              </select></label>
-              <label>Gaya visual (opsional)<select name="style" disabled={generating}>
-                <option value="">Sesuai deskripsi</option><option>Foto produk</option><option>Minimalis</option><option>Ilustrasi</option>
-              </select></label>
-              <label>Ukuran Gambar<select name="imageSize" disabled={generating} value={size} onChange={(event) => setSize(event.target.value as ImageSize)}>{IMAGE_SIZE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+              {offeringId ? <>
+                <p className="text-xs text-[var(--text-muted)]">Antrean membuat ilustrasi sintetis 3:2 berdasarkan jenis produk. Foto katalog dan teks promosi tidak dikirim.</p>
+                <label>Gaya ilustrasi<select disabled={generating} value={posterStyle} onChange={(event) => setPosterStyle(event.target.value as PosterStyle)}>
+                  <option value="studio">Pencahayaan studio</option>
+                  <option value="illustration">Ilustrasi editorial</option>
+                </select></label>
+              </> : <>
+                <label>Prompt Gambar<textarea name="imagePrompt" rows={4} maxLength={MAX_PROMPT_CHARS} required disabled={generating} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Jelaskan gambar promosi" /></label>
+                <label>Platform tujuan (opsional)<select name="platform" disabled={generating}>
+                  <option value="">Umum</option><option>Instagram</option><option>TikTok</option><option>WhatsApp</option><option>Katalog</option>
+                </select></label>
+                <label>Gaya visual (opsional)<select name="style" disabled={generating}>
+                  <option value="">Sesuai deskripsi</option><option>Foto produk</option><option>Minimalis</option><option>Ilustrasi</option>
+                </select></label>
+                <label>Ukuran Gambar<select name="imageSize" disabled={generating} value={size} onChange={(event) => setSize(event.target.value as ImageSize)}>{IMAGE_SIZE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+              </>}
               {error && <div role="alert" className="auth-alert error m-0">{error}</div>}
-              <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" disabled={generating} onClick={() => { setCreateOpen(false); createButtonRef.current?.focus(); }}>Batal</button><button type="submit" disabled={generating || !prompt.trim()}>{generating ? "Membuat Gambar…" : "Buat Gambar"}</button></div>
+              <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" disabled={generating} onClick={() => { setCreateOpen(false); createButtonRef.current?.focus(); }}>Batal</button><button type="submit" disabled={generating || (!offeringId && !prompt.trim())}>{generating ? "Membuat Gambar…" : "Buat Gambar"}</button></div>
             </form>
           </div>
         </div>}

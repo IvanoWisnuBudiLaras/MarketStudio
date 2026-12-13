@@ -407,14 +407,22 @@ def validate_poster_draft_input(payload: dict[str, Any], *, partial: bool = Fals
         valid = isinstance(layers, dict) and set(layers) <= {"title", "headline", "caption", "price", "cta", "background", "photo"}
         if valid:
             for layer in layers.values():
-                if (not isinstance(layer, dict) or set(layer) != {"x", "y", "scale"}
-                        or any(type(layer[key]) is not int for key in ("x", "y", "scale"))
-                        or not 0 <= layer["x"] <= 100 or not 0 <= layer["y"] <= 100
-                        or not 50 <= layer["scale"] <= 150):
+                keys = set(layer) if isinstance(layer, dict) else set()
+                if (
+                    not isinstance(layer, dict)
+                    or not {"x", "y", "scale"} <= keys
+                    or not keys <= {"x", "y", "scale", "width", "height"}
+                    or any(type(layer[key]) is not int for key in keys)
+                    or not 0 <= layer["x"] <= 100
+                    or not 0 <= layer["y"] <= 100
+                    or not 50 <= layer["scale"] <= 150
+                    or ("width" in layer and not 20 <= layer["width"] <= 100)
+                    or ("height" in layer and not 10 <= layer["height"] <= 100)
+                ):
                     valid = False
                     break
         if not valid:
-            errors["layer_layout"] = "Posisi dan skala layer tidak valid."
+            errors["layer_layout"] = "Posisi dan ukuran layer tidak valid."
         else:
             cleaned["layer_layout"] = layers
 
@@ -1148,6 +1156,23 @@ def _poster_photo_box(draft: dict[str, Any], asset: LoadedAsset, x: int, y: int,
     return x + offset_x, y + offset_y, width, height
 
 
+def _layer_box_px(
+    draft: dict[str, Any],
+    name: str,
+    default_w: int,
+    default_h: int,
+    *,
+    min_w: int = 120,
+    max_w: int = 560,
+    min_h: int = 36,
+    max_h: int = 520,
+) -> tuple[int, int]:
+    layout = (draft.get("layer_layout") or {}).get(name) or {}
+    w = max(min_w, min(max_w, round(640 * layout["width"] / 100))) if "width" in layout else default_w
+    h = max(min_h, min(max_h, round(800 * layout["height"] / 100))) if "height" in layout else default_h
+    return w, h
+
+
 def _layer_svg(draft: dict[str, Any], name: str, x: int, y: int, markup: str) -> str:
     layout = (draft.get("layer_layout") or {}).get(name)
     if not layout:
@@ -1199,22 +1224,30 @@ def render_poster_svg(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
         _poster_photo_box(draft, loaded_asset, 56, 278, 528, 236)
         if draft.get("photo_layout") or (draft.get("layer_layout") or {}).get("photo") else (56, 278, 528, 236)
     )
+    if (draft.get("layer_layout") or {}).get("photo") and any(
+        k in (draft["layer_layout"]["photo"] or {}) for k in ("width", "height")
+    ):
+        photo_w, photo_h = _layer_box_px(draft, "photo", photo_w, photo_h, min_w=120, max_w=580, min_h=80, max_h=480)
 
     backdrop = ""
     if background:
+        bg_w, bg_h = _layer_box_px(draft, "background", 556, 256, min_w=128, max_w=600, min_h=80, max_h=520)
         encoded = base64.b64encode(background.raw_bytes).decode("ascii")
-        backdrop = f'<image x="42" y="268" width="556" height="256" preserveAspectRatio="xMidYMid slice" href="data:image/png;base64,{encoded}"/>'
+        backdrop = f'<image x="42" y="268" width="{bg_w}" height="{bg_h}" preserveAspectRatio="xMidYMid slice" href="data:image/png;base64,{encoded}"/>'
         backdrop = _layer_svg(draft, "background", 42, 268, backdrop)
 
     ws_lines, ws_size = _fit_text_block(workspace_name, max_width_px=422, base_font_size=18, min_font_size=12, max_lines=1, bold=True)
     ws_text = ws_lines[0] if ws_lines else ""
-    title_lines, title_size = _fit_text_block(draft["title"], max_width_px=560, base_font_size=28, min_font_size=16, max_lines=2, bold=True)
+    title_max_w, _ = _layer_box_px(draft, "title", 560, 66, min_w=140, max_w=560)
+    title_lines, title_size = _fit_text_block(draft["title"], max_width_px=title_max_w, base_font_size=28, min_font_size=16, max_lines=2, bold=True)
     title_step = round(title_size * 1.24)
-    headline_lines, headline_size = _fit_text_block(draft["headline"], max_width_px=560, base_font_size=18, min_font_size=12, max_lines=2, bold=True)
+    headline_max_w, _ = _layer_box_px(draft, "headline", 560, 52, min_w=140, max_w=560)
+    headline_lines, headline_size = _fit_text_block(draft["headline"], max_width_px=headline_max_w, base_font_size=18, min_font_size=12, max_lines=2, bold=True)
     headline_step = round(headline_size * 1.3)
+    caption_max_w, _ = _layer_box_px(draft, "caption", 560, 96, min_w=140, max_w=560)
     caption_lines, caption_size = _fit_text_block(
         draft.get("caption") or "Draft promo siap ditinjau sebelum publikasi manual.",
-        max_width_px=560,
+        max_width_px=caption_max_w,
         base_font_size=15,
         min_font_size=11,
         max_lines=4,
@@ -1239,7 +1272,8 @@ def render_poster_svg(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
 
     price_block = ""
     if price_label:
-        price_lines, price_size = _fit_text_block(price_label, max_width_px=220, base_font_size=20, min_font_size=11, max_lines=2, bold=True)
+        price_w, price_h = _layer_box_px(draft, "price", 248, 44, min_w=120, max_w=560, min_h=36, max_h=140)
+        price_lines, price_size = _fit_text_block(price_label, max_width_px=max(80, price_w - 28), base_font_size=20, min_font_size=11, max_lines=2, bold=True)
         if len(price_lines) > 1 and price_size > 14:
             price_size = 14
         price_step = round(price_size * 1.15)
@@ -1249,14 +1283,15 @@ def render_poster_svg(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
             for idx, line in enumerate(price_lines)
         )
         price_block = (
-            '<rect x="40" y="536" width="248" height="44" rx="10" fill="#EFF6FF" stroke="#BFDBFE"/>'
+            f'<rect x="40" y="536" width="{price_w}" height="{price_h}" rx="10" fill="#EFF6FF" stroke="#BFDBFE"/>'
             f'<text x="56" y="{price_y}" font-family="system-ui, sans-serif" font-size="{price_size}" font-weight="700" fill="#142B52">{price_tspans}</text>'
         )
     cta_block = ""
     if cta_text:
         cta_x = 304 if price_label else 40
-        cta_w = 296 if price_label else 560
-        cta_lines, cta_size = _fit_text_block(cta_text, max_width_px=cta_w - 32, base_font_size=16, min_font_size=11, max_lines=2, bold=True)
+        default_cta_w = 296 if price_label else 560
+        cta_w, cta_h = _layer_box_px(draft, "cta", default_cta_w, 44, min_w=120, max_w=560, min_h=36, max_h=140)
+        cta_lines, cta_size = _fit_text_block(cta_text, max_width_px=max(80, cta_w - 32), base_font_size=16, min_font_size=11, max_lines=2, bold=True)
         if len(cta_lines) > 1 and cta_size > 14:
             cta_size = 14
         cta_step = round(cta_size * 1.15)
@@ -1266,7 +1301,7 @@ def render_poster_svg(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
             for idx, line in enumerate(cta_lines)
         )
         cta_block = (
-            f'<rect x="{cta_x}" y="536" width="{cta_w}" height="44" rx="10" fill="#2563EB"/>'
+            f'<rect x="{cta_x}" y="536" width="{cta_w}" height="{cta_h}" rx="10" fill="#2563EB"/>'
             f'<text x="{cta_x + 16}" y="{cta_y}" font-family="system-ui, sans-serif" font-size="{cta_size}" font-weight="700" fill="#FFFFFF">{cta_tspans}</text>'
         )
     attr_lines, attr_size = _fit_text_block(
@@ -1341,10 +1376,12 @@ def render_poster_png(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
         _draw_text_pil(buf, w, h, 40, 34, ws_lines[0], ws_size, (255, 255, 255), bold=True)
     _draw_text_pil(buf, w, h, 40, 62, "MarketStudio Creative Studio · DRAFT (Tidak Publish)", 11, (191, 219, 254))
 
-    # Title & headline (same _fit_text_block wrapping as SVG)
-    title_lines, title_size = _fit_text_block(draft["title"], max_width_px=560, base_font_size=28, min_font_size=16, max_lines=2, bold=True)
+    # Title & headline (same _fit_text_block wrapping & width as SVG)
+    title_max_w, _ = _layer_box_px(draft, "title", 560, 66, min_w=140, max_w=560)
+    title_lines, title_size = _fit_text_block(draft["title"], max_width_px=title_max_w, base_font_size=28, min_font_size=16, max_lines=2, bold=True)
     title_step = round(title_size * 1.24)
-    headline_lines, headline_size = _fit_text_block(draft["headline"], max_width_px=560, base_font_size=18, min_font_size=12, max_lines=2, bold=True)
+    headline_max_w, _ = _layer_box_px(draft, "headline", 560, 52, min_w=140, max_w=560)
+    headline_lines, headline_size = _fit_text_block(draft["headline"], max_width_px=headline_max_w, base_font_size=18, min_font_size=12, max_lines=2, bold=True)
     headline_step = round(headline_size * 1.3)
 
     # Image frame & composited verified RGB asset
@@ -1353,13 +1390,18 @@ def render_poster_png(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
     if background:
         from PIL import Image, ImageOps
 
+        bg_w, bg_h = _layer_box_px(draft, "background", 556, 256, min_w=128, max_w=600, min_h=80, max_h=520)
         backdrop = Image.frombytes("RGB", (background.width, background.height), background.rgb_bytes)
-        cropped = ImageOps.fit(backdrop, (556, 256), Image.Resampling.LANCZOS)
+        cropped = ImageOps.fit(backdrop, (bg_w, bg_h), Image.Resampling.LANCZOS)
         _layer_bitmap(buf, draft, "background", 42, 260,
-                      lambda target: _blit_scaled_rgb(target, w, h, 42, 260, 556, 256, cropped.tobytes(), 556, 256),
-                      (42, 260, 597, 515))
+                      lambda target: _blit_scaled_rgb(target, w, h, 42, 260, bg_w, bg_h, cropped.tobytes(), bg_w, bg_h),
+                      (42, 260, min(639, 42 + bg_w - 1), min(799, 260 + bg_h - 1)))
     photo_frame = (56, 278, 528, 236) if (draft.get("layer_layout") or {}).get("photo") else (52, 270, 536, 236)
     draw_x, draw_y, draw_w, draw_h = _poster_photo_box(draft, loaded_asset, *photo_frame)
+    if (draft.get("layer_layout") or {}).get("photo") and any(
+        k in (draft["layer_layout"]["photo"] or {}) for k in ("width", "height")
+    ):
+        draw_w, draw_h = _layer_box_px(draft, "photo", draw_w, draw_h, min_w=120, max_w=580, min_h=80, max_h=480)
     if loaded_asset.alpha_bytes is not None:
         from PIL import Image
         layout = (draft.get("layer_layout") or {}).get("photo")
@@ -1384,33 +1426,36 @@ def render_poster_png(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
     price_label = (draft.get("price_label") or "").strip()
     cta_text = (draft.get("cta_text") or "").strip()
     if price_label:
-        price_lines, price_size = _fit_text_block(price_label, max_width_px=220, base_font_size=20, min_font_size=11, max_lines=2, bold=True)
+        price_w, price_h = _layer_box_px(draft, "price", 248, 44, min_w=120, max_w=560, min_h=36, max_h=140)
+        price_lines, price_size = _fit_text_block(price_label, max_width_px=max(80, price_w - 28), base_font_size=20, min_font_size=11, max_lines=2, bold=True)
         if len(price_lines) > 1 and price_size > 14:
             price_size = 14
         price_step = round(price_size * 1.15)
         price_top = 546 if len(price_lines) == 1 else 540
         def draw_price(target: bytearray) -> None:
-            _fill_rect(target, w, h, 40, 536, 248, 44, (239, 246, 255))
-            _stroke_rect(target, w, h, 40, 536, 248, 44, 1, (191, 219, 254))
+            _fill_rect(target, w, h, 40, 536, price_w, price_h, (239, 246, 255))
+            _stroke_rect(target, w, h, 40, 536, price_w, price_h, 1, (191, 219, 254))
             for idx, line in enumerate(price_lines):
                 _draw_text_pil(target, w, h, 56, price_top + idx * price_step, line, price_size, (20, 43, 82), bold=True)
     if cta_text:
         cta_x = 304 if price_label else 40
-        cta_w = 296 if price_label else 560
-        cta_lines, cta_size = _fit_text_block(cta_text, max_width_px=cta_w - 32, base_font_size=16, min_font_size=11, max_lines=2, bold=True)
+        default_cta_w = 296 if price_label else 560
+        cta_w, cta_h = _layer_box_px(draft, "cta", default_cta_w, 44, min_w=120, max_w=560, min_h=36, max_h=140)
+        cta_lines, cta_size = _fit_text_block(cta_text, max_width_px=max(80, cta_w - 32), base_font_size=16, min_font_size=11, max_lines=2, bold=True)
         if len(cta_lines) > 1 and cta_size > 14:
             cta_size = 14
         cta_step = round(cta_size * 1.15)
         cta_top = 548 if len(cta_lines) == 1 else 540
         def draw_cta(target: bytearray) -> None:
-            _fill_rect(target, w, h, cta_x, 536, cta_w, 44, (37, 99, 235))
+            _fill_rect(target, w, h, cta_x, 536, cta_w, cta_h, (37, 99, 235))
             for idx, line in enumerate(cta_lines):
                 _draw_text_pil(target, w, h, cta_x + 16, cta_top + idx * cta_step, line, cta_size, (255, 255, 255), bold=True)
 
-    # Caption lines (same _fit_text_block wrapping as SVG)
+    # Caption lines (same _fit_text_block wrapping & width as SVG)
+    caption_max_w, _ = _layer_box_px(draft, "caption", 560, 96, min_w=140, max_w=560)
     caption_lines, caption_size = _fit_text_block(
         draft.get("caption") or "Draft promo siap ditinjau sebelum publikasi manual.",
-        max_width_px=560,
+        max_width_px=caption_max_w,
         base_font_size=15,
         min_font_size=11,
         max_lines=4,
@@ -1422,9 +1467,9 @@ def render_poster_png(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
     _layer_text_bitmap(buf, draft, "title", 40, 114, title_lines, title_size, title_step, (20, 43, 82), bold=True)
     _layer_text_bitmap(buf, draft, "headline", 40, 190, headline_lines, headline_size, headline_step, (37, 99, 235), bold=True)
     if price_label:
-        _layer_bitmap(buf, draft, "price", 40, 536, draw_price, (40, 536, 287, 579))
+        _layer_bitmap(buf, draft, "price", 40, 536, draw_price, (40, 536, min(639, 40 + price_w - 1), min(799, 536 + price_h - 1)))
     if cta_text:
-        _layer_bitmap(buf, draft, "cta", cta_x, 536, draw_cta, (cta_x, 536, cta_x + cta_w - 1, 579))
+        _layer_bitmap(buf, draft, "cta", cta_x, 536, draw_cta, (cta_x, 536, min(639, cta_x + cta_w - 1), min(799, 536 + cta_h - 1)))
     _layer_text_bitmap(buf, draft, "caption", 40, 600, caption_lines, caption_size, caption_step, (23, 32, 51), bold=False)
 
     # Footer with asset attribution & draft version lock info

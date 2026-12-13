@@ -25,7 +25,14 @@ import {
 } from "./client";
 import { ActionForm, idr } from "./business-submenus";
 import { CreativeImageStudio } from "./creative-image-studio";
-import { PosterDraftLayers } from "./poster-photo-layout";
+import {
+  LAYER_DEFAULTS,
+  LAYER_LABELS,
+  PosterDraftLayers,
+  type LayerEntry,
+  type LayerLayout,
+  type LayerName,
+} from "./poster-photo-layout";
 import { PosterBackground } from "./poster-background";
 import { IntelligenceWorkspace } from "./intelligence/intelligence-workspace";
 import { HelpTip } from "./glossary";
@@ -432,7 +439,12 @@ export function CreativeStudioView({
   const [toolPanelOpen, setToolPanelOpen] = useState(true);
   const [toolTab, setToolTab] = useState<"poster" | "caption" | "aset">("poster");
   const [posterStep, setPosterStep] = useState<1 | 2>(1);
-  const [canvasPreset, setCanvasPreset] = useState<"1:1" | "3:2" | "9:16" | "16:9">("1:1");
+  const [canvasPreset, setCanvasPreset] = useState<"4:5" | "1:1" | "3:2" | "9:16" | "16:9">("4:5");
+  const [selectedEditLayer, setSelectedEditLayer] = useState<LayerName>("headline");
+  const [liveLayers, setLiveLayers] = useState<LayerLayout>({});
+  const [externalLayerUpdate, setExternalLayerUpdate] = useState<{ seq: number; layer: LayerName; entry: LayerEntry } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{ layer: LayerName; entry: Required<LayerEntry> } | null>(null);
+  const stageOverlayRef = useRef<HTMLDivElement | null>(null);
   const visibleDrafts = drafts.filter(({ title, headline, caption, status }) =>
     status === draftFilter && `${title} ${headline} ${caption}`.toLocaleLowerCase().includes(draftQuery.trim().toLocaleLowerCase()),
   );
@@ -545,13 +557,15 @@ export function CreativeStudioView({
   }
 
   const aspectClass =
-    canvasPreset === "1:1"
-      ? "aspect-square max-w-[380px]"
-      : canvasPreset === "3:2"
-        ? "aspect-[3/2] max-w-[460px]"
-        : canvasPreset === "9:16"
-          ? "aspect-[9/16] max-h-[380px]"
-          : "aspect-[16/9] max-w-[480px]";
+    canvasPreset === "4:5"
+      ? "aspect-[4/5] max-w-[440px]"
+      : canvasPreset === "1:1"
+        ? "aspect-square max-w-[380px]"
+        : canvasPreset === "3:2"
+          ? "aspect-[3/2] max-w-[460px]"
+          : canvasPreset === "9:16"
+            ? "aspect-[9/16] max-h-[380px]"
+            : "aspect-[16/9] max-w-[480px]";
 
   return (
     <div className="grid gap-3 lg:h-[calc(100dvh-104px)] min-h-[560px] flex flex-col">
@@ -560,6 +574,7 @@ export function CreativeStudioView({
       {/* Top Canva-style Toolbar */}
       <div className="bento-card !py-2.5 !px-3.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
+          <h1 className="m-0 text-sm font-bold text-[var(--text-primary)] mr-1">Desain &amp; Promosi</h1>
           <button
             type="button"
             className="btn-secondary text-xs"
@@ -569,7 +584,7 @@ export function CreativeStudioView({
             <span>{toolPanelOpen ? "Tutup Panel Alat" : "Buka Panel Alat"}</span>
           </button>
           <div className="segmented-toggle" role="group" aria-label="Bingkai pratinjau">
-            {(["1:1", "3:2", "9:16", "16:9"] as const).map((ratio) => (
+            {(["4:5", "1:1", "3:2", "9:16", "16:9"] as const).map((ratio) => (
               <button
                 key={ratio}
                 type="button"
@@ -743,11 +758,94 @@ export function CreativeStudioView({
           </div>
           <div className="ms-checkerboard flex-1 min-h-0 rounded-xl border border-dashed border-[var(--border)] flex items-center justify-center p-4 overflow-auto">
             {currentPreview ? (
-              <img
-                src={currentPreview.url}
-                alt="Pratinjau poster draft"
-                className={`${aspectClass} w-full object-contain rounded-xl border border-[var(--border)] shadow-sm`}
-              />
+              <div ref={stageOverlayRef} className={`relative ${aspectClass} w-full rounded-xl overflow-hidden border border-[var(--border)] shadow-sm`}>
+                <img
+                  src={currentPreview.url}
+                  alt="Pratinjau poster draft"
+                  className="w-full h-full object-contain block select-none pointer-events-none"
+                />
+                {draftAction?.action === "edit" && activeDraft && (
+                  <div className="absolute inset-0" aria-label="Editor layer kanvas interaktif">
+                    {(["title", "headline", "photo", "price", "cta", "caption", ...(activeDraft.asset_source === "catalog_photo" ? ["background"] : [])] as LayerName[]).map((layerKey) => {
+                      const entry: Required<LayerEntry> =
+                        dragPreview?.layer === layerKey
+                          ? dragPreview.entry
+                          : { ...LAYER_DEFAULTS[layerKey], ...(liveLayers[layerKey] ?? {}) };
+                      const isSelected = selectedEditLayer === layerKey;
+                      const startInteraction = (mode: "move" | "resize", e: React.PointerEvent<HTMLElement>) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        setSelectedEditLayer(layerKey);
+                        const box = stageOverlayRef.current?.getBoundingClientRect();
+                        if (!box || box.width <= 0 || box.height <= 0) return;
+                        const startX = e.clientX;
+                        const startY = e.clientY;
+                        const origin = { ...entry };
+                        let latest = { ...origin };
+                        const onMove = (mv: PointerEvent) => {
+                          const dxPct = Math.round(((mv.clientX - startX) / box.width) * 100);
+                          const dyPct = Math.round(((mv.clientY - startY) / box.height) * 100);
+                          latest = mode === "move"
+                            ? {
+                                ...origin,
+                                x: Math.max(0, Math.min(100, origin.x + dxPct)),
+                                y: Math.max(0, Math.min(100, origin.y + dyPct)),
+                              }
+                            : {
+                                ...origin,
+                                width: Math.max(20, Math.min(100, origin.width + dxPct)),
+                                height: Math.max(10, Math.min(100, origin.height + dyPct)),
+                              };
+                          setDragPreview({ layer: layerKey, entry: latest });
+                        };
+                        const onUp = () => {
+                          window.removeEventListener("pointermove", onMove);
+                          window.removeEventListener("pointerup", onUp);
+                          setDragPreview(null);
+                          setExternalLayerUpdate({ seq: Date.now(), layer: layerKey, entry: latest });
+                        };
+                        window.addEventListener("pointermove", onMove);
+                        window.addEventListener("pointerup", onUp);
+                      };
+                      return (
+                        <div
+                          key={layerKey}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`Layer ${LAYER_LABELS[layerKey]} (${entry.x}%, ${entry.y}%, ${entry.width}x${entry.height}%)`}
+                          onPointerDown={(e) => startInteraction("move", e)}
+                          onClick={() => setSelectedEditLayer(layerKey)}
+                          className={`absolute cursor-move touch-none rounded transition-colors ${
+                            isSelected
+                              ? "border-2 border-[var(--primary)] bg-[var(--primary)]/10 z-20"
+                              : "border border-dashed border-[var(--primary)]/40 hover:border-[var(--primary)]/80 z-10"
+                          }`}
+                          style={{
+                            left: `${entry.x}%`,
+                            top: `${entry.y}%`,
+                            width: `${entry.width}%`,
+                            height: `${entry.height}%`,
+                          }}
+                        >
+                          {isSelected && (
+                            <>
+                              <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[var(--primary)] text-white text-[10px] font-semibold whitespace-nowrap pointer-events-none">
+                                {LAYER_LABELS[layerKey]} · {entry.x}%/{entry.y}% · {entry.width}×{entry.height}%
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Ubah ukuran ${LAYER_LABELS[layerKey]}`}
+                                onPointerDown={(e) => startInteraction("resize", e)}
+                                className="!min-h-0 !p-0 w-3.5 h-3.5 rounded-sm !bg-[var(--primary)] border border-white absolute -right-1.5 -bottom-1.5 cursor-nwse-resize"
+                              />
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             ) : (
               <div className={`${aspectClass} w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] flex flex-col items-center justify-center text-center p-6 gap-2 shadow-xs`}>
                 <Sparkles size={24} className="text-[var(--primary)]" aria-hidden />
@@ -799,10 +897,18 @@ export function CreativeStudioView({
                   <strong className="text-xs">{activeDraft.title}</strong>
                   {draftAction.action === "edit"
                     ? <>
-                        <PosterDraftLayers draft={activeDraft} previewBusy={previewBusyId === activeDraft.draft_id}
-                          onPreview={(changes) => void previewChanges(activeDraft.draft_id, activeDraft.version, changes)} backgrounds={assets.filter((asset) =>
-                          asset.asset_provenance?.purpose === "poster_background"
-                          && asset.asset_provenance?.offering_id === activeDraft.offering_id)} />
+                        <PosterDraftLayers
+                          draft={activeDraft}
+                          previewBusy={previewBusyId === activeDraft.draft_id}
+                          selectedLayer={selectedEditLayer}
+                          onSelectLayer={setSelectedEditLayer}
+                          externalLayerUpdate={externalLayerUpdate}
+                          onLayerStateChange={setLiveLayers}
+                          onPreview={(changes) => void previewChanges(activeDraft.draft_id, activeDraft.version, changes)}
+                          backgrounds={assets.filter((asset) =>
+                            asset.asset_provenance?.purpose === "poster_background"
+                            && asset.asset_provenance?.offering_id === activeDraft.offering_id)}
+                        />
                       </>
                     : <label>Alasan {draftAction.action === "archive" ? "arsip" : "pemulihan"}<textarea name="reason" required maxLength={300} /></label>}
                   <button type="button" className="btn-secondary text-xs" onClick={() => setDraftAction(null)}>Batal</button>
