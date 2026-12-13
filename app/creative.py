@@ -10,6 +10,7 @@ import re
 import struct
 import zlib
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -208,6 +209,7 @@ class LoadedAsset:
     width: int
     height: int
     rgb_bytes: bytes
+    alpha_bytes: bytes | None = None
 
 
 def _strip_ctrl(text: str) -> str:
@@ -240,6 +242,12 @@ def compute_draft_revision_hash(draft: dict[str, Any]) -> str:
         "asset_license": draft["asset_license"],
         "version": int(draft["version"]),
     }
+    if draft.get("photo_layout"):
+        canonical_payload["photo_layout"] = draft["photo_layout"]
+    if draft.get("layer_layout"):
+        canonical_payload["layer_layout"] = draft["layer_layout"]
+    if draft.get("background_asset_id"):
+        canonical_payload["background_asset_id"] = draft["background_asset_id"]
     encoded = json.dumps(canonical_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -372,6 +380,44 @@ def validate_poster_draft_input(payload: dict[str, Any], *, partial: bool = Fals
         else:
             cleaned["expected_version"] = raw_ev
 
+    if partial and "background_asset_id" in payload:
+        background_id = payload["background_asset_id"]
+        if background_id is not None and (not isinstance(background_id, str) or not re.fullmatch(r"img_[a-f0-9]{32}", background_id)):
+            errors["background_asset_id"] = "Identitas latar poster tidak valid."
+        else:
+            cleaned["background_asset_id"] = background_id
+
+    if "photo_layout" in payload:
+        layout = payload["photo_layout"]
+        valid = isinstance(layout, dict) and type(layout.get("scale")) is int and 50 <= layout["scale"] <= 100
+        if valid and layout.get("position") in ("left", "center", "right"):
+            valid = set(layout) == {"position", "scale"}
+        elif valid and layout.get("position") == "free":
+            valid = (set(layout) == {"position", "scale", "x", "y"}
+                     and all(type(layout[key]) is int and 0 <= layout[key] <= 100 for key in ("x", "y")))
+        else:
+            valid = False
+        if not valid:
+            errors["photo_layout"] = "Posisi dan skala gambar tidak valid."
+        else:
+            cleaned["photo_layout"] = layout
+
+    if "layer_layout" in payload:
+        layers = payload["layer_layout"]
+        valid = isinstance(layers, dict) and set(layers) <= {"title", "headline", "caption", "price", "cta", "background", "photo"}
+        if valid:
+            for layer in layers.values():
+                if (not isinstance(layer, dict) or set(layer) != {"x", "y", "scale"}
+                        or any(type(layer[key]) is not int for key in ("x", "y", "scale"))
+                        or not 0 <= layer["x"] <= 100 or not 0 <= layer["y"] <= 100
+                        or not 50 <= layer["scale"] <= 150):
+                    valid = False
+                    break
+        if not valid:
+            errors["layer_layout"] = "Posisi dan skala layer tidak valid."
+        else:
+            cleaned["layer_layout"] = layers
+
     if partial:
         editable_keys = (
             "title",
@@ -383,6 +429,9 @@ def validate_poster_draft_input(payload: dict[str, Any], *, partial: bool = Fals
             "offering_id",
             "copy_source",
             "copy_provenance",
+            "photo_layout",
+            "layer_layout",
+            "background_asset_id",
         )
         if not any(k in cleaned for k in editable_keys) and not errors:
             errors["payload"] = "Minimal satu field draft poster wajib diubah."
@@ -464,6 +513,11 @@ def _paeth_predictor(a: int, b: int, c: int) -> int:
 
 def decode_png_rgb(raw_bytes: bytes) -> tuple[int, int, bytes]:
     """Verify PNG signature, chunk CRCs, and decode 8-bit RGB/RGBA non-interlaced PNG to RGB bytes."""
+    width, height, rgb, _ = _decode_png(raw_bytes)
+    return width, height, rgb
+
+
+def _decode_png(raw_bytes: bytes, *, preserve_alpha: bool = False) -> tuple[int, int, bytes, bytes | None]:
     if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) < 33:
         raise ValueError("Berkas PNG terlalu kecil atau kosong.")
     if raw_bytes[:8] != b"\x89PNG\r\n\x1a\n":
@@ -561,7 +615,15 @@ def decode_png_rgb(raw_bytes: bytes) -> tuple[int, int, bytes]:
         prev_row = bytes(dst)
 
     if channels == 3:
-        return width, height, bytes(unfiltered)
+        return width, height, bytes(unfiltered), None
+
+    if preserve_alpha:
+        from PIL import Image
+        rgba = Image.frombytes("RGBA", (width, height), bytes(unfiltered))
+        alpha = rgba.getchannel("A")
+        if alpha.getextrema() != (255, 255):
+            return width, height, rgba.convert("RGB").tobytes(), alpha.tobytes()
+        return width, height, rgba.convert("RGB").tobytes(), None
 
     # Alpha-composite RGBA onto crisp white background
     rgb = bytearray(width * height * 3)
@@ -581,7 +643,7 @@ def decode_png_rgb(raw_bytes: bytes) -> tuple[int, int, bytes]:
             rgb[out_i] = (r * a + 255 * inv + 127) // 255
             rgb[out_i + 1] = (g * a + 255 * inv + 127) // 255
             rgb[out_i + 2] = (b * a + 255 * inv + 127) // 255
-    return width, height, bytes(rgb)
+    return width, height, bytes(rgb), None
 
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
@@ -627,6 +689,32 @@ def encode_png_rgb(
     parts.append(_png_chunk(b"IDAT", compressed))
     parts.append(_png_chunk(b"IEND", b""))
     return b"".join(parts)
+
+
+def normalize_catalog_photo(data_url: str) -> bytes:
+    """Make a bounded, metadata-free PNG while retaining product transparency."""
+    from io import BytesIO
+    from PIL import Image, ImageOps
+
+    formats = {"data:image/png;base64": "PNG", "data:image/jpeg;base64": "JPEG", "data:image/webp;base64": "WEBP"}
+    try:
+        mime, encoded = data_url.split(",", 1)
+        raw = base64.b64decode(encoded, validate=True)
+        with Image.open(BytesIO(raw), formats=list(formats.values())) as source:
+            if source.format != formats.get(mime) or source.width * source.height > 16_000_000 or getattr(source, "n_frames", 1) != 1:
+                raise ValueError
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+            rgba = image.convert("RGBA")
+            if rgba.getchannel("A").getextrema() != (255, 255):
+                result = BytesIO()
+                Image.frombytes("RGBA", rgba.size, rgba.tobytes()).save(result, format="PNG")
+                return result.getvalue()
+            rgb = Image.new("RGB", rgba.size, "white")
+            rgb.paste(rgba, mask=rgba.getchannel("A"))
+            return encode_png_rgb(rgb.width, rgb.height, rgb.tobytes())
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise DomainError(422, "invalid_catalog_photo", "Foto katalog harus berupa gambar PNG, JPEG, atau WebP statis hingga 16 megapiksel.") from None
 
 
 def load_and_verify_asset(
@@ -693,7 +781,7 @@ def load_and_verify_asset(
         digest = hashlib.sha256(raw_bytes).hexdigest()
         if asset_record.get("sha256") and digest != asset_record["sha256"]:
             raise ValueError("Berkas berbeda dari aset contoh yang terverifikasi.")
-        width, height, rgb_bytes = decode_png_rgb(raw_bytes)
+        width, height, rgb_bytes, alpha_bytes = _decode_png(raw_bytes, preserve_alpha=True)
     except (OSError, ValueError, struct.error, zlib.error) as exc:
         raise DomainError(
             503,
@@ -715,7 +803,99 @@ def load_and_verify_asset(
         width=width,
         height=height,
         rgb_bytes=rgb_bytes,
+        alpha_bytes=alpha_bytes,
     )
+
+
+_FONT_CANDIDATES_REGULAR = (
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+_FONT_CANDIDATES_BOLD = (
+    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+)
+
+
+@lru_cache(maxsize=64)
+def _load_poster_font(size: int, bold: bool = False) -> Any:
+    from PIL import ImageFont
+
+    candidates = _FONT_CANDIDATES_BOLD if bold else _FONT_CANDIDATES_REGULAR
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                return ImageFont.truetype(path, size=size)
+            except OSError:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _text_width_px(text: str, font: Any) -> float:
+    if hasattr(font, "getlength"):
+        return float(font.getlength(text)) * 1.06
+    bbox = font.getbbox(text)
+    return float(bbox[2] - bbox[0]) * 1.06
+
+
+def _wrap_text_px(text: str, *, max_width_px: int, font: Any) -> list[str]:
+    clean = " ".join(_strip_ctrl(text).split())
+    if not clean:
+        return []
+    lines: list[str] = []
+    cur = ""
+    for word in clean.split(" "):
+        if not cur:
+            candidate = word
+        else:
+            candidate = f"{cur} {word}"
+        if _text_width_px(candidate, font) <= max_width_px:
+            cur = candidate
+            continue
+        if cur:
+            lines.append(cur)
+            cur = ""
+        # Break oversized single word only when it exceeds max_width_px alone
+        while _text_width_px(word, font) > max_width_px and len(word) > 1:
+            cut = max(1, len(word) - 1)
+            while cut > 1 and _text_width_px(word[:cut] + "-", font) > max_width_px:
+                cut -= 1
+            lines.append(word[:cut] + "-")
+            word = word[cut:]
+        cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _fit_text_block(
+    text: str,
+    *,
+    max_width_px: int,
+    base_font_size: int,
+    min_font_size: int,
+    max_lines: int,
+    bold: bool = False,
+) -> tuple[list[str], int]:
+    """Wrap text into <= max_lines, stepping font size down before truncating."""
+    clean = " ".join(_strip_ctrl(text).split())
+    if not clean:
+        return [], base_font_size
+    for size in range(base_font_size, min_font_size - 1, -1):
+        font = _load_poster_font(size, bold=bold)
+        lines = _wrap_text_px(clean, max_width_px=max_width_px, font=font)
+        if len(lines) <= max_lines:
+            return lines, size
+    font = _load_poster_font(min_font_size, bold=bold)
+    lines = _wrap_text_px(clean, max_width_px=max_width_px, font=font)
+    return lines[:max_lines], min_font_size
 
 
 def _wrap_text(text: str, max_chars: int, max_lines: int) -> list[str]:
@@ -788,6 +968,75 @@ def _stroke_rect(
     _fill_rect(buf, w, h, x0 + rw - thickness, y0, thickness, rh, rgb)
 
 
+def _draw_text_pil(
+    buf: bytearray,
+    w: int,
+    h: int,
+    x: int,
+    y: int,
+    text: str,
+    font_size: int,
+    rgb: tuple[int, int, int],
+    *,
+    bold: bool = False,
+) -> None:
+    """Render crisp Unicode text directly into an RGB byte buffer via Pillow FreeType."""
+    clean = _strip_ctrl(text)
+    if not clean:
+        return
+    from PIL import Image, ImageDraw
+
+    img = Image.frombytes("RGB", (w, h), bytes(buf))
+    draw = ImageDraw.Draw(img)
+    draw.text((x, y), clean, fill=rgb, font=_load_poster_font(font_size, bold=bold))
+    buf[:] = img.tobytes()
+
+
+def _layer_text_bitmap(
+    buf: bytearray,
+    draft: dict[str, Any],
+    name: str,
+    x: int,
+    y: int,
+    lines: list[str],
+    font_size: int,
+    line_height: int,
+    rgb: tuple[int, int, int],
+    *,
+    bold: bool = False,
+) -> None:
+    """Render crisp Unicode text layer supporting independent position & scale without edge halos."""
+    if not lines:
+        return
+    layout = (draft.get("layer_layout") or {}).get(name)
+    if not layout:
+        for idx, line in enumerate(lines):
+            _draw_text_pil(buf, 640, 800, x, y + idx * line_height, line, font_size, rgb, bold=bold)
+        return
+    from PIL import Image, ImageDraw
+
+    alpha = Image.new("L", (640, 800), 0)
+    draw = ImageDraw.Draw(alpha)
+    font = _load_poster_font(font_size, bold=bold)
+    for idx, line in enumerate(lines):
+        draw.text((x, y + idx * line_height), _strip_ctrl(line), fill=255, font=font)
+    bounds = alpha.getbbox()
+    if not bounds:
+        return
+    alpha = alpha.crop(bounds)
+    scale = layout["scale"] / 100
+    size = (max(1, round(alpha.width * scale)), max(1, round(alpha.height * scale)))
+    alpha = alpha.resize(size, Image.Resampling.BILINEAR)
+    target = (
+        round(layout["x"] * 6.4 + (bounds[0] - x) * scale),
+        round(layout["y"] * 8 + (bounds[1] - y) * scale),
+    )
+    canvas = Image.frombytes("RGB", (640, 800), bytes(buf))
+    solid = Image.new("RGB", size, rgb)
+    canvas.paste(solid, target, alpha)
+    buf[:] = canvas.tobytes()
+
+
 def _draw_text_rgb(
     buf: bytearray,
     w: int,
@@ -856,46 +1105,179 @@ def _blit_scaled_rgb(
             dst[d_off : d_off + 3] = src_rgb[s_off : s_off + 3]
 
 
-def render_poster_svg(draft: dict[str, Any], loaded_asset: LoadedAsset, workspace_name: str) -> bytes:
+def automatic_poster_direction(asset: LoadedAsset, *, has_price: bool, has_cta: bool) -> str:
+    """Derive a muted backdrop palette from the snapshot without transmitting it."""
+    import colorsys
+    from collections import Counter
+    from PIL import Image
+
+    image = Image.frombytes("RGB", (asset.width, asset.height), asset.rgb_bytes)
+    if asset.alpha_bytes is not None:
+        image.putalpha(Image.frombytes("L", (asset.width, asset.height), asset.alpha_bytes))
+        surface = Image.new("RGB", image.size, "white")
+        surface.paste(image, mask=image.getchannel("A"))
+        image = surface
+    sample = image.resize((24, 24), Image.Resampling.BOX)
+    hues: Counter[int] = Counter()
+    for red, green, blue in sample.get_flattened_data():
+        hue, saturation, brightness = colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)
+        if saturation >= 0.28 and 0.18 <= brightness <= 0.95:
+            hues[int(hue * 12) % 12] += 1
+    dominant, count = max(hues.items(), key=lambda item: (item[1], -item[0]), default=(0, 0))
+    if count >= 24:
+        opposite = ((dominant + 0.5) / 12 + 0.5) % 1
+        red, green, blue = (round(value * 255) for value in colorsys.hsv_to_rgb(opposite, 0.20, 0.86))
+        palette = f"Use a muted complementary palette around #{red:02X}{green:02X}{blue:02X}"
+    else:
+        palette = "Use a neutral ivory and soft stone palette"
+    composition = "Keep the lower edge calm for a separate offer and call-to-action" if has_price or has_cta else "Use soft falloff and a subtle surface for a product showcase"
+    return f"{palette}. {composition}. Keep the center clear for the original product photo."
+
+
+def _poster_photo_box(draft: dict[str, Any], asset: LoadedAsset, x: int, y: int, w: int, h: int) -> tuple[int, int, int, int]:
+    layout = draft.get("photo_layout") or {"position": "center", "scale": 100}
+    scale = min(w / asset.width, h / asset.height) * layout["scale"] / 100
+    width = max(1, round(asset.width * scale))
+    height = max(1, round(asset.height * scale))
+    if layout["position"] == "free":
+        offset_x = round((w - width) * layout["x"] / 100)
+        offset_y = round((h - height) * layout["y"] / 100)
+    else:
+        offset_x = {"left": 0, "center": (w - width) // 2, "right": w - width}[layout["position"]]
+        offset_y = (h - height) // 2
+    return x + offset_x, y + offset_y, width, height
+
+
+def _layer_svg(draft: dict[str, Any], name: str, x: int, y: int, markup: str) -> str:
+    layout = (draft.get("layer_layout") or {}).get(name)
+    if not layout:
+        return markup
+    target_x, target_y = layout["x"] * 6.4, layout["y"] * 8
+    scale = layout["scale"] / 100
+    return f'<g transform="translate({target_x:g} {target_y:g}) scale({scale:g}) translate({-x} {-y})">{markup}</g>'
+
+
+def _layer_bitmap(buf: bytearray, draft: dict[str, Any], name: str, x: int, y: int, painter: Any,
+                  opaque_bounds: tuple[int, int, int, int] | None = None) -> None:
+    """Render a movable opaque layer on a mask, retaining exact default output."""
+    layout = (draft.get("layer_layout") or {}).get(name)
+    if not layout:
+        painter(buf)
+        return
+    from PIL import Image, ImageChops
+
+    source = bytearray(640 * 800 * 3)
+    painter(source)
+    layer = Image.frombytes("RGB", (640, 800), bytes(source))
+    red, green, blue = layer.split()
+    mask = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
+    if opaque_bounds:
+        from PIL import ImageDraw
+        ImageDraw.Draw(mask).rectangle(opaque_bounds, fill=255)
+    bounds = mask.getbbox()
+    if not bounds:
+        return
+    layer, mask = layer.crop(bounds), mask.crop(bounds)
+    scale = layout["scale"] / 100
+    size = (max(1, round(layer.width * scale)), max(1, round(layer.height * scale)))
+    layer = layer.resize(size, Image.Resampling.NEAREST)
+    mask = mask.resize(size, Image.Resampling.NEAREST)
+    target = (round(layout["x"] * 6.4 + (bounds[0] - x) * scale),
+              round(layout["y"] * 8 + (bounds[1] - y) * scale))
+    image = Image.frombytes("RGB", (640, 800), bytes(buf))
+    image.paste(layer, target, mask)
+    buf[:] = image.tobytes()
+
+
+def render_poster_svg(draft: dict[str, Any], loaded_asset: LoadedAsset, workspace_name: str, *, background: LoadedAsset | None = None) -> bytes:
     """Render deterministic SVG poster embedding the verified asset and draft revision metadata."""
     version = int(draft["version"])
     rev_hash = str(draft["revision_hash"])
     short_hash = rev_hash[:12]
     b64_png = base64.b64encode(loaded_asset.raw_bytes).decode("ascii")
+    photo_x, photo_y, photo_w, photo_h = (
+        _poster_photo_box(draft, loaded_asset, 56, 278, 528, 236)
+        if draft.get("photo_layout") or (draft.get("layer_layout") or {}).get("photo") else (56, 278, 528, 236)
+    )
 
-    title_lines = _wrap_text(draft["title"], max_chars=28, max_lines=2)
-    headline_lines = _wrap_text(draft["headline"], max_chars=34, max_lines=2)
-    caption_lines = _wrap_text(draft.get("caption") or "Draft promo siap ditinjau sebelum publikasi manual.", max_chars=48, max_lines=4)
+    backdrop = ""
+    if background:
+        encoded = base64.b64encode(background.raw_bytes).decode("ascii")
+        backdrop = f'<image x="42" y="268" width="556" height="256" preserveAspectRatio="xMidYMid slice" href="data:image/png;base64,{encoded}"/>'
+        backdrop = _layer_svg(draft, "background", 42, 268, backdrop)
+
+    ws_lines, ws_size = _fit_text_block(workspace_name, max_width_px=422, base_font_size=18, min_font_size=12, max_lines=1, bold=True)
+    ws_text = ws_lines[0] if ws_lines else ""
+    title_lines, title_size = _fit_text_block(draft["title"], max_width_px=560, base_font_size=28, min_font_size=16, max_lines=2, bold=True)
+    title_step = round(title_size * 1.24)
+    headline_lines, headline_size = _fit_text_block(draft["headline"], max_width_px=560, base_font_size=18, min_font_size=12, max_lines=2, bold=True)
+    headline_step = round(headline_size * 1.3)
+    caption_lines, caption_size = _fit_text_block(
+        draft.get("caption") or "Draft promo siap ditinjau sebelum publikasi manual.",
+        max_width_px=560,
+        base_font_size=15,
+        min_font_size=11,
+        max_lines=4,
+        bold=False,
+    )
+    caption_step = round(caption_size * 1.38)
     price_label = (draft.get("price_label") or "").strip()
     cta_text = (draft.get("cta_text") or "").strip()
 
     title_tspans = "".join(
-        f'<tspan x="40" dy="{"0" if idx == 0 else "34"}">{_xml_text(line)}</tspan>'
+        f'<tspan x="40" dy="{"0" if idx == 0 else title_step}">{_xml_text(line)}</tspan>'
         for idx, line in enumerate(title_lines)
     )
     headline_tspans = "".join(
-        f'<tspan x="40" dy="{"0" if idx == 0 else "24"}">{_xml_text(line)}</tspan>'
+        f'<tspan x="40" dy="{"0" if idx == 0 else headline_step}">{_xml_text(line)}</tspan>'
         for idx, line in enumerate(headline_lines)
     )
     caption_tspans = "".join(
-        f'<tspan x="40" dy="{"0" if idx == 0 else "22"}">{_xml_text(line)}</tspan>'
+        f'<tspan x="40" dy="{"0" if idx == 0 else caption_step}">{_xml_text(line)}</tspan>'
         for idx, line in enumerate(caption_lines)
     )
 
     price_block = ""
     if price_label:
+        price_lines, price_size = _fit_text_block(price_label, max_width_px=220, base_font_size=20, min_font_size=11, max_lines=2, bold=True)
+        if len(price_lines) > 1 and price_size > 14:
+            price_size = 14
+        price_step = round(price_size * 1.15)
+        price_y = 562 if len(price_lines) == 1 else 553
+        price_tspans = "".join(
+            f'<tspan x="56" dy="{"0" if idx == 0 else price_step}">{_xml_text(line)}</tspan>'
+            for idx, line in enumerate(price_lines)
+        )
         price_block = (
-            '<rect x="40" y="544" width="248" height="44" rx="10" fill="#EFF6FF" stroke="#BFDBFE"/>'
-            f'<text x="56" y="572" font-family="system-ui, sans-serif" font-size="20" font-weight="700" fill="#142B52">{_xml_text(price_label)}</text>'
+            '<rect x="40" y="536" width="248" height="44" rx="10" fill="#EFF6FF" stroke="#BFDBFE"/>'
+            f'<text x="56" y="{price_y}" font-family="system-ui, sans-serif" font-size="{price_size}" font-weight="700" fill="#142B52">{price_tspans}</text>'
         )
     cta_block = ""
     if cta_text:
         cta_x = 304 if price_label else 40
         cta_w = 296 if price_label else 560
-        cta_block = (
-            f'<rect x="{cta_x}" y="544" width="{cta_w}" height="44" rx="10" fill="#2563EB"/>'
-            f'<text x="{cta_x + 18}" y="572" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#FFFFFF">{_xml_text(cta_text)}</text>'
+        cta_lines, cta_size = _fit_text_block(cta_text, max_width_px=cta_w - 32, base_font_size=16, min_font_size=11, max_lines=2, bold=True)
+        if len(cta_lines) > 1 and cta_size > 14:
+            cta_size = 14
+        cta_step = round(cta_size * 1.15)
+        cta_y = 562 if len(cta_lines) == 1 else 553
+        cta_tspans = "".join(
+            f'<tspan x="{cta_x + 16}" dy="{"0" if idx == 0 else cta_step}">{_xml_text(line)}</tspan>'
+            for idx, line in enumerate(cta_lines)
         )
+        cta_block = (
+            f'<rect x="{cta_x}" y="536" width="{cta_w}" height="44" rx="10" fill="#2563EB"/>'
+            f'<text x="{cta_x + 16}" y="{cta_y}" font-family="system-ui, sans-serif" font-size="{cta_size}" font-weight="700" fill="#FFFFFF">{cta_tspans}</text>'
+        )
+    attr_lines, attr_size = _fit_text_block(
+        f"Atribusi: {loaded_asset.attribution_text}",
+        max_width_px=560,
+        base_font_size=11,
+        min_font_size=9,
+        max_lines=1,
+        bold=False,
+    )
+    attr_text = attr_lines[0] if attr_lines else ""
 
     svg = f"""<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="800" viewBox="0 0 640 800" role="img" aria-label="{_xml_text(draft['title'])}">
@@ -915,28 +1297,29 @@ def render_poster_svg(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
   <rect x="20" y="20" width="600" height="760" rx="16" fill="#FFFFFF" stroke="#E2E6EC" stroke-width="2"/>
   <rect x="20" y="20" width="600" height="76" rx="16" fill="#142B52"/>
   <rect x="20" y="72" width="600" height="24" fill="#142B52"/>
-  <text x="40" y="54" font-family="system-ui, sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">{_xml_text(workspace_name[:34])}</text>
-  <text x="40" y="78" font-family="system-ui, sans-serif" font-size="12" fill="#BFDBFE">MarketStudio Creative Studio · Status: DRAFT (Tidak Publish)</text>
+  <text x="40" y="54" font-family="system-ui, sans-serif" font-size="{ws_size}" font-weight="700" fill="#FFFFFF">{_xml_text(ws_text)}</text>
+  <text x="40" y="78" font-family="system-ui, sans-serif" font-size="11.5" fill="#BFDBFE">MarketStudio Creative Studio · DRAFT (Tidak Publish)</text>
   <rect x="478" y="38" width="122" height="32" rx="16" fill="#2563EB"/>
   <text x="539" y="59" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">DRAFT v{version}</text>
-  <text x="40" y="138" font-family="system-ui, sans-serif" font-size="28" font-weight="800" fill="#142B52">{title_tspans}</text>
-  <text x="40" y="212" font-family="system-ui, sans-serif" font-size="18" font-weight="600" fill="#2563EB">{headline_tspans}</text>
   <rect x="40" y="266" width="560" height="260" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
-  <image x="56" y="278" width="528" height="236" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{b64_png}"/>
-  {price_block}
-  {cta_block}
-  <text x="40" y="622" font-family="system-ui, sans-serif" font-size="15" fill="#172033">{caption_tspans}</text>
+  {backdrop + chr(10) + "  " if backdrop else ""}{_layer_svg(draft, 'photo', photo_x, photo_y, f'<image x="{photo_x}" y="{photo_y}" width="{photo_w}" height="{photo_h}" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{b64_png}"/>')}
+  {_layer_svg(draft, 'title', 40, 118, f'<text x="40" y="138" font-family="system-ui, sans-serif" font-size="{title_size}" font-weight="800" fill="#142B52">{title_tspans}</text>')}
+  {_layer_svg(draft, 'headline', 40, 192, f'<text x="40" y="212" font-family="system-ui, sans-serif" font-size="{headline_size}" font-weight="600" fill="#2563EB">{headline_tspans}</text>')}
+  {_layer_svg(draft, 'price', 40, 536, price_block)}
+  {_layer_svg(draft, 'cta', 304 if price_label else 40, 536, cta_block)}
+  {_layer_svg(draft, 'caption', 40, 602, f'<text x="40" y="622" font-family="system-ui, sans-serif" font-size="{caption_size}" fill="#172033">{caption_tspans}</text>')}
   <rect x="20" y="704" width="600" height="76" rx="16" fill="#F1F5F9"/>
   <rect x="20" y="704" width="600" height="20" fill="#F1F5F9"/>
   <line x1="20" y1="704" x2="620" y2="704" stroke="#E2E6EC" stroke-width="1.5"/>
   <text x="40" y="730" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#142B52">Sumber Aset: {_xml_text(loaded_asset.asset_source)} · Lisensi: {_xml_text(loaded_asset.asset_license)} ({_xml_text(loaded_asset.license_status)})</text>
-  <text x="40" y="750" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">Atribusi: {_xml_text(loaded_asset.attribution_text)}</text>
+  <text x="40" y="750" font-family="system-ui, sans-serif" font-size="{attr_size}" fill="#475569">{_xml_text(attr_text)}</text>
   <text x="40" y="768" font-family="ui-monospace, monospace" font-size="11" fill="#526077">Draft {_xml_text(draft['draft_id'])} · v{version} · rev {short_hash} · status=draft (no publish)</text>
+
 </svg>"""
     return svg.encode("utf-8")
 
 
-def render_poster_png(draft: dict[str, Any], loaded_asset: LoadedAsset, workspace_name: str) -> bytes:
+def render_poster_png(draft: dict[str, Any], loaded_asset: LoadedAsset, workspace_name: str, *, background: LoadedAsset | None = None) -> bytes:
     """Render deterministic 640x800 PNG poster with verified asset image and tEXt provenance."""
     w, h = 640, 800
     buf = bytearray(bytes((247, 248, 250)) * (w * h))
@@ -949,89 +1332,136 @@ def render_poster_png(draft: dict[str, Any], loaded_asset: LoadedAsset, workspac
     # Version badge in header
     version = int(draft["version"])
     rev_hash = str(draft["revision_hash"])
-    _fill_rect(buf, w, h, 470, 38, 130, 34, (37, 99, 235))
-    _draw_text_rgb(buf, w, h, 484, 48, f"DRAFT v{version}", 2, (255, 255, 255))
+    _fill_rect(buf, w, h, 478, 38, 122, 32, (37, 99, 235))
+    _draw_text_pil(buf, w, h, 509, 46, f"DRAFT v{version}", 13, (255, 255, 255), bold=True)
 
-    # Header workspace title & draft-only subtitle
-    _draw_text_rgb(buf, w, h, 40, 38, workspace_name[:30], 2, (255, 255, 255))
-    _draw_text_rgb(buf, w, h, 40, 64, "MarketStudio Creative Studio | DRAFT ONLY (No Publish)", 1, (191, 219, 254))
+    # Header workspace title & draft-only subtitle (aligned wrap parity with SVG)
+    ws_lines, ws_size = _fit_text_block(workspace_name, max_width_px=422, base_font_size=18, min_font_size=12, max_lines=1, bold=True)
+    if ws_lines:
+        _draw_text_pil(buf, w, h, 40, 34, ws_lines[0], ws_size, (255, 255, 255), bold=True)
+    _draw_text_pil(buf, w, h, 40, 62, "MarketStudio Creative Studio · DRAFT (Tidak Publish)", 11, (191, 219, 254))
 
-    # Title & headline
-    title_lines = _wrap_text(draft["title"], max_chars=28, max_lines=2)
-    for idx, line in enumerate(title_lines):
-        _draw_text_rgb(buf, w, h, 40, 118 + idx * 28, line, 3, (20, 43, 82))
-
-    headline_lines = _wrap_text(draft["headline"], max_chars=44, max_lines=2)
-    for idx, line in enumerate(headline_lines):
-        _draw_text_rgb(buf, w, h, 40, 192 + idx * 22, line, 2, (37, 99, 235))
+    # Title & headline (same _fit_text_block wrapping as SVG)
+    title_lines, title_size = _fit_text_block(draft["title"], max_width_px=560, base_font_size=28, min_font_size=16, max_lines=2, bold=True)
+    title_step = round(title_size * 1.24)
+    headline_lines, headline_size = _fit_text_block(draft["headline"], max_width_px=560, base_font_size=18, min_font_size=12, max_lines=2, bold=True)
+    headline_step = round(headline_size * 1.3)
 
     # Image frame & composited verified RGB asset
     _fill_rect(buf, w, h, 40, 258, 560, 260, (248, 250, 252))
     _stroke_rect(buf, w, h, 40, 258, 560, 260, 2, (203, 213, 225))
-    scale = min(536 / max(1, loaded_asset.width), 236 / max(1, loaded_asset.height))
-    draw_w = max(1, int(round(loaded_asset.width * scale)))
-    draw_h = max(1, int(round(loaded_asset.height * scale)))
-    draw_x = 40 + (560 - draw_w) // 2
-    draw_y = 258 + (260 - draw_h) // 2
-    _blit_scaled_rgb(
-        buf,
-        w,
-        h,
-        draw_x,
-        draw_y,
-        draw_w,
-        draw_h,
-        loaded_asset.rgb_bytes,
-        loaded_asset.width,
-        loaded_asset.height,
-    )
+    if background:
+        from PIL import Image, ImageOps
 
-    # Price badge and CTA pill
+        backdrop = Image.frombytes("RGB", (background.width, background.height), background.rgb_bytes)
+        cropped = ImageOps.fit(backdrop, (556, 256), Image.Resampling.LANCZOS)
+        _layer_bitmap(buf, draft, "background", 42, 260,
+                      lambda target: _blit_scaled_rgb(target, w, h, 42, 260, 556, 256, cropped.tobytes(), 556, 256),
+                      (42, 260, 597, 515))
+    photo_frame = (56, 278, 528, 236) if (draft.get("layer_layout") or {}).get("photo") else (52, 270, 536, 236)
+    draw_x, draw_y, draw_w, draw_h = _poster_photo_box(draft, loaded_asset, *photo_frame)
+    if loaded_asset.alpha_bytes is not None:
+        from PIL import Image
+        layout = (draft.get("layer_layout") or {}).get("photo")
+        if layout:
+            scale = layout["scale"] / 100
+            draw_x, draw_y = round(layout["x"] * 6.4), round(layout["y"] * 8)
+            draw_w, draw_h = max(1, round(draw_w * scale)), max(1, round(draw_h * scale))
+        product = Image.frombytes("RGB", (loaded_asset.width, loaded_asset.height), loaded_asset.rgb_bytes)
+        alpha = Image.frombytes("L", (loaded_asset.width, loaded_asset.height), loaded_asset.alpha_bytes)
+        product = product.resize((draw_w, draw_h), Image.Resampling.NEAREST)
+        alpha = alpha.resize((draw_w, draw_h), Image.Resampling.NEAREST)
+        canvas = Image.frombytes("RGB", (w, h), bytes(buf))
+        canvas.paste(product, (draw_x, draw_y), alpha)
+        buf[:] = canvas.tobytes()
+    else:
+        _layer_bitmap(buf, draft, "photo", draw_x, draw_y,
+                      lambda target: _blit_scaled_rgb(target, w, h, draw_x, draw_y, draw_w, draw_h,
+                                                      loaded_asset.rgb_bytes, loaded_asset.width, loaded_asset.height),
+                      (draw_x, draw_y, draw_x + draw_w - 1, draw_y + draw_h - 1))
+
+    # Price badge and CTA pill (same _fit_text_block wrapping & Unicode rendering as SVG)
     price_label = (draft.get("price_label") or "").strip()
     cta_text = (draft.get("cta_text") or "").strip()
     if price_label:
-        _fill_rect(buf, w, h, 40, 536, 250, 44, (239, 246, 255))
-        _stroke_rect(buf, w, h, 40, 536, 250, 44, 1, (191, 219, 254))
-        _draw_text_rgb(buf, w, h, 54, 551, price_label[:18], 2, (20, 43, 82))
+        price_lines, price_size = _fit_text_block(price_label, max_width_px=220, base_font_size=20, min_font_size=11, max_lines=2, bold=True)
+        if len(price_lines) > 1 and price_size > 14:
+            price_size = 14
+        price_step = round(price_size * 1.15)
+        price_top = 546 if len(price_lines) == 1 else 540
+        def draw_price(target: bytearray) -> None:
+            _fill_rect(target, w, h, 40, 536, 248, 44, (239, 246, 255))
+            _stroke_rect(target, w, h, 40, 536, 248, 44, 1, (191, 219, 254))
+            for idx, line in enumerate(price_lines):
+                _draw_text_pil(target, w, h, 56, price_top + idx * price_step, line, price_size, (20, 43, 82), bold=True)
     if cta_text:
         cta_x = 304 if price_label else 40
         cta_w = 296 if price_label else 560
-        _fill_rect(buf, w, h, cta_x, 536, cta_w, 44, (37, 99, 235))
-        _draw_text_rgb(buf, w, h, cta_x + 16, 551, cta_text[:22], 2, (255, 255, 255))
+        cta_lines, cta_size = _fit_text_block(cta_text, max_width_px=cta_w - 32, base_font_size=16, min_font_size=11, max_lines=2, bold=True)
+        if len(cta_lines) > 1 and cta_size > 14:
+            cta_size = 14
+        cta_step = round(cta_size * 1.15)
+        cta_top = 548 if len(cta_lines) == 1 else 540
+        def draw_cta(target: bytearray) -> None:
+            _fill_rect(target, w, h, cta_x, 536, cta_w, 44, (37, 99, 235))
+            for idx, line in enumerate(cta_lines):
+                _draw_text_pil(target, w, h, cta_x + 16, cta_top + idx * cta_step, line, cta_size, (255, 255, 255), bold=True)
 
-    # Caption lines
-    caption_lines = _wrap_text(
+    # Caption lines (same _fit_text_block wrapping as SVG)
+    caption_lines, caption_size = _fit_text_block(
         draft.get("caption") or "Draft promo siap ditinjau sebelum publikasi manual.",
-        max_chars=44,
+        max_width_px=560,
+        base_font_size=15,
+        min_font_size=11,
         max_lines=4,
+        bold=False,
     )
-    for idx, line in enumerate(caption_lines):
-        _draw_text_rgb(buf, w, h, 40, 602 + idx * 22, line, 2, (23, 32, 51))
+    caption_step = round(caption_size * 1.38)
+
+    # Editable text remains above the image and background at any position.
+    _layer_text_bitmap(buf, draft, "title", 40, 114, title_lines, title_size, title_step, (20, 43, 82), bold=True)
+    _layer_text_bitmap(buf, draft, "headline", 40, 190, headline_lines, headline_size, headline_step, (37, 99, 235), bold=True)
+    if price_label:
+        _layer_bitmap(buf, draft, "price", 40, 536, draw_price, (40, 536, 287, 579))
+    if cta_text:
+        _layer_bitmap(buf, draft, "cta", cta_x, 536, draw_cta, (cta_x, 536, cta_x + cta_w - 1, 579))
+    _layer_text_bitmap(buf, draft, "caption", 40, 600, caption_lines, caption_size, caption_step, (23, 32, 51), bold=False)
 
     # Footer with asset attribution & draft version lock info
+    attr_lines, attr_size = _fit_text_block(
+        f"Atribusi: {loaded_asset.attribution_text}",
+        max_width_px=560,
+        base_font_size=11,
+        min_font_size=9,
+        max_lines=1,
+        bold=False,
+    )
     _fill_rect(buf, w, h, 20, 704, 600, 76, (241, 245, 249))
     _fill_rect(buf, w, h, 20, 704, 600, 2, (226, 230, 236))
-    _draw_text_rgb(
+    _draw_text_pil(
         buf,
         w,
         h,
         40,
-        718,
-        f"Sumber: {loaded_asset.asset_source} | Lisensi: {loaded_asset.asset_license} ({loaded_asset.license_status})",
-        1,
+        716,
+        f"Sumber Aset: {loaded_asset.asset_source} · Lisensi: {loaded_asset.asset_license} ({loaded_asset.license_status})",
+        11,
         (20, 43, 82),
+        bold=True,
     )
-    _draw_text_rgb(buf, w, h, 40, 738, f"Atribusi: {loaded_asset.attribution_text[:72]}", 1, (71, 85, 105))
-    _draw_text_rgb(
+    if attr_lines:
+        _draw_text_pil(buf, w, h, 40, 736, attr_lines[0], attr_size, (71, 85, 105))
+    _draw_text_pil(
         buf,
         w,
         h,
         40,
-        756,
-        f"Draft {draft['draft_id']} | v{version} | rev {rev_hash[:12]} | status=draft (no publish)",
-        1,
+        754,
+        f"Draft {draft['draft_id']} · v{version} · rev {rev_hash[:12]} · status=draft (no publish)",
+        10,
         (82, 96, 119),
     )
+
 
     text_chunks = {
         "Title": str(draft["title"]),
@@ -1054,15 +1484,17 @@ def render_poster_artifact(
     loaded_asset: LoadedAsset,
     workspace_name: str,
     fmt: str,
+    *,
+    background: LoadedAsset | None = None,
 ) -> tuple[bytes, str, str, str]:
     """Render poster bytes in requested format ('svg' or 'png') and compute SHA-256."""
     norm_fmt = fmt.lower().strip()
     if norm_fmt == "svg":
-        content = render_poster_svg(draft, loaded_asset, workspace_name)
+        content = render_poster_svg(draft, loaded_asset, workspace_name, background=background)
         content_type = "image/svg+xml; charset=utf-8"
         ext = "svg"
     elif norm_fmt == "png":
-        content = render_poster_png(draft, loaded_asset, workspace_name)
+        content = render_poster_png(draft, loaded_asset, workspace_name, background=background)
         content_type = "image/png"
         ext = "png"
     else:

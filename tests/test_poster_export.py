@@ -19,6 +19,46 @@ from app.db import db_transaction
 from app.server import create_server
 
 
+class TransparentProductTest(unittest.TestCase):
+    def test_snapshot_and_both_formats_keep_transparency(self):
+        from io import BytesIO
+        from PIL import Image
+        from app.creative import LoadedAsset, encode_png_rgb, load_and_verify_asset, normalize_catalog_photo, render_poster_png, render_poster_svg
+
+        image = Image.new("RGBA", (4, 4), (0, 0, 0, 0))
+        image.putpixel((1, 1), (255, 0, 0, 128))
+        image.putpixel((2, 2), (255, 0, 0, 255))
+        raw = BytesIO()
+        exif = Image.Exif()
+        exif[0x013B] = "private-test-author"
+        image.save(raw, format="PNG", icc_profile=b"private-test-profile", exif=exif)
+        snapshot = normalize_catalog_photo("data:image/png;base64," + base64.b64encode(raw.getvalue()).decode())
+        with Image.open(BytesIO(snapshot)) as normalized:
+            self.assertNotIn("icc_profile", normalized.info)
+            self.assertEqual(len(normalized.getexif()), 0)
+        record = {"asset_id": "photo_test", "title": "Foto", "asset_source": "catalog_photo",
+                  "asset_license": "workspace_owned", "license_status": "verified",
+                  "attribution_text": "Foto sendiri", "png": snapshot}
+        asset = load_and_verify_asset(record, DEFAULT_ASSETS_DIR)
+        self.assertIsNotNone(asset.alpha_bytes)
+        blue = bytes((0, 0, 255)) * 16
+        background = LoadedAsset("bg", "Latar", "image/png", "ai_generated", "internal_use_only",
+                                 "verified", "Test", {}, encode_png_rgb(4, 4, blue), "test", 4, 4, blue)
+        draft = {"draft_id": "drf_test", "workspace_id": "ws_test", "title": "Poster", "headline": "Promo",
+                 "asset_id": "photo_test", "version": 1, "revision_hash": "a" * 64}
+        svg = render_poster_svg(draft, asset, "Toko", background=background)
+        self.assertIn(base64.b64encode(snapshot), svg)
+        png = render_poster_png(draft, asset, "Toko", background=background)
+        with Image.open(BytesIO(png)) as result:
+            self.assertEqual(result.getpixel((210, 278)), (0, 0, 255))
+            self.assertEqual(result.getpixel((270, 340)), (128, 0, 127))
+            self.assertEqual(result.getpixel((350, 420)), (255, 0, 0))
+        draft["layer_layout"] = {"photo": {"x": 50, "y": 10, "scale": 100}}
+        moved = render_poster_png(draft, asset, "Toko", background=background)
+        with Image.open(BytesIO(moved)) as result:
+            self.assertEqual(result.getpixel((470, 220)), (255, 0, 0))
+
+
 class PosterExportTest(unittest.TestCase):
     def setUp(self):
         temp = self.enterContext(tempfile.TemporaryDirectory())
@@ -180,3 +220,64 @@ class PosterExportTest(unittest.TestCase):
         status, _, body = self.request("GET", path, self.owner, None)
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["items"])
+
+
+class PosterLongTextAndUnicodeTest(unittest.TestCase):
+    def test_long_text_and_unicode_wrap_consistently_in_svg_and_png(self):
+        from io import BytesIO
+        from PIL import Image
+        from app.creative import (
+            DEFAULT_ASSETS_DIR,
+            _fit_text_block,
+            load_and_verify_asset,
+            render_poster_png,
+            render_poster_svg,
+        )
+
+        asset_file = DEFAULT_ASSETS_DIR / "bakso-bowl-sample.png"
+        record = {
+            "asset_id": "asset_bakso_bowl_v1",
+            "title": "Mangkuk Bakso",
+            "asset_source": "marketstudio_local_sample",
+            "asset_license": "CC0-1.0",
+            "license_status": "verified",
+            "attribution_text": "MarketStudio Synthetic Sample Asset — CC0-1.0 Public Domain",
+            "png": asset_file.read_bytes(),
+        }
+        asset = load_and_verify_asset(record, DEFAULT_ASSETS_DIR)
+        long_ws = "Warung Bakso Sapi Spesial Pak Slamet Jaya Abadi"
+        long_title = "Promo Bundling Bakso Urat Jumbo + Es Teh Manis Segar — Spesial Akhir Pekan"
+        long_headline = "Hemat 25% untuk Pemesanan Paket Keluarga & Arisan Kantor Hari Ini"
+        long_price = "Rp 1.250.000 / paket (Hemat 25%)"
+        long_cta = "Pesan Sekarang via WhatsApp Resmi"
+        long_caption = "“Cita rasa kaldu sapi asli” • Siap antar area kota — Bebas bahan pengawet & halal 100%."
+        draft = {
+            "draft_id": "drf_long",
+            "workspace_id": "ws_long",
+            "title": long_title,
+            "headline": long_headline,
+            "price_label": long_price,
+            "cta_text": long_cta,
+            "caption": long_caption,
+            "asset_id": "asset_bakso_bowl_v1",
+            "version": 3,
+            "revision_hash": "b" * 64,
+            "layer_layout": {"title": {"x": 8, "y": 15, "scale": 100}},
+        }
+
+        svg_bytes = render_poster_svg(draft, asset, long_ws)
+        png_bytes = render_poster_png(draft, asset, long_ws)
+
+        svg_root = ElementTree.fromstring(svg_bytes)
+        svg_text = " ".join("".join(el.itertext()) for el in svg_root.iter())
+        for full_value in (long_ws, long_price, long_cta):
+            self.assertIn(full_value, svg_text)
+        self.assertIn("“Cita rasa kaldu sapi asli” • Siap antar area kota —", svg_text)
+
+        title_lines, _ = _fit_text_block(long_title, max_width_px=560, base_font_size=28, min_font_size=16, max_lines=2, bold=True)
+        self.assertLessEqual(len(title_lines), 2)
+        self.assertTrue("Pekan" in " ".join(title_lines))
+
+        with Image.open(BytesIO(png_bytes)) as img:
+            self.assertEqual(img.size, (640, 800))
+            self.assertEqual(img.mode, "RGB")

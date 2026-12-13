@@ -7,14 +7,13 @@ import {
   Check,
   ExternalLink,
   Globe,
-  Monitor,
-  Moon,
+  Layers,
   Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
   Share2,
-  SlidersHorizontal,
   Sparkles,
   Store,
-  Sun,
 } from "lucide-react";
 import {
   api,
@@ -26,17 +25,20 @@ import {
 } from "./client";
 import { ActionForm, idr } from "./business-submenus";
 import { CreativeImageStudio } from "./creative-image-studio";
+import { PosterDraftLayers } from "./poster-photo-layout";
+import { PosterBackground } from "./poster-background";
 import { IntelligenceWorkspace } from "./intelligence/intelligence-workspace";
 import { HelpTip } from "./glossary";
 import { Panel } from "./panel";
-import { THEME_PRESETS, type ThemeMode, useTheme } from "./theme";
+import { SettingsHub } from "./settings/SettingsHub";
 
 export type StudioId =
   | "business"
   | "intelligence"
   | "worksheet"
   | "creative"
-  | "settings";
+  | "settings"
+  | "help";
 
 export function IntelligenceStudioView({
   submenu,
@@ -105,7 +107,16 @@ export function IntelligenceStudioView({
     if (offerings.length && !benchOfferingId) setBenchOfferingId(offerings[0].offering_id);
   }, [offerings, simOfferingId, benchOfferingId]);
 
-  const effectiveSubmenu = submenu;
+  const [calcTab, setCalcTab] = useState<"simulasi" | "benchmark">(
+    submenu === "benchmark" ? "benchmark" : "simulasi",
+  );
+  useEffect(() => {
+    if (submenu === "simulasi" || submenu === "benchmark") {
+      setCalcTab(submenu);
+    }
+  }, [submenu]);
+
+  const effectiveSubmenu = submenu === "ai-review" ? "ai-review" : calcTab;
 
   useEffect(() => {
     if (effectiveSubmenu !== "benchmark") return;
@@ -115,7 +126,7 @@ export function IntelligenceStudioView({
         setBenchSnapId((prev) => prev || res.items[0]?.snapshot_id || "");
       })
       .catch((err) => setBenchError(formatUserError(err)));
-  }, [submenu, path, token]);
+  }, [effectiveSubmenu, path, token]);
 
   async function runSimulation(e: FormEvent) {
     e.preventDefault();
@@ -165,6 +176,43 @@ export function IntelligenceStudioView({
 
   return (
     <div className="grid gap-5">
+      {effectiveSubmenu !== "ai-review" && (
+        <header className="ms-header-band">
+          <div className="ms-header-inner">
+            <div className="ms-title-row">
+              <div>
+                <h1 className="m-0">HPP &amp; BEP</h1>
+                <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
+                  Simulasikan harga jual, margin, titik impas (BEP), serta bandingkan dengan referensi harga pasar tanpa mengubah catatan penjualan aktual.
+                </p>
+              </div>
+            </div>
+            <div className="ms-tabs-row">
+              <div className="ms-tabs" role="tablist" aria-label="Analisis harga dan BEP">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveSubmenu === "simulasi"}
+                  className={`ms-tab${effectiveSubmenu === "simulasi" ? " active" : ""}`}
+                  onClick={() => setCalcTab("simulasi")}
+                >
+                  Simulasi Harga &amp; BEP
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveSubmenu === "benchmark"}
+                  className={`ms-tab${effectiveSubmenu === "benchmark" ? " active" : ""}`}
+                  onClick={() => setCalcTab("benchmark")}
+                >
+                  Pembanding Harga Pasar
+                </button>
+              </div>
+            </div>
+          </div>
+        </header>
+      )}
+
       {!aiEnabled && effectiveSubmenu === "ai-review" && (
         <p role="status" className="text-sm text-[var(--text-muted)]">AI belum tersedia pada lingkungan ini.</p>
       )}
@@ -279,7 +327,7 @@ export function IntelligenceStudioView({
           <div className="col-span-5">
             <Panel title="Bandingkan Harga Pasar">
               {!offerings.length ? (
-                <p className="text-xs text-[var(--text-muted)]">Tambahkan produk terlebih dahulu di Business Studio.</p>
+                <p className="text-xs text-[var(--text-muted)]">Tambahkan produk terlebih dahulu pada menu Produk &amp; Jasa.</p>
               ) : (
                 <form onSubmit={runBenchmark} className="grid gap-3">
                   <label>
@@ -365,14 +413,26 @@ export function CreativeStudioView({
   canWrite: boolean;
 }) {
   const path = `workspaces/${workspace.workspace_id}`;
-  const [assets, setAssets] = useState<{ asset_id: string; title: string; license_status: string; origin: string }[]>([]);
-  const [drafts, setDrafts] = useState<{ draft_id: string; title: string; headline: string; caption: string; status: string; version: number }[]>([]);
-  const [previewUrl, setPreviewUrl] = useState("");
+  const [assets, setAssets] = useState<{ asset_id: string; title: string; license_status: string; origin: string; asset_provenance?: { purpose?: string; offering_id?: string } }[]>([]);
+  const [drafts, setDrafts] = useState<{ draft_id: string; title: string; headline: string; caption: string; status: string; version: number; price_label?: string; cta_text?: string; asset_source?: string; offering_id?: string; background_asset_id?: string; photo_layout?: { position: string; scale: number; x?: number; y?: number }; layer_layout?: Partial<Record<"title" | "headline" | "caption" | "price" | "cta" | "background" | "photo", { x: number; y: number; scale: number }>> | null }[]>([]);
+  const [preview, setPreview] = useState<{
+    path: string; id: string; url: string; format: "svg" | "png"; version: number; revision: string; sha256: string; temporary?: boolean;
+  }>();
+  const [exporting, setExporting] = useState(false);
+  const activePath = useRef(path);
+  activePath.current = path;
+  const currentPreview = preview?.path === path ? preview : undefined;
   const [draftQuery, setDraftQuery] = useState("");
   const [draftFilter, setDraftFilter] = useState("draft");
   const [draftAction, setDraftAction] = useState<{ id: string; action: "edit" | "archive" | "restore" } | null>(null);
+  const draftActionRef = useRef(draftAction);
+  draftActionRef.current = draftAction;
   const activeDraft = drafts.find((draft) => draft.draft_id === draftAction?.id);
   const [copyStatus, setCopyStatus] = useState("");
+  const [toolPanelOpen, setToolPanelOpen] = useState(true);
+  const [toolTab, setToolTab] = useState<"poster" | "caption" | "aset">("poster");
+  const [posterStep, setPosterStep] = useState<1 | 2>(1);
+  const [canvasPreset, setCanvasPreset] = useState<"1:1" | "3:2" | "9:16" | "16:9">("1:1");
   const visibleDrafts = drafts.filter(({ title, headline, caption, status }) =>
     status === draftFilter && `${title} ${headline} ${caption}`.toLocaleLowerCase().includes(draftQuery.trim().toLocaleLowerCase()),
   );
@@ -406,18 +466,22 @@ export function CreativeStudioView({
     };
   }, [path, token, rev]);
 
-  async function previewDraft(draftId: string) {
+  async function previewDraft(draftId: string, format: "svg" | "png") {
     if (previewRunning.current) return;
     previewRunning.current = true;
     setPreviewBusyId(draftId);
+    setPreview(undefined);
     setError("");
     try {
-      const res = await api<{ item: { preview_data_url: string } }>(
-        `${path}/creative-drafts/${draftId}/preview`,
-        token,
-        { format: "svg" },
-      );
-      setPreviewUrl(res.item.preview_data_url);
+      const { item } = await api<{ item: {
+        preview_data_url: string;
+        preview_sha256: string;
+        draft: { version: number; revision_hash: string };
+      } }>(`${path}/creative-drafts/${draftId}/preview`, token, { format });
+      if (activePath.current === path) setPreview({
+        path, id: draftId, url: item.preview_data_url, format, version: item.draft.version,
+        revision: item.draft.revision_hash, sha256: item.preview_sha256,
+      });
     } catch (err) {
       setError(formatUserError(err));
     } finally {
@@ -426,103 +490,202 @@ export function CreativeStudioView({
     }
   }
 
-  return (
-    <div className="grid gap-5">
-      {error && <p role="alert" className="auth-alert error">{error}</p>}
+  async function previewChanges(draftId: string, version: number, changes: Record<string, unknown>) {
+    if (previewRunning.current) return;
+    const editSession = draftActionRef.current;
+    previewRunning.current = true;
+    setPreviewBusyId(draftId);
+    setError("");
+    try {
+      const { item } = await api<{ item: { preview_data_url: string; preview_sha256: string;
+        draft: { version: number; revision_hash: string } } }>(`${path}/creative-drafts/${draftId}/preview`, token,
+        { format: "png", changes: { ...changes, expected_version: version } });
+      if (activePath.current === path && draftActionRef.current === editSession && editSession?.id === draftId && editSession.action === "edit") setPreview({ path, id: draftId, url: item.preview_data_url,
+        format: "png", version: item.draft.version, revision: item.draft.revision_hash,
+        sha256: item.preview_sha256, temporary: true });
+    } catch (err) {
+      setError(formatUserError(err));
+    } finally {
+      previewRunning.current = false;
+      setPreviewBusyId("");
+    }
+  }
 
-      {submenu === "aset" ? (
-        <Panel title="Aset Visual Berlisensi">
-          {loading ? (
-            <div className="grid gap-3 sm:grid-cols-3" aria-busy="true">
-              <div className="skeleton h-24 rounded-xl" />
-              <div className="skeleton h-24 rounded-xl" />
-              <div className="skeleton h-24 rounded-xl" />
-            </div>
-          ) : error ? (
-            <div className="state-box error">
-              <p className="text-sm">{error}</p>
-              <button type="button" className="btn-secondary" onClick={() => setRev((n) => n + 1)}>
-                Coba lagi
+  async function downloadPreview() {
+    if (!currentPreview || currentPreview.temporary || exporting || previewRunning.current) return;
+    setExporting(true);
+    setError("");
+    try {
+      const headers = new Headers({ "Content-Type": "application/json" });
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+      const response = await fetch(`/api/${path}/creative-drafts/${currentPreview.id}/export`, {
+        method: "POST", headers, credentials: "same-origin", cache: "no-store",
+        body: JSON.stringify({
+          format: currentPreview.format, expected_version: currentPreview.version,
+          expected_revision_hash: currentPreview.revision, preview_sha256: currentPreview.sha256,
+        }),
+      });
+      if (!response.ok) {
+        const details = await response.json().catch(() => null);
+        throw new Error(details?.message ?? "Gagal mengekspor poster.");
+      }
+      const blob = await response.blob();
+      if (activePath.current !== path) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `poster-${currentPreview.id}-v${currentPreview.version}.${currentPreview.format}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      if (activePath.current === path) setError(formatUserError(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const aspectClass =
+    canvasPreset === "1:1"
+      ? "aspect-square max-w-[380px]"
+      : canvasPreset === "3:2"
+        ? "aspect-[3/2] max-w-[460px]"
+        : canvasPreset === "9:16"
+          ? "aspect-[9/16] max-h-[380px]"
+          : "aspect-[16/9] max-w-[480px]";
+
+  return (
+    <div className="grid gap-3 lg:h-[calc(100dvh-104px)] min-h-[560px] flex flex-col">
+      {error && <p role="alert" className="auth-alert error m-0">{error}</p>}
+
+      {/* Top Canva-style Toolbar */}
+      <div className="bento-card !py-2.5 !px-3.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn-secondary text-xs"
+            onClick={() => setToolPanelOpen((v) => !v)}
+          >
+            {toolPanelOpen ? <PanelLeftClose size={14} aria-hidden /> : <PanelLeftOpen size={14} aria-hidden />}
+            <span>{toolPanelOpen ? "Tutup Panel Alat" : "Buka Panel Alat"}</span>
+          </button>
+          <div className="segmented-toggle" role="group" aria-label="Bingkai pratinjau">
+            {(["1:1", "3:2", "9:16", "16:9"] as const).map((ratio) => (
+              <button
+                key={ratio}
+                type="button"
+                className={`seg-btn ${canvasPreset === ratio ? "active" : ""}`}
+                onClick={() => setCanvasPreset(ratio)}
+              >
+                {ratio}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+          <Layers size={14} aria-hidden />
+          <span>Ruang Desain Promosi · {drafts.length} Draft · {assets.length} Aset</span>
+        </div>
+      </div>
+
+      {/* 3-Pane Equal-Height Bento Body */}
+      <div
+        className={`grid flex-1 min-h-0 gap-3 items-stretch ${
+          toolPanelOpen
+            ? "grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)_320px]"
+            : "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px]"
+        }`}
+      >
+        {/* Left Collapsible Tool Panel */}
+        {toolPanelOpen && (
+          <aside className="bento-card h-full flex flex-col min-h-0 overflow-hidden" aria-label="Panel Alat Creative">
+            <div className="segmented-toggle mb-3 shrink-0" role="tablist" aria-label="Alat Creative">
+              <button type="button" role="tab" aria-selected={toolTab === "poster"} className={`seg-btn ${toolTab === "poster" ? "active" : ""}`} onClick={() => setToolTab("poster")}>
+                Poster
+              </button>
+              {aiEnabled && (
+                <button type="button" role="tab" aria-selected={toolTab === "caption"} className={`seg-btn ${toolTab === "caption" ? "active" : ""}`} onClick={() => setToolTab("caption")}>
+                  Caption AI
+                </button>
+              )}
+              <button type="button" role="tab" aria-selected={toolTab === "aset"} className={`seg-btn ${toolTab === "aset" ? "active" : ""}`} onClick={() => setToolTab("aset")}>
+                Aset ({assets.length})
               </button>
             </div>
-          ) : !assets.length ? (
-            <div className="state-box empty"><p className="text-xs">Belum ada aset visual tersedia.</p></div>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-3">
-              {assets.map((a) => (
-                <div key={a.asset_id} className="kpi-card">
-                  <div className="flex items-center justify-between gap-2">
-                    <Palette size={16} className="text-[var(--brand)]" aria-hidden />
-                    <span className="status-pill ok">{a.license_status}</span>
-                  </div>
-                  <strong className="text-sm">{a.title}</strong>
-                  <span className="text-xs text-[var(--text-muted)]">Sumber: {a.origin}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </Panel>
-      ) : (
-        <div className="grid gap-5">
-          {aiEnabled && (
-            <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} offerings={offerings} aiConsent={aiConsent} />
-          )}
 
-          <div className="bento-grid-12">
-          {canWrite && <div className="col-span-5">
-            <Panel title="Buat Draft Poster Promosi">
-              {loading ? (
-                <p role="status" className="text-xs text-[var(--text-muted)]">Memuat aset visual…</p>
-              ) : error ? (
-                <div className="state-box error">
-                  <p className="text-xs">{error}</p>
-                  <button type="button" className="btn-secondary" onClick={() => setRev((n) => n + 1)}>
-                    Muat ulang aset
-                  </button>
-                </div>
-              ) : !assets.length ? (
-                <div className="state-box empty">
-                  <p className="text-xs text-[var(--text-muted)]">Belum ada aset visual berlisensi yang tersedia.</p>
-                </div>
-              ) : (
-                <ActionForm
-                  label="Simpan Draft Poster"
-                  onSubmit={async (fd) => {
-                    await api(`${path}/creative-drafts`, token, {
-                      title: String(fd.get("title") ?? ""),
-                      headline: String(fd.get("headline") ?? ""),
-                      caption: String(fd.get("caption") ?? ""),
-                      asset_id: String(fd.get("asset_id") ?? assets[0]?.asset_id),
-                      ...(fd.get("offering_id") ? { offering_id: String(fd.get("offering_id")) } : {}),
-                    }, crypto.randomUUID());
-                    setRev((n) => n + 1);
-                  }}
-                >
-                  <label>Judul Draft<input name="title" required placeholder="Promo Akhir Pekan" /></label>
-                  <label>Headline Poster<input name="headline" required placeholder="Hemat 20% Menu Favorit" /></label>
-                  <label>
-                    Aset Visual
-                    <select name="asset_id">
-                      {assets.map((a) => (
-                        <option key={a.asset_id} value={a.asset_id}>{a.title}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Produk Terkait (opsional)
-                    <select name="offering_id" defaultValue="">
-                      <option value="">Umum</option>
-                      {offerings.map((o) => (
-                        <option key={o.offering_id} value={o.offering_id}>{o.name}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>Caption Promosi<textarea name="caption" rows={3} placeholder="Tulis caption singkat..." /></label>
-                </ActionForm>
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+              {toolTab === "poster" && canWrite && (
+                !assets.length ? (
+                  <div className="state-box empty">
+                    <p className="text-xs text-[var(--text-muted)]">Belum ada aset visual berlisensi.</p>
+                  </div>
+                ) : (
+                  <div className="grid gap-3">
+                    <div className="grid gap-1">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text-secondary)]">
+                        <span>Langkah {posterStep} dari 2</span>
+                        <span>{posterStep === 1 ? "Judul & Aset" : "Produk & Caption"}</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                        <div className="h-full rounded-full bg-[var(--primary)] transition-all" style={{ width: `${(posterStep / 2) * 100}%` }} />
+                      </div>
+                    </div>
+                    <ActionForm
+                      label="Simpan Draft Poster"
+                      onSubmit={async (fd) => {
+                        await api(`${path}/creative-drafts`, token, {
+                          title: String(fd.get("title") ?? ""),
+                          headline: String(fd.get("headline") ?? ""),
+                          caption: String(fd.get("caption") ?? ""),
+                          ...(fd.get("asset_id") === "catalog_photo"
+                            ? { use_product_photo: true }
+                            : { asset_id: String(fd.get("asset_id") ?? assets[0]?.asset_id) }),
+                          price_label: String(fd.get("price_label") ?? ""),
+                          cta_text: String(fd.get("cta_text") ?? ""),
+                          ...(fd.get("offering_id") ? { offering_id: String(fd.get("offering_id")) } : {}),
+                        }, crypto.randomUUID());
+                        setPosterStep(1);
+                        setRev((n) => n + 1);
+                      }}
+                    >
+                      <div className={posterStep === 1 ? "grid gap-2.5" : "hidden"}>
+                        <label>Judul Draft<input name="title" required placeholder="Promo Akhir Pekan" /></label>
+                        <label>Headline Poster<input name="headline" required placeholder="Hemat 20% Menu Favorit" /></label>
+                        <label>
+                          Aset Visual
+                          <select name="asset_id">
+                            {offerings.length > 0 && <option value="catalog_photo">Foto asli produk dari katalog</option>}
+                            {assets.filter((asset) => asset.asset_provenance?.purpose !== "poster_background").map((a) => (
+                              <option key={a.asset_id} value={a.asset_id}>{a.title}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <button type="button" className="btn-primary text-xs mt-1" onClick={() => setPosterStep(2)}>
+                          Selanjutnya
+                        </button>
+                      </div>
+                      <div className={posterStep === 2 ? "grid gap-2.5" : "hidden"}>
+                        <label>
+                          Produk terkait (wajib untuk foto katalog)
+                          <select name="offering_id" defaultValue="">
+                            <option value="">Umum</option>
+                            {offerings.map((o) => (
+                              <option key={o.offering_id} value={o.offering_id}>{o.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>Caption Promosi<textarea name="caption" rows={3} maxLength={600} placeholder="Tulis caption singkat..." /></label>
+                        <label>Harga atau diskon<input name="price_label" maxLength={60} /></label>
+                        <label>Ajakan bertindak<input name="cta_text" maxLength={80} /></label>
+                        <button type="button" className="btn-secondary text-xs" onClick={() => setPosterStep(1)}>
+                          Kembali
+                        </button>
+                      </div>
+                    </ActionForm>
+                  </div>
+                )
               )}
-            </Panel>
-            {aiEnabled && !!offerings.length && !!assets.length && (
-              <Panel title="Caption AI">
+
+              {toolTab === "caption" && aiEnabled && !!offerings.length && !!assets.length && (
                 <ActionForm label="Buat caption AI" onSubmit={async (fields) => {
                   await api(`${path}/creative-drafts/caption`, token, {
                     offering_id: String(fields.get("offering_id")),
@@ -535,82 +698,167 @@ export function CreativeStudioView({
                     <select name="offering_id">{offerings.map((item) => <option key={item.offering_id} value={item.offering_id}>{item.name}</option>)}</select>
                   </label>
                   <label>Aset untuk caption
-                    <select name="asset_id">{assets.map((item) => <option key={item.asset_id} value={item.asset_id}>{item.title}</option>)}</select>
+                    <select name="asset_id">{assets.filter((item) => !item.asset_id.startsWith("photo_off_")
+                      && item.asset_provenance?.purpose !== "poster_background")
+                      .map((item) => <option key={item.asset_id} value={item.asset_id}>{item.title}</option>)}</select>
                   </label>
                   <label>Gaya caption
                     <select name="tone"><option value="friendly">Ramah</option><option value="direct">Langsung</option></select>
                   </label>
                 </ActionForm>
-              </Panel>
-            )}
-          </div>}
+              )}
 
-          <div className="col-span-7 grid gap-4 content-start">
-            <Panel title="Daftar Draft Creative">
-              <label>Cari draft<input type="search" value={draftQuery} onChange={(event) => setDraftQuery(event.target.value)} /></label>
-              <label>Status draft<select value={draftFilter} onChange={(event) => setDraftFilter(event.target.value)}><option value="draft">Aktif</option><option value="archived">Arsip</option></select></label>
+              {toolTab === "aset" && (
+                <div className="grid gap-2.5">
+                  {!assets.length ? (
+                    <div className="state-box empty"><p className="text-xs">Belum ada aset visual tersedia.</p></div>
+                  ) : assets.map((a) => (
+                    <div key={a.asset_id} className="p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] grid gap-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <Palette size={15} className="text-[var(--brand)]" aria-hidden />
+                        <span className="status-pill ok">{a.license_status}</span>
+                      </div>
+                      <strong className="text-xs">{a.title}</strong>
+                      <span className="text-[11px] text-[var(--text-muted)]">Sumber: {a.origin}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Center Focal Canvas Stage */}
+        <section className="bento-card h-full flex flex-col min-h-0 overflow-hidden" aria-label="Kanvas Pratinjau">
+          <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
+            <h2 className="m-0 text-sm font-bold text-[var(--text-primary)]">{currentPreview ? (currentPreview.temporary ? "Pratinjau perubahan terakhir · belum disimpan" : `Poster 4:5 · ${currentPreview.format.toUpperCase()}`) : `Kanvas Pratinjau (${canvasPreset})`}</h2>
+            {currentPreview && (
+              <div className="flex flex-wrap gap-2">
+                {!currentPreview.temporary && <button type="button" className="btn-secondary text-xs" disabled={exporting} onClick={() => void downloadPreview()}>
+                  {exporting ? "Mengekspor…" : `Unduh ${currentPreview.format.toUpperCase()}`}
+                </button>}
+                <button type="button" className="link-btn text-xs" onClick={() => setPreview(undefined)}>Bersihkan kanvas</button>
+              </div>
+            )}
+          </div>
+          <div className="ms-checkerboard flex-1 min-h-0 rounded-xl border border-dashed border-[var(--border)] flex items-center justify-center p-4 overflow-auto">
+            {currentPreview ? (
+              <img
+                src={currentPreview.url}
+                alt="Pratinjau poster draft"
+                className={`${aspectClass} w-full object-contain rounded-xl border border-[var(--border)] shadow-sm`}
+              />
+            ) : (
+              <div className={`${aspectClass} w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] flex flex-col items-center justify-center text-center p-6 gap-2 shadow-xs`}>
+                <Sparkles size={24} className="text-[var(--primary)]" aria-hidden />
+                <div className="text-sm font-semibold text-[var(--text-primary)]">Kanvas Siap Digunakan</div>
+                <p className="text-xs text-[var(--text-muted)] m-0 max-w-xs">
+                  Pilih &ldquo;Pratinjau SVG&rdquo; dari Daftar Draft di kanan atau buat konten visual AI untuk menampilkannya di sini.
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right Bento Library (AI Gallery + Drafts) */}
+        <aside className="bento-card h-full flex flex-col min-h-0 overflow-hidden" aria-label="Galeri & Draft Creative">
+          <div className="flex-1 min-h-0 overflow-y-auto grid gap-4 pr-1 content-start">
+            {aiEnabled && (
+              <CreativeImageStudio workspaceId={workspace.workspace_id} accountId={actorId} token={token} offerings={offerings} aiConsent={aiConsent} />
+            )}
+
+            <div className="grid gap-2.5">
+              <h3 className="m-0 text-sm font-bold text-[var(--text-primary)]">Daftar Draft Creative</h3>
+              <div className="grid grid-cols-2 gap-2">
+                <input type="search" aria-label="Cari draft" placeholder="Cari draft..." value={draftQuery} onChange={(event) => setDraftQuery(event.target.value)} />
+                <select aria-label="Status draft" value={draftFilter} onChange={(event) => setDraftFilter(event.target.value)}>
+                  <option value="draft">Aktif</option>
+                  <option value="archived">Arsip</option>
+                </select>
+              </div>
               {activeDraft && draftAction && (
                 <ActionForm key={`${draftAction.id}:${draftAction.action}`} label="Simpan perubahan draft" onSubmit={async (fields) => {
                   const base = `${path}/creative-drafts/${activeDraft.draft_id}`;
                   if (draftAction.action === "edit") {
-                    await api(base, token, { caption: String(fields.get("caption")), expected_version: activeDraft.version }, undefined, "PUT");
+                    await api(base, token, {
+                      title: String(fields.get("title")), headline: String(fields.get("headline")),
+                      caption: String(fields.get("caption")), expected_version: activeDraft.version,
+                      price_label: String(fields.get("price_label") ?? ""), cta_text: String(fields.get("cta_text") ?? ""),
+                      ...(fields.has("background_asset_id") ? { background_asset_id: String(fields.get("background_asset_id")) || null } : {}),
+                      layer_layout: JSON.parse(String(fields.get("layer_layout") ?? "{}")),
+                      photo_layout: { position: fields.get("photo_position"), scale: Number(fields.get("photo_scale")),
+                        ...(fields.get("photo_position") === "free" ? { x: Number(fields.get("photo_x")), y: Number(fields.get("photo_y")) } : {}) },
+                    }, undefined, "PUT");
                   } else {
                     await api(`${base}/${draftAction.action}`, token, { reason: String(fields.get("reason")) });
                   }
                   setDraftAction(null);
-                  setPreviewUrl("");
+                  setPreview(undefined);
                   setRev((value) => value + 1);
                 }}>
-                  <strong>{activeDraft.title}</strong>
+                  <strong className="text-xs">{activeDraft.title}</strong>
                   {draftAction.action === "edit"
-                    ? <label>Ubah caption dan hashtag<textarea name="caption" rows={4} maxLength={1400} defaultValue={activeDraft.caption} /></label>
+                    ? <>
+                        <PosterDraftLayers draft={activeDraft} previewBusy={previewBusyId === activeDraft.draft_id}
+                          onPreview={(changes) => void previewChanges(activeDraft.draft_id, activeDraft.version, changes)} backgrounds={assets.filter((asset) =>
+                          asset.asset_provenance?.purpose === "poster_background"
+                          && asset.asset_provenance?.offering_id === activeDraft.offering_id)} />
+                      </>
                     : <label>Alasan {draftAction.action === "archive" ? "arsip" : "pemulihan"}<textarea name="reason" required maxLength={300} /></label>}
-                  <button type="button" className="btn-secondary" onClick={() => setDraftAction(null)}>Batal</button>
+                  <button type="button" className="btn-secondary text-xs" onClick={() => setDraftAction(null)}>Batal</button>
                 </ActionForm>
               )}
-              {copyStatus && <p role="status">{copyStatus}</p>}
+              {aiEnabled && activeDraft?.asset_source === "catalog_photo" && activeDraft.offering_id && draftAction?.action === "edit" && (
+                <PosterBackground key={activeDraft.draft_id} workspaceId={workspace.workspace_id} offeringId={activeDraft.offering_id}
+                  draftId={activeDraft.draft_id} draftVersion={activeDraft.version} token={token} onReady={() => setRev((value) => value + 1)} />
+              )}
+              {copyStatus && <p role="status" className="text-xs text-[var(--success-text)] m-0">{copyStatus}</p>}
               {!visibleDrafts.length ? (
-                <div className="state-box empty"><p className="text-xs">Belum ada draft poster tersimpan.</p></div>
+                <div className="state-box empty !py-4"><p className="text-xs">Belum ada draft poster tersimpan.</p></div>
               ) : (
-                <ul className="grid gap-2.5">
+                <ul className="grid gap-2">
                   {visibleDrafts.map((d) => (
-                    <li key={d.draft_id} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)]">
+                    <li key={d.draft_id} className="grid gap-2 p-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)]">
                       <div>
-                        <div className="text-sm font-semibold">{d.title}</div>
-                        <div className="text-xs text-[var(--text-muted)]">{d.headline} · v{d.version}</div>
+                        <div className="text-xs font-semibold truncate">{d.title}</div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">{d.headline} · v{d.version}</div>
                       </div>
-                      {d.caption && <button type="button" className="btn-secondary text-xs" onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(d.caption);
-                          setCopyStatus("Caption disalin.");
-                        } catch {
-                          setCopyStatus("Caption gagal disalin.");
-                        }
-                      }}>Salin caption</button>}
-                      {canWrite && <button type="button" className="btn-secondary text-xs" onClick={() => setDraftAction({ id: d.draft_id, action: d.status === "archived" ? "restore" : "archive" })}>{d.status === "archived" ? "Pulihkan draft" : "Arsipkan draft"}</button>}
-                      {canWrite && d.status === "draft" && <button type="button" className="btn-secondary text-xs" onClick={() => setDraftAction({ id: d.draft_id, action: "edit" })}>Edit caption</button>}
-                      {canWrite && d.status === "draft" && <button
-                        type="button"
-                        className="btn-secondary text-xs"
-                        disabled={previewBusyId === d.draft_id}
-                        onClick={() => previewDraft(d.draft_id)}
-                      >
-                        {previewBusyId === d.draft_id ? "Memuat…" : "Pratinjau SVG"}
-                      </button>}
+                      <div className="flex flex-wrap gap-1.5">
+                        {canWrite && d.status === "draft" && (
+                          <>
+                            <button type="button" className="btn-primary !px-2.5 !py-1 text-[11px]" disabled={!!previewBusyId || exporting} onClick={() => void previewDraft(d.draft_id, "svg")}>
+                              {previewBusyId === d.draft_id ? "Memuat…" : "Pratinjau SVG"}
+                            </button>
+                            <button type="button" className="btn-secondary !px-2.5 !py-1 text-[11px]" disabled={!!previewBusyId || exporting} onClick={() => void previewDraft(d.draft_id, "png")}>Pratinjau PNG</button>
+                          </>
+                        )}
+                        {d.caption && (
+                          <button type="button" className="btn-secondary !px-2.5 !py-1 text-[11px]" onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(d.caption);
+                              setCopyStatus("Caption disalin.");
+                            } catch {
+                              setCopyStatus("Caption gagal disalin.");
+                            }
+                          }}>Salin</button>
+                        )}
+                        {canWrite && d.status === "draft" && (
+                          <button type="button" className="btn-secondary !px-2.5 !py-1 text-[11px]" onClick={() => setDraftAction({ id: d.draft_id, action: "edit" })}>Edit</button>
+                        )}
+                        {canWrite && (
+                          <button type="button" className="btn-secondary !px-2.5 !py-1 text-[11px]" onClick={() => setDraftAction({ id: d.draft_id, action: d.status === "archived" ? "restore" : "archive" })}>
+                            {d.status === "archived" ? "Pulihkan" : "Arsipkan"}
+                          </button>
+                        )}
+                      </div>
                     </li>
                   ))}
                 </ul>
               )}
-            </Panel>
-            {previewUrl && (
-              <Panel title="Pratinjau Poster">
-                <img src={previewUrl} alt="Pratinjau poster draft" className="max-w-full rounded-xl border border-[var(--border)]" />
-              </Panel>
-            )}
+            </div>
           </div>
-          </div>
-        </div>
-      )}
+        </aside>
+      </div>
     </div>
   );
 }
@@ -703,7 +951,7 @@ export function CommerceStudioView({
         <Panel title="Publikasi Katalog Usaha">
           {!offerings.length ? (
             <div className="state-box empty">
-              <p className="text-xs text-[var(--text-muted)]">Tambahkan minimal 1 produk/jasa di Business Studio untuk membuat katalog.</p>
+              <p className="text-xs text-[var(--text-muted)]">Tambahkan minimal 1 produk/jasa di menu Produk &amp; Jasa untuk membuat katalog.</p>
             </div>
           ) : (
             <div className="grid gap-4">
@@ -864,16 +1112,9 @@ export function SocialStudioView({ workspace, token }: { workspace: Workspace; t
   );
 }
 
-export function PengaturanView({
-  workspace,
-  profile,
-  token,
-  onProfileUpdated,
-  aiPreferences,
-  onAiPreferencesUpdated,
-  onCreateWorkspace,
-}: {
+export function PengaturanView(props: {
   workspace?: Workspace;
+  actorId?: string;
   profile: WorkspaceProfile | null;
   token: string;
   onProfileUpdated: (p: WorkspaceProfile) => void;
@@ -881,257 +1122,5 @@ export function PengaturanView({
   onAiPreferencesUpdated?: (preferences: AiPreferences) => void;
   onCreateWorkspace: (data: FormData) => Promise<void>;
 }) {
-  const { preset, mode, resolvedMode, setPreset, setMode, primaryColor, accentColor, setCustomColors } = useTheme();
-  const [draftPreset, setDraftPreset] = useState(preset);
-  const [draftMode, setDraftMode] = useState(mode);
-  const [draftPrimary, setDraftPrimary] = useState(primaryColor);
-  const [draftAccent, setDraftAccent] = useState(accentColor);
-  useEffect(() => { setDraftPreset(preset); setDraftMode(mode); setDraftPrimary(primaryColor); setDraftAccent(accentColor); }, [preset, mode, primaryColor, accentColor]);
-  const themeDirty = draftPreset !== preset || draftMode !== mode || draftPrimary !== primaryColor || draftAccent !== accentColor;
-  const draftPalette = THEME_PRESETS.find((item) => item.id === draftPreset)!;
-  const draftSwatches = (draftMode === "system" ? resolvedMode : draftMode) === "dark" ? draftPalette.darkSwatches : draftPalette.swatches;
-  const [sector, setSector] = useState(profile?.sector ?? "F&B / Perdagangan");
-  const [businessModel, setBusinessModel] = useState<"goods" | "service" | "hybrid">(profile?.business_model ?? "hybrid");
-  const [hasProduction, setHasProduction] = useState(profile?.has_production ?? false);
-  const [hasInventory, setHasInventory] = useState(profile?.has_inventory ?? true);
-  const [hasRawMaterials, setHasRawMaterials] = useState(profile?.has_raw_materials ?? false);
-  const [hasExpiry, setHasExpiry] = useState(profile?.has_expiry ?? false);
-  const [savingCap, setSavingCap] = useState(false);
-  const [capMsg, setCapMsg] = useState("");
-  const [capErr, setCapErr] = useState("");
-  const capRunning = useRef(false);
-
-  useEffect(() => {
-    if (!profile) return;
-    setSector(profile.sector);
-    setBusinessModel(profile.business_model);
-    setHasProduction(profile.has_production);
-    setHasInventory(profile.has_inventory);
-    setHasRawMaterials(profile.has_raw_materials);
-    setHasExpiry(profile.has_expiry);
-  }, [profile]);
-
-  async function saveCapabilities(e: FormEvent) {
-    e.preventDefault();
-    if (!workspace || capRunning.current) return;
-    capRunning.current = true;
-    setSavingCap(true);
-    setCapMsg("");
-    setCapErr("");
-    try {
-      const res = await api<{ item: WorkspaceProfile }>(
-        `workspaces/${workspace.workspace_id}/profile`,
-        token,
-        {
-          sector,
-          business_model: businessModel,
-          has_production: hasProduction,
-          has_inventory: hasInventory,
-          has_raw_materials: hasRawMaterials,
-          has_expiry: hasExpiry,
-        },
-        undefined,
-        "PUT",
-      );
-      onProfileUpdated(res.item);
-      setCapMsg("Pengaturan kapabilitas adaptif berhasil disimpan tanpa mengubah histori transaksi.");
-    } catch (err) {
-      setCapErr(formatUserError(err));
-    } finally {
-      capRunning.current = false;
-      setSavingCap(false);
-    }
-  }
-
-  return (
-    <div className="grid gap-5">
-      <div>
-        <h1 className="m-0">Pengaturan Workspace &amp; Tampilan</h1>
-        <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-          Pilih tema warna, mode tampilan, serta sesuaikan modul adaptif usaha Anda.
-        </p>
-      </div>
-
-      {aiPreferences && onAiPreferencesUpdated && (
-        <Panel title="Preferensi Respons AI">
-          <ActionForm label="Simpan preferensi AI" onSubmit={async (fields) => {
-            const detail = fields.get("detail");
-            if (detail !== "simple" && detail !== "standard" && detail !== "detailed") return;
-            onAiPreferencesUpdated({ detail, instructions: String(fields.get("instructions") ?? "").trim() });
-          }}>
-            <label>Tingkat detail
-              <select name="detail" defaultValue={aiPreferences.detail}>
-                <option value="simple">Sederhana</option>
-                <option value="standard">Standar</option>
-                <option value="detailed">Mendetail</option>
-              </select>
-            </label>
-            <label>Instruksi kustom
-              <textarea name="instructions" rows={3} maxLength={1000} defaultValue={aiPreferences.instructions} />
-            </label>
-          </ActionForm>
-        </Panel>
-      )}
-      <div className="bento-grid-12">
-        <div className="col-span-6">
-          <Panel title="Tema &amp; Tampilan Global">
-            <div className="grid gap-4">
-              <div>
-                <span className="text-xs font-semibold text-[var(--text-muted)] block mb-2">Mode Warna</span>
-                <div className="segmented-toggle" role="group" aria-label="Mode warna">
-                  {(
-                    [
-                      ["light", "Terang", Sun],
-                      ["dark", "Gelap", Moon],
-                      ["system", "Sistem", Monitor],
-                    ] as [ThemeMode, string, typeof Sun][]
-                  ).map(([id, label, Icon]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`seg-btn ${draftMode === id ? "active" : ""}`}
-                      aria-pressed={draftMode === id}
-                      onClick={() => setDraftMode(id)}
-                    >
-                      <Icon size={13} aria-hidden /> {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <span className="text-xs font-semibold text-[var(--text-muted)] block mb-2">Preset Tema</span>
-                <div className="grid gap-3">
-                  {THEME_PRESETS.map((p) => {
-                    const active = draftPreset === p.id;
-                    const pal = (draftMode === "system" ? resolvedMode : draftMode) === "dark" ? p.darkSwatches : p.swatches;
-                    const [sidebarHex, primaryHex, canvasHex, surfaceHex, accentHex] = pal;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setDraftPreset(p.id)}
-                        aria-pressed={active}
-                        className={`!flex !items-center !justify-between gap-3 !text-left !p-3 rounded-xl border transition-all ${
-                          active
-                            ? "!bg-[var(--selected-bg)] !border-[var(--focus-ring)] ring-2 ring-[var(--focus-ring)]/25 !text-[var(--text-primary)]"
-                            : "!bg-[var(--surface-elevated)] !border-[var(--border)] !text-[var(--text-primary)] hover:!border-[var(--focus-ring)]"
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          {/* Mini Application Layout Preview */}
-                          <div
-                            aria-hidden="true"
-                            className="w-16 h-11 rounded-lg overflow-hidden border border-[var(--border)] flex shrink-0"
-                            style={{ background: canvasHex }}
-                          >
-                            <div className="w-4 h-full shrink-0" style={{ background: sidebarHex }} />
-                            <div className="flex-1 p-1 flex flex-col gap-1">
-                              <div className="h-1.5 w-8 rounded-full" style={{ background: surfaceHex }} />
-                              <div className="flex gap-1 flex-1">
-                                <div className="flex-1 rounded-sm" style={{ background: surfaceHex }} />
-                                <div className="w-3 rounded-sm" style={{ background: accentHex }} />
-                              </div>
-                              <div className="h-1.5 w-5 rounded-full self-end" style={{ background: primaryHex }} />
-                            </div>
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold flex items-center gap-1.5">
-                              {p.label}
-                              {active && <Check size={14} className="text-[var(--primary)]" aria-hidden />}
-                            </div>
-                            <div className="text-xs text-[var(--text-muted)] font-normal line-clamp-1">{p.desc}</div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {pal.map((hex, i) => (
-                            <span
-                              key={`${p.id}-${i}`}
-                              className="w-3.5 h-3.5 rounded-full border border-[var(--border)]"
-                              style={{ background: hex }}
-                            />
-                          ))}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-3">
-                <label>Warna utama <input aria-label="Warna utama" type="color" value={draftPrimary || draftSwatches[1]} onChange={(event) => setDraftPrimary(event.target.value)} /></label>
-                <label>Warna aksen <input aria-label="Warna aksen" type="color" value={draftAccent || draftSwatches[4]} onChange={(event) => setDraftAccent(event.target.value)} /></label>
-              </div>
-              <div aria-label="Pratinjau tema" className="overflow-hidden rounded-md border text-xs" style={{ background: draftSwatches[2], color: draftMode === "dark" || (draftMode === "system" && resolvedMode === "dark") ? "#ffffff" : "#111111" }}>
-                <div className="flex min-h-28"><div className="w-20 p-2 text-white" style={{ background: draftSwatches[0], textShadow: "0 1px 2px #000" }}>Sidebar</div><div className="grid flex-1 gap-2 p-2"><span>Tampilan workspace</span><div className="flex gap-2"><span className="rounded px-2 py-1" style={{ background: draftPrimary || draftSwatches[1], color: "#fff", textShadow: "0 1px 2px #000" }}>Tombol</span><span className="rounded border px-2 py-1" style={{ background: draftSwatches[3] }}>Input</span><span style={{ color: draftAccent || draftSwatches[4] }}>● Status</span></div><div className="rounded border p-1" style={{ background: draftSwatches[3] }}>Tabel　│　Nilai<br />Spreadsheet　│　A1</div></div></div>
-              </div>
-              <div className="flex flex-wrap gap-2" role="group" aria-label="Tindakan tema">
-                <button type="button" onClick={() => { setPreset(draftPreset); setMode(draftMode); setCustomColors(draftPrimary, draftAccent); }} disabled={!themeDirty}>Terapkan tema</button>
-                <button type="button" onClick={() => { setDraftPreset(preset); setDraftMode(mode); setDraftPrimary(primaryColor); setDraftAccent(accentColor); }} disabled={!themeDirty}>Batalkan</button>
-                <button type="button" onClick={() => { setDraftPreset("ocean-blue"); setDraftMode("light"); setDraftPrimary(""); setDraftAccent(""); }}>Reset pilihan</button>
-              </div>
-            </div>
-          </Panel>
-        </div>
-
-        <div className="col-span-6 grid gap-4 content-start">
-          {workspace && (
-            <Panel title={`Modul Adaptif — ${workspace.name}`}>
-              <form onSubmit={saveCapabilities} className="grid gap-3">
-                <label>
-                  Sektor Usaha
-                  <input type="text" required value={sector} onChange={(e) => setSector(e.target.value)} />
-                </label>
-                <label>
-                  Model Operasional
-                  <select value={businessModel} onChange={(e) => setBusinessModel(e.target.value as "goods" | "service" | "hybrid")}>
-                    <option value="goods">Perdagangan Barang</option>
-                    <option value="service">Jasa Murni</option>
-                    <option value="hybrid">Barang &amp; Jasa</option>
-                  </select>
-                </label>
-                <div className="capability-grid">
-                  <label className="capability-toggle">
-                    <input type="checkbox" checked={hasProduction} onChange={(e) => setHasProduction(e.target.checked)} />
-                    <span className="text-xs font-semibold">Produksi / Racikan</span>
-                  </label>
-                  <label className="capability-toggle">
-                    <input type="checkbox" checked={hasInventory} onChange={(e) => setHasInventory(e.target.checked)} />
-                    <span className="text-xs font-semibold">Pelacakan Persediaan</span>
-                  </label>
-                  <label className="capability-toggle">
-                    <input type="checkbox" checked={hasRawMaterials} onChange={(e) => setHasRawMaterials(e.target.checked)} />
-                    <span className="text-xs font-semibold">Kelola Bahan Baku</span>
-                  </label>
-                  <label className="capability-toggle">
-                    <input type="checkbox" checked={hasExpiry} onChange={(e) => setHasExpiry(e.target.checked)} />
-                    <span className="text-xs font-semibold">Kedaluwarsa (FEFO)</span>
-                  </label>
-                </div>
-                <button type="submit" disabled={savingCap}>
-                  <SlidersHorizontal size={15} aria-hidden />
-                  {savingCap ? "Menyimpan…" : "Simpan Pengaturan Adaptif"}
-                </button>
-                {capErr && <p role="alert" className="text-xs">{capErr}</p>}
-                {capMsg && <p role="status" className="text-xs font-medium text-[var(--success-text)]">{capMsg}</p>}
-              </form>
-            </Panel>
-          )}
-
-          <Panel title="Tambah Ruang Kerja Usaha Baru">
-            <ActionForm label="Buat ruang kerja" onSubmit={onCreateWorkspace}>
-              <label>Nama usaha<input name="name" required /></label>
-              <label>
-                Jenis usaha
-                <select name="type">
-                  <option value="umkm_goods">Perdagangan barang</option>
-                  <option value="umkm_service">Jasa</option>
-                  <option value="umkm_hybrid">Barang dan jasa</option>
-                </select>
-              </label>
-            </ActionForm>
-          </Panel>
-        </div>
-      </div>
-    </div>
-  );
+  return <SettingsHub {...props} />;
 }
