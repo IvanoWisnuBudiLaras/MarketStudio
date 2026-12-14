@@ -95,6 +95,7 @@ jobs:
       - name: Build, typecheck and exercise the real browser flow
         working-directory: web
         env:
+          MARKETSTUDIO_TAX_IDENTITY_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
           MARKETSTUDIO_TEST_PRIVATE_DEMO_BROWSER_URL: postgresql://ms_test:ms_ci_fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/marketstudio_demo_browser
           MARKETSTUDIO_TEST_POSTGRES_URL: postgresql://ms_test:ms_ci_fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/marketstudio_auth_browser
         run: |
