@@ -142,5 +142,47 @@ class AIQuotaTest(unittest.TestCase):
         self.assertEqual(quota.jakarta_day(datetime(2026, 1, 1, 16, 59, tzinfo=timezone.utc)), "2026-01-01")
         self.assertEqual(quota.jakarta_day(datetime(2026, 1, 1, 17, 0, tzinfo=timezone.utc)), "2026-01-02")
 
+    def test_concurrent_global_token_reservation_and_atomic_settlement(self) -> None:
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+
+        admin = self.service.provision_admin_user(full_name="Global Admin", email="global-tok@example.test", password="SandiKuat123!")
+        self.service.provision_super_admin(admin["user_id"])
+
+        with mock.patch.dict(os.environ, {quota.GLOBAL_TOKEN_ENV: "2500"}):
+            def worker(idx: int) -> tuple[str, str]:
+                try:
+                    res_id = self.service.reserve_ai_quota("ws_a", f"actor_{idx}", "chat", estimated_tokens=1000)
+                    return ("ok", str(res_id))
+                except DomainError as exc:
+                    return ("err", exc.code)
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                outcomes = list(pool.map(worker, range(8)))
+
+            ok_ids = [val for kind, val in outcomes if kind == "ok"]
+            err_codes = [val for kind, val in outcomes if kind == "err"]
+            self.assertEqual(len(ok_ids), 2)
+            self.assertEqual(len(err_codes), 6)
+            self.assertTrue(all(code == "ai_global_token_budget_exceeded" for code in err_codes))
+
+            # Commit one with 400 actual tokens and refund the other -> remaining becomes 2100.
+            self.assertTrue(self.service.settle_ai_quota(ok_ids[0], "committed", tokens=400))
+            self.assertTrue(self.service.settle_ai_quota(ok_ids[1], "refunded"))
+            admin_view = self.service.get_ai_quota_admin(admin["user_id"])
+            self.assertEqual(admin_view["global_tokens"]["committed_tokens"], 400)
+            self.assertEqual(admin_view["global_tokens"]["reserved_tokens"], 0)
+            self.assertEqual(admin_view["global_tokens"]["remaining_tokens"], 2100)
+
+            # Two more 1000-token reservations now succeed (total 2400 <= 2500), third fails.
+            r3 = self.service.reserve_ai_quota("ws_a", "actor_next_1", "chat", estimated_tokens=1000)
+            r4 = self.service.reserve_ai_quota("ws_a", "actor_next_2", "chat", estimated_tokens=1000)
+            self.assertIsNotNone(r3)
+            self.assertIsNotNone(r4)
+            with self.assertRaises(DomainError) as over:
+                self.service.reserve_ai_quota("ws_a", "actor_next_3", "chat", estimated_tokens=1000)
+            self.assertEqual(over.exception.code, "ai_global_token_budget_exceeded")
+
 if __name__ == "__main__":
     unittest.main()

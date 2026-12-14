@@ -402,6 +402,42 @@ class JobsHardeningTest(unittest.TestCase):
         self.assertTrue(self.service.reconcile_historical_ai_quota(*args, apply=True)["changed"])
         self.assertFalse(self.service.reconcile_historical_ai_quota(*args, apply=True)["changed"])
         self.assertIsNotNone(self.service.reserve_ai_quota(self.workspace_id, "synthetic_owner", "image"))
+        with self.service._tx() as conn:
+            audit_rows = conn.execute(
+                "SELECT payload_json FROM audit_events WHERE action = 'creative_image.failed' AND entity_id = ?",
+                (f"img_{'d' * 32}",),
+            ).fetchall()
+            self.assertEqual(len(audit_rows), 1)
+            self.assertIn("image_provider_timeout", audit_rows[0]["payload_json"])
+
+    def test_poster_pre_billing_unauthorized_refunds_quota_and_logs_safe_audit(self) -> None:
+        from app.ai_image import StubImageProvider
+
+        _, offering = self.service.create_offering(
+            self.workspace_id, "synthetic_owner",
+            {"name": "Kopi Auth", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 15000},
+        )
+        asset_id = f"img_{'e' * 32}"
+        job = self.service.enqueue_job("creative.poster_image", {
+            "workspace_id": self.workspace_id, "actor_id": "synthetic_owner", "asset_id": asset_id,
+            "offering_id": offering["offering_id"], "style": "studio",
+        }, workspace_id=self.workspace_id)
+        provider = StubImageProvider("valid")
+        provider.generate = mock.Mock(side_effect=DomainError(503, "image_provider_unauthorized", "Kredensial ditolak."))
+        worker = jobs.JobWorker(self.service)
+        with mock.patch("app.service.configured_provider", return_value=provider):
+            self.assertEqual(worker.run_once(), job["job_id"])
+        failed = self.service.get_job(job["job_id"])
+        self.assertEqual(failed["status"], "queued")  # retryable pre-billing rejection, not poster_outcome_unknown
+        with self.service._tx() as conn:
+            usage = conn.execute("SELECT reserved, committed FROM ai_daily_usage WHERE workspace_id = ?", (self.workspace_id,)).fetchone()
+            self.assertEqual((usage["reserved"], usage["committed"]), (0, 0))
+            audit_rows = conn.execute(
+                "SELECT payload_json FROM audit_events WHERE action = 'creative_image.failed' AND entity_id = ?",
+                (asset_id,),
+            ).fetchall()
+            self.assertEqual(len(audit_rows), 1)
+            self.assertIn("image_provider_unauthorized", audit_rows[0]["payload_json"])
 
     def test_poster_job_retry_reuses_failed_attempt(self) -> None:
         from app.ai_image import StubImageProvider

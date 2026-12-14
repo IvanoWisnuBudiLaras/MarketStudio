@@ -1750,7 +1750,7 @@ def generate_workspace_image(
     request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.write")
     request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.generate")
     service = request.app.state.service
-    quota_reservation = service.reserve_ai_quota(workspace_id, principal, "image")
+    quota_reservation = service.reserve_ai_quota(workspace_id, principal, "image", estimated_tokens=1000)
     try:
         result = generate_9router_image(data, private_access=private)
     except BaseException:
@@ -1887,7 +1887,7 @@ def analyze_catalog_photo(request: Request, workspace_id: str, principal: str = 
     maybe_refresh_ai_config_cache(service)
     if not private_access:
         check_chat_rate_limit(principal)
-    reservation = service.reserve_ai_quota(workspace_id, principal, "chat")
+    reservation = service.reserve_ai_quota(workspace_id, principal, "chat", estimated_tokens=1024)
     try:
         item = describe_catalog_photo(service, workspace_id, principal, offering_id, data.get("prompt"), private_access=private_access)
     except BaseException:
@@ -1942,8 +1942,13 @@ async def workspace_chat_completions(
     request_id = request.state.request_id
     service = request.app.state.service
     cancel_event = threading.Event()
+    estimated_chat_tokens = (
+        min(4096, max(1, int(data["max_tokens"])))
+        if isinstance(data.get("max_tokens"), int) and not isinstance(data.get("max_tokens"), bool)
+        else 1024
+    )
     quota_reservation = await anyio.to_thread.run_sync(
-        lambda: service.reserve_ai_quota(workspace_id, principal, "chat")
+        lambda: service.reserve_ai_quota(workspace_id, principal, "chat", estimated_tokens=estimated_chat_tokens)
     )
     if data.get("stream") is False:
         try:

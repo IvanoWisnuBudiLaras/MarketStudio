@@ -3712,11 +3712,11 @@ class BaselineService:
                 "benchmark_note": "Benchmark bersifat read-only dan tidak mengubah harga katalog (unit_price_idr), stok, atau ledger.",
             }
 
-    def reserve_ai_quota(self, workspace_id: str, principal: str, operation: str) -> str | None:
+    def reserve_ai_quota(self, workspace_id: str, principal: str, operation: str, *, estimated_tokens: int = 0) -> str | None:
         from app import quota
 
         with self._tx(immediate=True) as conn:
-            return quota.reserve_tx(conn, workspace_id, principal, operation)
+            return quota.reserve_tx(conn, workspace_id, principal, operation, estimated_tokens=estimated_tokens)
 
     def settle_ai_quota(self, reservation_id: str | None, outcome: str, tokens: int = 0) -> bool:
         from app import quota
@@ -3754,6 +3754,7 @@ class BaselineService:
                 "timezone": "Asia/Jakarta",
                 "defaults": dict(quota.DEFAULT_DAILY_LIMITS),
                 "overrides": overrides,
+                "global_tokens": quota.global_token_usage_tx(conn),
             }
             if target:
                 result["usage"] = quota.usage_tx(conn, target)
@@ -3983,7 +3984,7 @@ class BaselineService:
             if not inserted.rowcount:
                 raise DomainError(409, "image_attempt_exists", "Permintaan sudah digunakan. Mulai percobaan baru.")
 
-            quota_reservation = quota.reserve_tx(conn, workspace_id, actor_id, "image")
+            quota_reservation = quota.reserve_tx(conn, workspace_id, actor_id, "image", estimated_tokens=1000)
             if job_claim:
                 conn.execute(
                     """INSERT INTO poster_dispatches (job_id, workspace_id, asset_id, reservation_id)
@@ -4024,12 +4025,25 @@ class BaselineService:
                 if attempt["status"] == "cancelled":
                     raise DomainError(409, "image_cancelled", "Pembuatan gambar dibatalkan.")
                 if error is not None:
-                    known_rejection = error.status_code == 429 or error.code == "image_provider_unavailable"
+                    known_rejection = error.status_code == 429 or error.code in {
+                        "image_provider_unavailable",
+                        "image_provider_unconfigured",
+                        "image_provider_unauthorized",
+                    }
                     status = "failed" if known_rejection else "cancelled"
                     conn.execute(
                         """UPDATE creative_image_attempts SET status = ?, provenance_json = ?
                            WHERE workspace_id = ? AND asset_id = ?""",
                         (status, retry_marker if known_rejection else None, workspace_id, asset_id),
+                    )
+                    _record_audit(
+                        conn,
+                        workspace_id,
+                        actor_id,
+                        "creative_image.failed",
+                        "creative_asset",
+                        asset_id,
+                        {"error_code": error.code, "known_rejection": known_rejection, "offering_id": offering_id},
                     )
                     if job_claim and not known_rejection:
                         status = jobs.fail_tx(conn, *job_claim, {"code": "poster_outcome_unknown", "reservation_id": quota_reservation,
