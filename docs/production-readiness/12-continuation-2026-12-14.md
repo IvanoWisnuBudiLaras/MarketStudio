@@ -22,6 +22,14 @@ PO kemudian mengizinkan situs TKA diganti dengan MarketStudio dan 9Router pada t
 
 ## Langkah berikut
 
+Review independen menemukan dua kandidat blocker yang harus diverifikasi dan ditangani sebelum rilis: hasil job melalui `workspace_job_status` tidak memeriksa capability per jenis job; jalur gambar sinkron mengembalikan kuota saat hasil provider tidak diketahui. Koreksi reviewer: `is_public_mode()` saat ini memblokir worker AI di production, sehingga klaim worker aktif setelah kill switch dimatikan tidak berlaku. Dukungan AI privat baru harus memeriksa ulang kill switch dan allowlist sebelum dispatch. Jangan mengaktifkan AI atau merilis data tenant sampai penilaian dan pengujian selesai.
+
+Temuan tambahan reviewer: `npwp_encrypted` diisi Base64 dan digest tanpa kunci (`app/service.py`), bukan enkripsi; perlu penanganan data lama, kunci, duplikasi dan pengujian fail-closed. Image backend Compose tidak menyertakan `scripts.backup_restore` atau `pg_dump`, dan lokasi backup default tidak memiliki volume persisten. Tes backup lokal tidak membuktikan backup target. Keduanya blocker sampai ditangani dan dibuktikan.
+
+Database MarketStudio target memiliki 6 baris `tax_identities` menurut hitungan read-only. Jangan menghapus atau mengubah data tersebut tanpa backup dan rehearsal migrasi. Review juga menemukan RLS job memberi role runtime akses lintas tenant dan API serta worker memakai role yang sama; belum ada bukti bypass HTTP lintas tenant, tetapi gate isolasi database belum terbukti.
+
+Perbaikan dalam worktree: endpoint status dan replay job kini memeriksa capability baca saat ini. Tes mencakup pencabutan/pemulihan hak, anggota lain, lintas tenant dan replay impor/poster; reviewer independen memeriksa ulang dan tidak menemukan bypass lain pada jalur respons job workspace. `tests.test_v3_transport` dan `tests.test_jobs` lulus 45 tes. Suite gabungan PostgreSQL pertama gagal pada dua fixture yang belum mencakup tabel baru; daftar fixture diselaraskan dan kedua tes yang sebelumnya gagal lulus secara terpisah. Suite gabungan penuh belum diulang setelah perbaikan.
+
 1. Selesaikan Creative dengan consent yang tepat, analisis foto dan kategori, komposisi serta validasi layout; uji tanpa mengarang kemampuan provider.
 2. Tuntaskan gate backend dan keamanan yang masih terbuka di `06-independent-review.md`, termasuk isolasi worker, migration safety dan backup/restore target. Jalankan review independen sesuai `AGENTS.md` sebelum rilis.
 3. Inventarisasi frontend publik, kredensial dan deployment sebelumnya tanpa mengungkap rahasia. Rancang penggantian situs TKA dengan backup serta deployment yang menjaga data instance MarketStudio yang ada.

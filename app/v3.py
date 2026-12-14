@@ -1780,11 +1780,20 @@ def workspace_job_status(request: Request, workspace_id: str, job_id: str, princ
     job = service.get_job(job_id)
     if job.get("workspace_id") != workspace_id:
         raise DomainError(404, "job_not_found", "Pekerjaan tidak ditemukan pada workspace ini.")
+    capabilities = {
+        "catalog.bulk_import": ("products.read",),
+        "creative.poster_image": ("products.read", "creative.read"),
+    }.get(job.get("kind"))
+    if capabilities is None:
+        raise DomainError(404, "job_not_found", "Pekerjaan tidak ditemukan pada workspace ini.")
+    for capability in capabilities:
+        service.require_workspace_capability(workspace_id, principal, capability)
     return reply(request, 200, item=_job_summary(job))
 
 
 @app.get("/v1/workspaces/{workspace_id}/offerings/import-jobs/active", response_model=OptionalItem)
 def active_catalog_import(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    request.app.state.service.require_workspace_capability(workspace_id, principal, "products.read")
     job = request.app.state.service.active_catalog_import(workspace_id, principal)
     return reply(request, 200, item=_job_summary(job) if job else None)
 
@@ -1794,6 +1803,7 @@ def active_catalog_import(request: Request, workspace_id: str, principal: str = 
 def enqueue_catalog_import(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     service = request.app.state.service
     _require_write_role(service, workspace_id, principal)
+    service.require_workspace_capability(workspace_id, principal, "products.read")
     service.require_workspace_capability(workspace_id, principal, "products.write")
     rows = data.get("rows")
     if not isinstance(rows, list) or not rows or len(rows) > jobs.MAX_BULK_IMPORT_ROWS:
@@ -1813,6 +1823,7 @@ def enqueue_catalog_import(request: Request, workspace_id: str, principal: str =
 def retry_failed_catalog_import(request: Request, workspace_id: str, job_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     service = request.app.state.service
     _require_write_role(service, workspace_id, principal)
+    service.require_workspace_capability(workspace_id, principal, "products.read")
     service.require_workspace_capability(workspace_id, principal, "products.write")
     retry_job = service.retry_failed_import(
         workspace_id, principal, job_id, idempotency_key=request.headers.get("idempotency-key"),
@@ -1827,6 +1838,8 @@ def enqueue_creative_image_job(request: Request, workspace_id: str, principal: s
     service = request.app.state.service
     _require_ai_access(request, principal, workspace_id, "creative.generate", "image")
     _require_write_role(service, workspace_id, principal)
+    service.require_workspace_capability(workspace_id, principal, "products.read")
+    service.require_workspace_capability(workspace_id, principal, "creative.read")
     asset_id, offering_id, style = data.get("asset_id"), data.get("offering_id"), data.get("style")
     if not all(isinstance(value, str) and value for value in (asset_id, offering_id, style)):
         raise DomainError(422, "invalid_image_brief", "Pilih aset, produk atau jasa, dan gaya gambar.")

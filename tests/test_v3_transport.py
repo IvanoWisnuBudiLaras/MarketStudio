@@ -98,6 +98,65 @@ class TransportParity(unittest.TestCase):
         self.assertIsNone(self.new.get(f"{path}/active", headers=headers).json()["item"])
         self.assertEqual(submit("new-import").status_code, 202)
 
+    def test_job_results_require_current_capabilities(self):
+        service = app.state.service
+        owner = service.provision_admin_user(full_name="Owner", email="jobs-owner@example.test", password="ParityOnly123", workspace_name="Jobs")
+        admin = service.provision_admin_user(full_name="Admin", email="jobs-admin@example.test", password="ParityOnly123")
+        member = service.provision_admin_user(full_name="Member", email="jobs-member@example.test", password="ParityOnly123")
+        outsider = service.provision_admin_user(full_name="Outsider", email="jobs-outsider@example.test", password="ParityOnly123")
+        service.provision_super_admin(admin["user_id"])
+        workspace = owner["workspace"]["workspace_id"]
+        service.add_membership(workspace, member["user_id"], role="viewer")
+        token = service.login_user({"email": owner["email"], "password": "ParityOnly123"})["token"]
+        headers = {"X-Session-Token": token}
+        def user_headers(user):
+            return {"X-Session-Token": service.login_user({"email": user["email"], "password": "ParityOnly123"})["token"]}
+        member_headers, outside_headers = user_headers(member), user_headers(outsider)
+        for kind, capability in (("creative.poster_image", "creative.read"), ("catalog.bulk_import", "products.read")):
+            job = service.enqueue_job(kind, {}, workspace_id=workspace, created_by=owner["user_id"])
+            with service._tx(immediate=True) as conn:
+                conn.execute("UPDATE jobs SET status = 'succeeded', result_json = ? WHERE job_id = ?",
+                             (json.dumps({"marker": "private-result"}), job["job_id"]))
+            url = f"/v1/workspaces/{workspace}/jobs/{job['job_id']}"
+            self.assertEqual(self.new.get(url, headers=headers).status_code, 200)
+            self.assertEqual(self.new.get(url, headers=member_headers).status_code, 200)
+            self.assertEqual(self.new.get(url, headers=outside_headers).status_code, 404)
+            service.set_user_entitlement(admin["user_id"], owner["user_id"], capability, False, "Test revocation")
+            denied = self.new.get(url, headers=headers)
+            self.assertEqual(denied.status_code, 403)
+            self.assertNotIn("private-result", denied.text)
+            self.assertEqual(self.new.get(url, headers=member_headers).status_code, 200)
+            service.set_user_entitlement(admin["user_id"], owner["user_id"], capability, True, "Test restoration")
+            self.assertEqual(self.new.get(url, headers=headers).status_code, 200)
+
+        import_url = f"/v1/workspaces/{workspace}/offerings/import-jobs"
+        body = {"rows": [{"name": "Kopi", "unit": "pcs", "offering_type": "goods", "unit_price_idr": 1000}]}
+        keyed = {**headers, "Idempotency-Key": "import-replay"}
+        submitted = self.new.post(import_url, headers=keyed, json=body)
+        self.assertEqual(submitted.status_code, 202, submitted.text)
+        job_id = submitted.json()["item"]["job_id"]
+        with service._tx(immediate=True) as conn:
+            conn.execute("UPDATE jobs SET status = 'succeeded', result_json = ? WHERE job_id = ?",
+                         (json.dumps({"marker": "private-result"}), job_id))
+        service.set_user_entitlement(admin["user_id"], owner["user_id"], "products.read", False, "Test replay")
+        self.assertEqual(self.new.post(import_url, headers=keyed, json=body).status_code, 403)
+        self.assertEqual(self.new.get(f"{import_url}/active", headers=headers).status_code, 403)
+        self.assertEqual(self.new.post(f"{import_url}/{job_id}/retry-failed", headers=headers, json={}).status_code, 403)
+        service.set_user_entitlement(admin["user_id"], owner["user_id"], "products.read", True, "Restore access")
+        poster_url = f"/v1/workspaces/{workspace}/creative-image-jobs"
+        poster_body = {"asset_id": "image-fixture", "offering_id": "off-fixture", "style": "studio"}
+        poster_headers = {**headers, "Idempotency-Key": "poster-replay"}
+        poster = self.new.post(poster_url, headers=poster_headers, json=poster_body)
+        self.assertEqual(poster.status_code, 202, poster.text)
+        with service._tx(immediate=True) as conn:
+            conn.execute("UPDATE jobs SET status = 'succeeded', result_json = ? WHERE job_id = ?",
+                         (json.dumps({"marker": "private-result"}), poster.json()["item"]["job_id"]))
+        service.set_user_entitlement(admin["user_id"], owner["user_id"], "creative.read", False, "Test poster replay")
+        self.assertEqual(self.new.post(poster_url, headers=poster_headers, json=poster_body).status_code, 403)
+        service.set_user_entitlement(admin["user_id"], owner["user_id"], "creative.read", True, "Restore access")
+        service.set_user_entitlement(admin["user_id"], owner["user_id"], "products.read", False, "Test poster replay")
+        self.assertEqual(self.new.post(poster_url, headers=poster_headers, json=poster_body).status_code, 403)
+
     def test_transaction_reversal_is_atomic_idempotent_and_reported(self):
         session = self.new.post("/v1/sessions", json={"actor_id": "authorized", "passcode": self.credentials["authorized"]})
         headers = {"X-Session-Token": session.json()["item"]["token"]}

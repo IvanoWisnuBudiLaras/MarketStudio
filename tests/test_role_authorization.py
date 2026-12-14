@@ -447,6 +447,10 @@ class PostgresRoleAuthorizationTest(unittest.TestCase):
 
     _DOMAIN_TABLES = (
         "private_demo_accounts",
+        "ai_provider_configs", "ai_daily_usage", "ai_quota_reservations", "poster_dispatches",
+        "transaction_reversals", "ai_quota_overrides", "job_schedules", "jobs", "runtime_settings",
+        "user_feature_entitlements", "user_security_roles", "v3_pending_business_names",
+        "auth_rate_limits", "password_reset_tokens", "email_verification_tokens", "tax_identities", "users",
         "creative_assets",
         "creative_image_attempts",
         "poster_drafts",
