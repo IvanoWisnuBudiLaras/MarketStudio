@@ -51,7 +51,8 @@ class TransportParity(unittest.TestCase):
         identities.touch(mode=0o600)
         identities.write_text(json.dumps(self.credentials))
         context = patch.dict(os.environ, MARKETSTUDIO_ENV="test", MARKETSTUDIO_V3_SQLITE=str(root / "new.sqlite"),
-                             MARKETSTUDIO_V3_IDENTITIES=str(identities))
+                             MARKETSTUDIO_V3_IDENTITIES=str(identities),
+                             MARKETSTUDIO_TAX_IDENTITY_KEY="MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=")
         self.addCleanup(context.stop)
         context.start()
         self.new = self.enterContext(TestClient(app, raise_server_exceptions=False))

@@ -222,6 +222,7 @@ class PostgresIntegrationTest(unittest.TestCase):
     )
 
     def setUp(self) -> None:
+        self.enterContext(mock.patch.dict(os.environ, {"MARKETSTUDIO_TAX_IDENTITY_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="}))
         self.pg_url = PG_TEST_URL
         apply_migrations(self.pg_url)
         with db_transaction(database_url=self.pg_url) as conn:
@@ -2175,6 +2176,7 @@ class PostgresIntegrationTest(unittest.TestCase):
         via_proxy = {"x-marketstudio-proxy-secret": proxy_secret, "x-forwarded-proto": "https"}
         production = {
             "DATABASE_URL": runtime_dsn, "MARKETSTUDIO_DB_BACKEND": "postgres",
+            "MARKETSTUDIO_TAX_IDENTITY_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
             "MARKETSTUDIO_ENV": "production", "MARKETSTUDIO_PUBLIC_MODE": "1",
             "MARKETSTUDIO_AUTO_MIGRATE": "0", "MARKETSTUDIO_REGISTRATION_MODE": "open",
             "MARKETSTUDIO_ALLOWED_ORIGINS": "https://marketstudio.example",
@@ -2331,6 +2333,48 @@ class PostgresIntegrationTest(unittest.TestCase):
                 self.assertEqual(mail.call_count, 1)
                 get(f"/v1/workspaces/{real}/offerings", admin_auth, 404)
                 self.assertEqual(get(f"/v1/workspaces/{real}/offerings", reviewer)["items"], [])
+
+    def test_pg_tax_identity_legacy_migration(self) -> None:
+        import base64
+        import hashlib
+        import secrets
+        from concurrent.futures import ThreadPoolExecutor
+        from app.tax_identity import migrate
+
+        digits = b"012345674901000"
+        user = self.server.service.provision_admin_user(full_name="Tax fixture", email="tax@example.test",
+                                                        password="SandiAman123!", npwp=digits.decode())
+        with db_transaction(database_url=self.pg_url) as conn:
+            conn.execute("UPDATE tax_identities SET npwp_encrypted = ?, npwp_digest = ? WHERE user_id = ?",
+                         (base64.b64encode(digits).decode(), hashlib.sha256(digits).hexdigest(), user["user_id"]))
+        with db_transaction(database_url=self.pg_url) as conn:
+            self.assertEqual(migrate(conn), 1)
+        with db_transaction(database_url=self.pg_url) as conn:
+            self.assertEqual(migrate(conn), 0)
+            row = conn.execute("SELECT npwp_encrypted, npwp_digest FROM tax_identities WHERE user_id = ?", (user["user_id"],)).fetchone()
+            self.assertTrue(row["npwp_encrypted"].startswith("fernet:v1:"))
+            self.assertNotEqual(row["npwp_digest"], hashlib.sha256(digits).hexdigest())
+        def create(index):
+            try:
+                self.server.service.provision_admin_user(full_name="Tax race", email=f"tax-{index}@example.test",
+                                                         password="SandiAman123!", npwp="012345674901001")
+                return "created"
+            except DomainError as exc:
+                return exc.code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(create, (1, 2)), ("created", "npwp_already_registered"))
+        role = "tax_migrate_test_" + secrets.token_hex(6)
+        try:
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute(f"CREATE ROLE {role} NOLOGIN")
+            with self.assertRaises(DomainError) as denied:
+                with db_transaction(database_url=self.pg_url) as conn:
+                    conn.execute(f"SET LOCAL ROLE {role}")
+                    migrate(conn)
+            self.assertEqual(denied.exception.code, "tax_identity_migrator_required")
+        finally:
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute(f"DROP ROLE IF EXISTS {role}")
 
     def test_pg_native_separated_runtime_role_nobypassrls_auth_and_backup_restore(self) -> None:
         import psycopg
@@ -2489,6 +2533,18 @@ class PostgresIntegrationTest(unittest.TestCase):
                             conn.execute("TRUNCATE TABLE offerings, workspaces, users CASCADE")
                         res = restore_postgres(dump_file, self.pg_url, expected_checksum=meta.sha256)
                         self.assertTrue(res.sha256_verified)
+                        from app.tax_identity import assert_ready
+                        with db_transaction(database_url=self.pg_url) as conn:
+                            assert_ready(conn)
+                        with mock.patch.dict(os.environ, {"MARKETSTUDIO_TAX_IDENTITY_KEY": ""}):
+                            with self.assertRaises(DomainError):
+                                with db_transaction(database_url=self.pg_url) as conn:
+                                    assert_ready(conn)
+                        from cryptography.fernet import Fernet
+                        with mock.patch.dict(os.environ, {"MARKETSTUDIO_TAX_IDENTITY_KEY": Fernet.generate_key().decode()}):
+                            with self.assertRaises(DomainError):
+                                with db_transaction(database_url=self.pg_url) as conn:
+                                    assert_ready(conn)
                         grant_runtime_privileges(self.pg_url, role_name=runtime_role)
                         restored = svc.list_offerings(ws_id, reg["user_id"])
                         self.assertEqual(len(restored), 1)

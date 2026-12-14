@@ -215,6 +215,14 @@ async def lifespan(app: FastAPI):
             registration_mode=reg_mode,
         )
         init_db(service.db_config)
+    if env_mode == "production":
+        from app.tax_identity import assert_ready
+        try:
+            with service._tx() as conn:
+                assert_ready(conn)
+        except Exception:
+            service.close()
+            raise
     if os.environ.get("MARKETSTUDIO_ISOLATED_DEMO") == "1":
         if backend != "postgres" or env_mode != "production" or reg_mode != "closed" or not proxy_secret:
             service.close()

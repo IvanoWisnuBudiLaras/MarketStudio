@@ -757,9 +757,6 @@ class BaselineService:
             if limited:
                 raise DomainError(429, "rate_limited", "Batas pendaftaran trial sementara tercapai. Coba lagi nanti.")
         password_hash = _hash_password(password)
-        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest() if npwp_digits is not None else None
-        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii") if npwp_digits is not None else None
-
         with self._tx(immediate=True) as conn:
             if self._active_registration_mode() == "trial":
                 conn.acquire_write_lock("trial_registration_capacity")
@@ -772,10 +769,10 @@ class BaselineService:
             if existing_email:
                 raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
 
-            # Check unique NPWP
-            existing_npwp = conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone() if npwp_digest is not None else None
-            if existing_npwp:
-                raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
+            npwp_encrypted = npwp_digest = None
+            if npwp_digits is not None:
+                from app.tax_identity import protect
+                npwp_encrypted, npwp_digest = protect(conn, npwp_digits)
 
             user_id = f"usr_{uuid.uuid4().hex[:12]}"
             tax_identity_id = f"tax_{uuid.uuid4().hex[:12]}"
@@ -861,15 +858,14 @@ class BaselineService:
             npwp_optional=True,
         )
         password_hash = _hash_password(valid_password)
-        npwp_digest = hashlib.sha256(npwp_digits.encode("utf-8")).hexdigest() if npwp_digits is not None else None
-        npwp_encrypted = base64.b64encode(npwp_digits.encode("utf-8")).decode("ascii") if npwp_digits is not None else None
-
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"auth_user:{clean_email}")
             if conn.execute("SELECT user_id FROM users WHERE email = ?", (clean_email,)).fetchone():
                 raise DomainError(409, "email_already_registered", "Alamat email sudah terdaftar.", {"email": "Email sudah digunakan."})
-            if npwp_digest is not None and conn.execute("SELECT tax_identity_id FROM tax_identities WHERE npwp_digest = ?", (npwp_digest,)).fetchone():
-                raise DomainError(409, "npwp_already_registered", "NPWP sudah terdaftar pada akun lain.", {"npwp": "NPWP sudah terdaftar."})
+            npwp_encrypted = npwp_digest = None
+            if npwp_digits is not None:
+                from app.tax_identity import protect
+                npwp_encrypted, npwp_digest = protect(conn, npwp_digits)
 
             user_id = f"usr_{uuid.uuid4().hex[:12]}"
             now = _utc_now()

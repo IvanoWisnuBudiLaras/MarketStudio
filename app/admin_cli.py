@@ -73,6 +73,9 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
     reconcile.add_argument("--tokens", type=int, default=0)
     reconcile.add_argument("--apply", action="store_true", help="Write the reviewed settlement and audit event; default is read-only")
 
+    tax_migration = sub.add_parser("migrate-tax-identities", help="Encrypt legacy tax identities; stop all older application writers first")
+    tax_migration.add_argument("--apply", action="store_true", required=True, help="Apply the migration in one transaction")
+
     args = parser.parse_args(argv)
     try:
         password = _read_password(password_stdin=args.password_stdin, stdin=stdin) if args.command == "provision-admin" else None
@@ -83,6 +86,12 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
         )
         service = BaselineService(db_cfg)
         try:
+            if args.command == "migrate-tax-identities":
+                from app.tax_identity import migrate
+                with service._tx(immediate=True) as conn:
+                    converted = migrate(conn)
+                print(json.dumps({"converted": converted}))
+                return 0
             if args.command == "reconcile-ai-quota":
                 print(json.dumps(service.reconcile_historical_ai_quota(
                     args.admin_id, args.reservation_id, args.outcome, args.evidence_sha256, tokens=args.tokens, apply=args.apply,

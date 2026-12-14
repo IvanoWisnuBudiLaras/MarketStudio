@@ -18,6 +18,7 @@ class ProductionComposeTest(unittest.TestCase):
             self.skipTest("Docker Compose is not installed")
         root = Path(__file__).resolve().parents[1]
         env = {**os.environ, "POSTGRES_PASSWORD": "fixture-db", "MARKETSTUDIO_PROXY_SECRET": "fixture-proxy",
+               "MARKETSTUDIO_TAX_IDENTITY_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
                "MARKETSTUDIO_ADMIN_TOTP_SECRET": "fixture-totp", "DATABASE_URL": "postgresql://api:fixture@db/app",
                "DIRECT_DATABASE_URL": "postgresql://migrator:fixture@db/app",
                "MARKETSTUDIO_WORKER_DATABASE_URL": "postgresql://worker:fixture@db/app",

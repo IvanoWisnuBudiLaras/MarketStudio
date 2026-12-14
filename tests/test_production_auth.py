@@ -111,6 +111,7 @@ def _extract_token(body: str) -> str:
 
 class ProductionAuthServiceTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"MARKETSTUDIO_TAX_IDENTITY_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="}))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db_path = str(Path(self.tmp.name) / "prod_auth.sqlite3")
@@ -355,6 +356,7 @@ except ModuleNotFoundError:
 @unittest.skipUnless(TestClient is not None and v3_mod is not None, "Install the v3 extra to run FastAPI production auth tests.")
 class ProductionFastApiAuthTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"MARKETSTUDIO_TAX_IDENTITY_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="}))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db_path = Path(self.tmp.name) / "prod_v3.sqlite3"
@@ -371,6 +373,48 @@ class ProductionFastApiAuthTests(unittest.TestCase):
         )
         self.allowed_origins = frozenset({"https://app.marketstudio.test"})
         self.proxy_secret = "proxy-secret-candidate-token-24chars"
+
+    def test_production_startup_rejects_missing_tax_key(self):
+        fake_settings = ("sqlite", self.db_path, {}, None, self.allowed_origins, self.proxy_secret)
+        env = {"MARKETSTUDIO_ENV": "production", "MARKETSTUDIO_PUBLIC_MODE": "1",
+               "MARKETSTUDIO_REGISTRATION_MODE": "closed", "MARKETSTUDIO_TAX_IDENTITY_KEY": ""}
+        with patch.dict(os.environ, env), patch.object(v3_mod, "production_settings", return_value=fake_settings):
+            with self.assertRaises(DomainError) as error:
+                with TestClient(v3_mod.app):
+                    pass
+        self.assertEqual(error.exception.code, "tax_identity_key_unavailable")
+
+    def test_production_startup_requires_migrated_data_and_matching_tax_key(self):
+        import base64
+        import hashlib
+        from cryptography.fernet import Fernet
+        from app.db import init_db
+        from app.tax_identity import migrate
+
+        service = BaselineService(str(self.db_path))
+        self.addCleanup(service.close)
+        init_db(service.db_config)
+        digits = b"012345674901000"
+        service.provision_admin_user(full_name="Tax", email="tax-startup@example.test", password="Password123!", npwp=digits.decode())
+        with service._tx(immediate=True) as conn:
+            conn.execute("UPDATE tax_identities SET npwp_encrypted = ?, npwp_digest = ?",
+                         (base64.b64encode(digits).decode(), hashlib.sha256(digits).hexdigest()))
+        fake_settings = ("sqlite", self.db_path, {}, None, self.allowed_origins, self.proxy_secret)
+        env = {"MARKETSTUDIO_ENV": "production", "MARKETSTUDIO_PUBLIC_MODE": "1", "MARKETSTUDIO_REGISTRATION_MODE": "closed"}
+        with patch.dict(os.environ, env), patch.object(v3_mod, "production_settings", return_value=fake_settings):
+            with self.assertRaises(DomainError) as legacy:
+                with TestClient(v3_mod.app):
+                    pass
+            self.assertEqual(legacy.exception.code, "tax_identity_migration_required")
+            with service._tx(immediate=True) as conn:
+                self.assertEqual(migrate(conn), 1)
+            with patch.dict(os.environ, {"MARKETSTUDIO_TAX_IDENTITY_KEY": Fernet.generate_key().decode()}):
+                with self.assertRaises(DomainError) as wrong:
+                    with TestClient(v3_mod.app):
+                        pass
+                self.assertEqual(wrong.exception.code, "tax_identity_integrity_error")
+            with TestClient(v3_mod.app) as client:
+                self.assertEqual(client.get("/health").status_code, 200)
 
     def test_production_settings_fail_closed_matrix(self):
         base = {
