@@ -1854,10 +1854,26 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
 
 .worksheet-editor [data-u-comp="slide-tab-bar"] {
   scroll-snap-type: x mandatory;
-  scroll-padding-inline-start: 6px;
+  scroll-padding-inline-start: 8px;
+  padding-inline-start: 6px !important;
   padding-inline-end: 140px !important;
+  gap: 4px;
 }
-.worksheet-editor [data-u-comp="slide-tab-item"] { scroll-snap-align: start; }
+.worksheet-editor [data-u-comp="slide-tab-item"] {
+  scroll-snap-align: start;
+  flex-shrink: 0;
+}
+.worksheet-editor [data-u-comp="sheet-bar"] button,
+.worksheet-editor button[data-u-comp^="sheet-bar-"] {
+  background: transparent !important;
+  color: var(--text-primary) !important;
+  border-color: transparent !important;
+  min-height: 28px;
+}
+.worksheet-editor [data-u-comp="sheet-bar"] button:hover:not(:disabled),
+.worksheet-editor button[data-u-comp^="sheet-bar-"]:hover:not(:disabled) {
+  background: var(--surface-elevated) !important;
+}
 
 
 /* ==========================================================================

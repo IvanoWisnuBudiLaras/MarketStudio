@@ -6,19 +6,17 @@
 
 ## 1. Rekonsiliasi `02-acceptance.csv` (98 Kriteria)
 
-- **Temuan backup:** Seluruh salinan `docs/production-readiness/02-acceptance.csv` di Git (`3e34cf45`) dan worktree hanya berisi **55 baris** (`A01`–`P06`) karena terpotong pada sesi sebelumnya (`.projectmem/issues/0059` & `0076`).
-- **Rekonstruksi jujur tanpa mengarang requirement/PASS:**
-  - 55 baris asli (`A01`–`P06`) dipertahankan verbatim, hanya menambah bukti teruji terbaru pada `C05`, `Q04`, dan `W03`.
-  - 40 baris pasca-`P06` yang terdokumentasi eksplisit di `05-handoff.md`, `07-functional-completion.md`, `09-remaining-core.md`, dan `evidence/creative-ux-handoff-20261213.md` (`P07`–`P10`, `S01`–`S18`, `U01`–`U07`, `F01`–`F05`, `R01`–`R06`) direkonsiliasi dengan penanda `[rekonstruksi dari dokumen readiness; CSV asli pasca-P06 hilang dari backup]`.
-  - **Tally Terenumerasi (95 / 98, 3 ID tidak ditemukan di backup tanpa mengarang):**
-    - `PASS_TERMINAL`: **32**
-    - `PASS_CONTRACT`: **18**
+- **Baseline permanen tersimpan:** Salinan asli 98 kriteria (`MarketStudio_Acceptance_Checklist_2.csv`) disimpan utuh di `docs/production-readiness/02-acceptance-baseline-98.csv` (`98` ID unik `A01`–`R07`), dan dilindungi dari truncation oleh `tests/test_acceptance_matrix.py`.
+- **Rekonsiliasi penuh 98 / 98 terhadap definisi asli:**
+  - Seluruh 98 baris di `docs/production-readiness/02-acceptance.csv` kini mencocokkan ID, Gate (`K`/`M`), dan Kriteria verbatim dari `02-acceptance-baseline-98.csv` tanpa tag rekonstruksi dan tanpa mengarang status `PASS`.
+  - **Tally Aktual (98 / 98):**
+    - `PASS_TERMINAL`: **33**
+    - `PASS_CONTRACT`: **19**
     - `PASS`: **2**
-    - **Total PASS-class:** **52**
-    - `PARTIAL`: **37**
+    - **Total PASS-class:** **54 / 98**
+    - `PARTIAL`: **39**
     - `BLOCKED`: **5**
-    - `UNVERIFIED_MISSING_BASELINE`: **1** (`S01`)
-    - Hilang dari backup (tidak dikarang): **3**
+- **Dokumentasi Creative Studio permanen:** `docs/products/creative-studio/ACCEPTANCE_CRITERIA.md` kini menyimpan tabel kanonik `P01`–`P10` dan seluruh kontrak UX/implementasi terbaru (`P07`, `P08`, `P09`, `P10`, `U01`/`U03`/`U07`).
 
 ## 2. Fungsionalitas Terverifikasi
 
