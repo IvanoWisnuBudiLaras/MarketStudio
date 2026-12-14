@@ -1,6 +1,6 @@
 export const SPLIT_MIN_RIGHT_PCT = 25;
-export const SPLIT_MAX_RIGHT_PCT = 55;
-export const SPLIT_DEFAULT_RIGHT_PCT = 35;
+export const SPLIT_MAX_RIGHT_PCT = 60;
+export const SPLIT_DEFAULT_RIGHT_PCT = 48;
 export const SPLIT_KEYBOARD_STEP_PCT = 2;
 export const SPLIT_KEYBOARD_LARGE_STEP_PCT = 5;
 
@@ -10,7 +10,7 @@ export type SplitWorkspacePrefs = {
 };
 
 export const DEFAULT_SPLIT_PREFS: SplitWorkspacePrefs = {
-  open: true,
+  open: false,
   rightWidthPct: SPLIT_DEFAULT_RIGHT_PCT,
 };
 

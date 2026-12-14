@@ -12,13 +12,15 @@ import uuid
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from app.ai_copy import TONES, generate_copy
 from app.ai_image import (
-    STYLES, ImageProvider, configured_provider, normalize_image, provider_error, synthetic_prompt,
+    STYLES, ImageProvider, background_prompt, configured_provider, normalize_image, provider_error, synthetic_prompt,
+    validate_background_effects, validate_background_instructions,
 )
 from app.catalog import render_catalog
 from app.creative import (
@@ -26,14 +28,17 @@ from app.creative import (
     DEFAULT_ASSETS_DIR,
     LICENSED_LOCAL_ASSETS,
     SUPPORTED_EXPORT_FORMATS,
+    automatic_poster_direction,
     compute_draft_revision_hash,
     encode_png_rgb,
     load_and_verify_asset,
+    normalize_catalog_photo,
     render_poster_artifact,
     validate_export_request,
     validate_poster_draft_input,
     validate_preview_request,
 )
+from app import jobs
 from app.db import (
     DEFAULT_DB_PATH,
     DatabaseConfig,
@@ -117,6 +122,21 @@ def _normalize_occurred_at(raw: Any, provided: bool = False) -> str:
         raise DomainError(422, "invalid_timestamp", "occurred_at wajib menyertakan timezone/offset (tidak boleh naive).")
     return dt.astimezone(timezone.utc).isoformat()
 
+
+_OFFERING_PHOTO_PREFIXES = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
+MAX_OFFERING_PHOTO_ORIGINAL_CHARS = 7_000_000
+MAX_OFFERING_PHOTO_PREVIEW_CHARS = 500_000
+
+def _validated_photo_data_url(raw: Any, max_chars: int, field: str) -> str:
+    if not isinstance(raw, str) or not raw.startswith(_OFFERING_PHOTO_PREFIXES):
+        raise DomainError(422, "validation_error", "Foto harus berupa data URL PNG, JPEG, atau WebP.", {field: "Format gambar harus PNG, JPG, atau WebP."})
+    if len(raw) > max_chars:
+        raise DomainError(422, "validation_error", "Ukuran foto melebihi batas.", {field: "Ukuran gambar terlalu besar."})
+    try:
+        base64.b64decode(raw.split(",", 1)[1], validate=True)
+    except ValueError as exc:
+        raise DomainError(422, "validation_error", "Data foto tidak valid.", {field: "Data gambar tidak valid."}) from exc
+    return raw
 
 def _hash_payload(payload: dict[str, Any]) -> str:
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -379,11 +399,193 @@ class BaselineService:
             ("auth.trial_registered", "user", user_id),
         ).fetchone())
 
+    def open_postgres_pool(self) -> None:
+        """Open the runtime pool once, after database startup checks."""
+        if self.backend == "postgres" and self._pool is None:
+            self._pool = PostgresPoolManager(self.db_config)
+            self._owns_pool = True
+
     def close(self) -> None:
         """Close owned database pool resources cleanly."""
         if self._owns_pool and self._pool is not None:
             self._pool.close()
+            self._pool = None
             self._owns_pool = False
+
+
+    # --- Antrean pekerjaan (jobs) ---
+    def enqueue_job(self, kind, payload=None, workspace_id="", created_by="system", idempotency_key=None,
+                    max_attempts=jobs.DEFAULT_MAX_ATTEMPTS, *, single_active_import=False):
+        with self._tx(immediate=True) as conn:
+            return jobs.enqueue_tx(conn, kind=kind, payload=payload, workspace_id=workspace_id,
+                                   created_by=created_by, idempotency_key=idempotency_key,
+                                   max_attempts=max_attempts, single_active_import=single_active_import)
+
+    def claim_job(self, worker_id, lease_seconds=jobs.DEFAULT_LEASE_SECONDS):
+        with self._tx(immediate=True) as conn:
+            return jobs.claim_tx(conn, worker_id, lease_seconds=lease_seconds)
+
+    def heartbeat_job(self, job_id, worker_id, progress=None, message=None, lease_seconds=jobs.DEFAULT_LEASE_SECONDS):
+        with self._tx(immediate=True) as conn:
+            return jobs.heartbeat_tx(conn, job_id, worker_id, progress=progress, message=message,
+                                     lease_seconds=lease_seconds)
+
+    def complete_job(self, job_id, worker_id, result=None):
+        with self._tx(immediate=True) as conn:
+            return jobs.complete_tx(conn, job_id, worker_id, result)
+
+    def fail_job(self, job_id, worker_id, error, retryable=True):
+        with self._tx(immediate=True) as conn:
+            status = jobs.fail_tx(conn, job_id, worker_id, error, retryable=retryable)
+            if status != "ignored" and jobs.reconcile_interrupted_poster_tx(conn, job_id, jobs.to_iso(jobs.utc_now())):
+                return "failed"
+            return status
+
+    def cancel_job(self, job_id):
+        with self._tx(immediate=True) as conn:
+            return jobs.cancel_tx(conn, job_id)
+
+    def retry_job(self, job_id):
+        with self._tx(immediate=True) as conn:
+            return jobs.retry_tx(conn, job_id)
+
+    def list_jobs(self, workspace_id=None, status=None, kind=None, limit=50, offset=0):
+        with self._tx() as conn:
+            return jobs.list_jobs_tx(conn, workspace_id=workspace_id, status=status, kind=kind, limit=limit, offset=offset)
+
+    def get_job(self, job_id):
+        with self._tx() as conn:
+            return jobs.get_job_tx(conn, job_id)
+
+    def register_schedule(self, name, kind, interval_seconds, payload=None, first_run_at=None):
+        with self._tx(immediate=True) as conn:
+            return jobs.register_schedule_tx(conn, name=name, kind=kind, interval_seconds=interval_seconds,
+                                             payload=payload, first_run_at=first_run_at)
+
+    def scheduler_tick(self, owner):
+        with self._tx(immediate=True) as conn:
+            return jobs.scheduler_tick_tx(conn, owner)
+
+    def recover_expired_jobs(self):
+        with self._tx(immediate=True) as conn:
+            return jobs.recover_expired_tx(conn)
+
+    def active_catalog_import(self, workspace_id, actor_id):
+        with self._tx() as conn:
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
+            return jobs.active_catalog_import_tx(conn, workspace_id, actor_id)
+
+    def retry_failed_import(self, workspace_id, actor_id, job_id, idempotency_key=None, corrected_rows=None):
+        with self._tx(immediate=True) as conn:
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
+            job = jobs.get_job_tx(conn, job_id)
+            if not job or job.get("workspace_id") != workspace_id or job.get("kind") != "catalog.bulk_import":
+                raise DomainError(404, "job_not_found", "Pekerjaan impor tidak ditemukan pada workspace ini.")
+            result = job.get("result") or {}
+            failed = result.get("failed") or []
+            payload = job.get("payload") or {}
+            payload_rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+            failed_indexes = sorted({
+                entry["index"] for entry in failed
+                if isinstance(entry, dict) and isinstance(entry.get("index"), int)
+            })
+            if (job.get("status") != "succeeded" or not failed_indexes
+                    or any(index < 0 or index >= len(payload_rows) for index in failed_indexes)):
+                raise DomainError(422, "nothing_to_retry", "Tidak ada baris gagal yang dapat diulang.")
+            if corrected_rows is not None and (
+                not isinstance(corrected_rows, list)
+                or len(corrected_rows) != len(failed_indexes)
+                or not all(isinstance(row, dict) for row in corrected_rows)
+            ):
+                raise DomainError(422, "invalid_import", "Koreksi harus mencakup seluruh baris gagal sesuai urutannya.")
+            retry_indexes = payload.get("row_indexes")
+            retry_payload = {
+                "workspace_id": workspace_id,
+                "actor_id": actor_id,
+                "rows": corrected_rows if corrected_rows is not None else [payload_rows[index] for index in failed_indexes],
+                "row_indexes": [retry_indexes[index] if retry_indexes else index for index in failed_indexes],
+                "idempotency_prefix": payload.get("idempotency_prefix") or f"job:{job_id}:",
+            }
+            return jobs.enqueue_tx(
+                conn, kind="catalog.bulk_import", payload=retry_payload,
+                workspace_id=workspace_id, created_by=actor_id,
+                idempotency_key=idempotency_key or f"retry:{job_id}:{_hash_payload(retry_payload)}",
+                single_active_import=True,
+            )
+
+    def list_job_schedules(self, actor_id):
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, actor_id)
+            return jobs.list_schedules_tx(conn)
+
+    def set_job_schedule_enabled(self, actor_id, name, enabled):
+        with self._tx(immediate=True) as conn:
+            self._assert_super_admin_tx(conn, actor_id)
+            return jobs.set_schedule_enabled_tx(conn, name, enabled)
+
+    def reconcile_historical_ai_quota(self, admin_id, reservation_id, outcome, evidence_sha256, *, tokens=0, apply=False):
+        """Reconcile one old orphan only after an operator verifies external evidence."""
+        from app import quota
+
+        if (outcome not in {"committed", "refunded"} or type(tokens) is not int or not 0 <= tokens <= 2_147_483_647
+                or (outcome == "refunded" and tokens) or not isinstance(evidence_sha256, str)
+                or len(evidence_sha256) != 64 or any(char not in "0123456789abcdef" for char in evidence_sha256)):
+            raise DomainError(422, "invalid_reconciliation", "Pilih hasil yang sudah diverifikasi dan isi SHA-256 bukti.")
+        with self._tx(immediate=apply) as conn:
+            self._assert_super_admin_tx(conn, admin_id)
+            row = conn.execute(
+                "SELECT workspace_id, principal, day, operation, status, created_at, tokens FROM ai_quota_reservations WHERE reservation_id = ?",
+                (reservation_id,),
+            ).fetchone()
+            if row is None:
+                raise DomainError(404, "reservation_not_found", "Reservasi kuota tidak ditemukan.")
+            if row["status"] != "reserved":
+                if row["status"] == outcome and int(row["tokens"]) == tokens:
+                    return {"reservation_id": reservation_id, "status": outcome, "changed": False}
+                raise DomainError(409, "reservation_already_settled", "Reservasi sudah memiliki hasil akhir yang berbeda.")
+            created_at = datetime.fromisoformat(row["created_at"])
+            if created_at.tzinfo is None or datetime.now(timezone.utc) - created_at < timedelta(days=1):
+                raise DomainError(409, "reservation_not_historical", "Rekonsiliasi manual hanya berlaku untuk reservasi historis.")
+            if conn.execute("SELECT 1 FROM poster_dispatches WHERE reservation_id = ?", (reservation_id,)).fetchone():
+                raise DomainError(409, "reservation_has_dispatch", "Reservasi terhubung ke pekerjaan dan harus dipulihkan melalui worker.")
+            if not apply:
+                return {"reservation_id": reservation_id, "status": "reserved", "proposed_outcome": outcome, "changed": False}
+            conn.acquire_write_lock(f"ai_quota:{row['principal']}:{row['day']}:{row['operation']}")
+            aggregate = conn.execute(
+                "SELECT reserved FROM ai_daily_usage WHERE workspace_id = ? AND principal = ? AND day = ? AND operation = ?",
+                (row["workspace_id"], row["principal"], row["day"], row["operation"]),
+            ).fetchone()
+            if not aggregate or aggregate["reserved"] < 1 or not quota.settle_tx(conn, reservation_id, outcome, tokens=tokens):
+                raise DomainError(409, "reservation_reconciliation_conflict", "Status reservasi atau agregat berubah. Periksa kembali sebelum mengulang.")
+            _record_audit(conn, row["workspace_id"], admin_id, "system.ai_quota_reconciled", "ai_quota_reservation",
+                          reservation_id, {"outcome": outcome, "tokens": tokens, "evidence_sha256": evidence_sha256})
+            return {"reservation_id": reservation_id, "status": outcome, "changed": True}
+
+    def purge_settled_ai_quota(self, older_than_days=30):
+        cutoff = (jobs.utc_now() - jobs.timedelta(days=int(older_than_days))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._tx(immediate=True) as conn:
+            removed = conn.execute(
+                "DELETE FROM ai_quota_reservations WHERE status IN ('committed', 'refunded') AND settled_at < ?",
+                (cutoff,),
+            )
+            conn.execute(
+                """DELETE FROM ai_daily_usage WHERE updated_at < ? AND reserved = 0
+                   AND NOT EXISTS (
+                        SELECT 1 FROM ai_quota_reservations r
+                        WHERE r.workspace_id = ai_daily_usage.workspace_id
+                          AND r.principal = ai_daily_usage.principal
+                          AND r.day = ai_daily_usage.day
+                          AND r.operation = ai_daily_usage.operation
+                          AND r.status = 'reserved'
+                   )""",
+                (cutoff,),
+            )
+            return int(removed.rowcount)
+
+    def run_backup_job(self):
+        from scripts.backup_restore import backup_database  # ponytail: dipakai hanya oleh job backup terjadwal
+        meta = backup_database(self.db_config)
+        return {"backup": str(getattr(meta, "backup_path", meta))}
 
     def _tx(self, immediate: bool = False):
         return db_transaction(self.db_config, immediate=immediate, pool=self._pool)
@@ -808,7 +1010,9 @@ class BaselineService:
             demo = demo_account(conn, user_id) if self.backend == "postgres" else None
             require_demo_access(demo)
             mfa_verified_at = None
-            if _is_production_env() and conn.execute(
+            from app.admin_auth import admin_totp_secret
+
+            if (_is_production_env() or admin_totp_secret() is not None) and conn.execute(
                 "SELECT 1 FROM user_security_roles WHERE user_id = ? AND global_role = 'SUPER_ADMIN'", (user_id,),
             ).fetchone():
                 from app.admin_auth import verified_counter
@@ -1352,8 +1556,34 @@ class BaselineService:
     def get_admin_system_health(self, user_id: str) -> dict[str, Any]:
         with self._tx() as conn:
             self._assert_super_admin_tx(conn, user_id)
-            conn.execute("SELECT 1 AS healthy").fetchone()
-        return {"backend": "reachable", "database": "reachable", "checked_at": _utc_now(), "worker_monitoring": "not_configured", "provider_monitoring": "not_configured"}
+            status_rows = conn.execute(
+                """SELECT status, COUNT(*) AS total,
+                          (SELECT COUNT(*) FROM jobs WHERE status = 'running' AND lease_expires_at > ?) AS active_leases
+                   FROM jobs GROUP BY status""",
+                (jobs.to_iso(jobs.utc_now()),),
+            ).fetchall()
+            counts = {row["status"]: int(row["total"]) for row in status_rows}
+            active_leases = next((int(row["active_leases"]) for row in status_rows if row["status"] == "running"), 0)
+            registration_enabled = self._runtime_setting_tx(conn, "registration")
+            schedules = conn.execute(
+                """SELECT COUNT(*) AS total, MAX(last_run_at) AS last_run, MAX(lease_expires_at) AS leased_until
+                   FROM job_schedules WHERE enabled = 1"""
+            ).fetchone()
+        return {
+            "backend": "reachable",
+            "registration_enabled": registration_enabled,
+            "database": "reachable",
+            "checked_at": _utc_now(),
+            "worker_monitoring": "active" if active_leases else "idle",
+            "provider_monitoring": "not_configured",
+            "jobs": {
+                **{status: counts.get(status, 0) for status in jobs.STATUSES},
+                "active_leases": active_leases,
+                "schedules_enabled": int(schedules["total"]),
+                "scheduler_last_run": schedules["last_run"],
+                "scheduler_lease_until": schedules["leased_until"],
+            },
+        }
 
     def list_admin_users(self, actor_id: str, search: str = "", limit: int = 20, offset: int = 0, status: str = "", global_role: str = "") -> dict[str, Any]:
         if len(search) > 120 or not 1 <= limit <= 50 or not 0 <= offset <= 100000:
@@ -1873,6 +2103,68 @@ class BaselineService:
             _record_audit(conn, workspace_id, actor, "offering.unarchived", "offering", offering_id, {**result, "reason": reason.strip()})
             return self._visible_offering(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
+    def list_offering_photos(self, workspace_id: str, actor_id: str | None) -> list[dict[str, Any]]:
+        with self._tx() as conn:
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+            rows = conn.execute(
+                "SELECT offering_id, preview_data_url, updated_at FROM offering_photos WHERE workspace_id = ? ORDER BY offering_id",
+                (workspace_id,),
+            ).fetchall()
+            return [{"offering_id": row["offering_id"], "preview_data_url": row["preview_data_url"], "updated_at": row["updated_at"]} for row in rows]
+
+    def get_offering_photo(self, workspace_id: str, offering_id: str, actor_id: str | None) -> dict[str, Any]:
+        with self._tx() as conn:
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+            row = conn.execute(
+                "SELECT original_data_url, preview_data_url, updated_at FROM offering_photos WHERE workspace_id = ? AND offering_id = ?",
+                (workspace_id, offering_id),
+            ).fetchone()
+            if not row:
+                raise DomainError(404, "photo_not_found", "Foto produk tidak ditemukan.")
+            return {"offering_id": offering_id, "original_data_url": row["original_data_url"], "preview_data_url": row["preview_data_url"], "updated_at": row["updated_at"]}
+
+    def set_offering_photo(
+        self, workspace_id: str, offering_id: str, actor_id: str | None, data: dict[str, Any], actor: str = "synthetic_owner",
+    ) -> dict[str, Any]:
+        original = _validated_photo_data_url(data.get("original_data_url"), MAX_OFFERING_PHOTO_ORIGINAL_CHARS, "original_data_url")
+        preview = _validated_photo_data_url(data.get("preview_data_url"), MAX_OFFERING_PHOTO_PREVIEW_CHARS, "preview_data_url")
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"workspace:{workspace_id}")
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
+            row = conn.execute(
+                "SELECT 1 FROM offerings WHERE workspace_id = ? AND offering_id = ?", (workspace_id, offering_id),
+            ).fetchone()
+            if not row:
+                raise DomainError(404, "offering_not_found", "Offering tidak ditemukan pada workspace ini.")
+            updated_at = _utc_now()
+            conn.execute(
+                """
+                INSERT INTO offering_photos (workspace_id, offering_id, original_data_url, preview_data_url, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (workspace_id, offering_id) DO UPDATE SET
+                    original_data_url = excluded.original_data_url,
+                    preview_data_url = excluded.preview_data_url,
+                    updated_at = excluded.updated_at
+                """,
+                (workspace_id, offering_id, original, preview, updated_at),
+            )
+            _record_audit(conn, workspace_id, actor, "offering.photo_updated", "offering", offering_id, {
+                "offering_id": offering_id, "original_chars": len(original), "preview_chars": len(preview),
+            })
+            return {"offering_id": offering_id, "preview_data_url": preview, "updated_at": updated_at}
+
+    def delete_offering_photo(
+        self, workspace_id: str, offering_id: str, actor_id: str | None, actor: str = "synthetic_owner",
+    ) -> dict[str, Any]:
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"workspace:{workspace_id}")
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.write")
+            deleted = conn.execute(
+                "DELETE FROM offering_photos WHERE workspace_id = ? AND offering_id = ?", (workspace_id, offering_id),
+            ).rowcount
+            _record_audit(conn, workspace_id, actor, "offering.photo_deleted", "offering", offering_id, {"offering_id": offering_id, "deleted": deleted > 0})
+            return {"offering_id": offering_id, "deleted": deleted > 0}
+
     def save_pricing_decision(
         self,
         workspace_id: str,
@@ -2220,6 +2512,7 @@ class BaselineService:
             total_cogs_idr: int | None = 0
             sale_cogs_status = "assessed"
             line_results: list[dict[str, Any]] = []
+            batch_allocations: dict[str, Decimal] = {}
 
             for line in validated.lines:
                 off = conn.execute(
@@ -2307,8 +2600,7 @@ class BaselineService:
                     )
 
                     # Keep inventory_batches.qty_remaining synchronized with inventory_pools (FEFO via v3_batch_expiry)
-                    batches = conn.execute(
-                        """
+                    batch_query = """
                         SELECT b.batch_id, b.qty_remaining
                         FROM inventory_batches b
                         LEFT JOIN v3_batch_expiry e ON e.batch_id = b.batch_id
@@ -2317,9 +2609,17 @@ class BaselineService:
                                  e.expires_at ASC,
                                  b.occurred_at ASC,
                                  b.batch_id ASC
-                        """,
-                        (workspace_id, line.offering_id),
-                    ).fetchall()
+                        """
+                    batch_scope = (workspace_id, line.offering_id)
+                    first_batch = (
+                        conn.execute(batch_query + " LIMIT 1", batch_scope).fetchone()
+                        if conn.dialect == "postgres"
+                        else None
+                    )
+                    if first_batch and Decimal(first_batch["qty_remaining"]) >= line.qty:
+                        batches = (first_batch,)
+                    else:
+                        batches = conn.execute(batch_query, batch_scope).fetchall()
                     rem_deduct = line.qty
                     for b in batches:
                         if rem_deduct <= 0:
@@ -2330,7 +2630,11 @@ class BaselineService:
                             "UPDATE inventory_batches SET qty_remaining = ? WHERE batch_id = ?",
                             (str(b_rem - take), b["batch_id"]),
                         )
+                        batch_allocations[b["batch_id"]] = batch_allocations.get(b["batch_id"], Decimal(0)) + take
                         rem_deduct -= take
+
+                    if rem_deduct != 0:
+                        raise DomainError(409, "inventory_inconsistent", "Rincian batch tidak sesuai dengan stok tercatat.")
 
                     if fault_injector is not None and fault_stage == "stock_movements":
                         fault_injector(conn)
@@ -2448,7 +2752,9 @@ class BaselineService:
                 "occurred_at": occurred_at,
                 "recorded_at": recorded_at,
             }
-            _record_audit(conn, workspace_id, actor, "sale.created", "sale", sale_id, result)
+            _record_audit(conn, workspace_id, actor, "sale.created", "sale", sale_id, {
+                **result, "batch_allocations": {key: str(qty) for key, qty in batch_allocations.items()},
+            })
             self._save_idempotency(
                 conn, workspace_id, "create_sale", idempotency_key, req_hash, 201, result, recorded_at
             )
@@ -2458,6 +2764,172 @@ class BaselineService:
 
             return 201, self._visible_sale(result, self._offering_read_scope_tx(conn, workspace_id, actor_id))
 
+    def reverse_transaction(self, workspace_id, actor_id, kind, original_id, reason, idempotency_key):
+        """Append the reversal on the current ledger date; keep the source rows immutable."""
+        sources = {"sale": ("sales", "sale_id"), "purchase": ("purchases", "purchase_id")}
+        if kind not in sources:
+            raise DomainError(422, "invalid_transaction_kind", "Jenis transaksi tidak valid.")
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+            raise DomainError(422, "invalid_reversal_reason", "Isi alasan koreksi hingga 500 karakter.")
+        if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 128:
+            raise DomainError(422, "idempotency_key_required", "Koreksi memerlukan kunci idempotensi.")
+        reason = reason.strip()
+        table, id_col = sources[kind]
+        operation = "reverse_transaction"
+        request_hash = _hash_payload({"kind": kind, "id": original_id, "reason": reason})
+        with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"workspace:{workspace_id}")
+            role = self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "transactions.create")
+            if role != "owner":
+                raise DomainError(403, "forbidden", "Hanya pemilik usaha yang dapat mengoreksi transaksi.")
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "finance.read")
+            replay = self._check_idempotency(conn, workspace_id, operation, idempotency_key, request_hash)
+            if replay:
+                return replay
+            original = conn.execute(
+                f"SELECT * FROM {table} WHERE workspace_id = ? AND {id_col} = ?", (workspace_id, original_id),
+            ).fetchone()
+            if original is None:
+                raise DomainError(404, "transaction_not_found", "Transaksi tidak ditemukan di ruang kerja ini.")
+            if conn.execute(
+                "SELECT 1 FROM transaction_reversals WHERE workspace_id = ? AND original_kind = ? AND original_id = ?",
+                (workspace_id, kind, original_id),
+            ).fetchone():
+                raise DomainError(409, "transaction_already_reversed", "Transaksi ini sudah dibalik.")
+            now = _utc_now()
+            if now < original["occurred_at"]:
+                raise DomainError(409, "future_transaction", "Transaksi di masa depan belum dapat dibalik.")
+            reversal_id = "rev_" + uuid.uuid4().hex
+            moves = conn.execute(
+                """SELECT * FROM stock_movements WHERE workspace_id = ? AND reference_type = ? AND reference_id = ?""",
+                (workspace_id, kind, original_id),
+            ).fetchall()
+            if kind == "sale":
+                lines = conn.execute(
+                    "SELECT offering_id, offering_type, qty, cogs_idr FROM sale_lines WHERE workspace_id = ? AND sale_id = ?",
+                    (workspace_id, original_id),
+                ).fetchall()
+                expected = {}
+                actual = {}
+                for line in lines:
+                    if line["offering_type"] == "goods":
+                        if line["cogs_idr"] is None:
+                            raise DomainError(409, "inventory_inconsistent", "Rincian stok penjualan tidak lengkap.")
+                        qty, cost = expected.get(line["offering_id"], (Decimal(0), 0))
+                        expected[line["offering_id"]] = (qty + Decimal(line["qty"]), cost + line["cogs_idr"])
+                for move in moves:
+                    if move["movement_type"] != "sale_out" or Decimal(move["qty_delta"]) >= 0:
+                        raise DomainError(409, "inventory_inconsistent", "Mutasi stok penjualan tidak valid.")
+                    qty, cost = actual.get(move["offering_id"], (Decimal(0), 0))
+                    actual[move["offering_id"]] = (qty - Decimal(move["qty_delta"]), cost + move["total_cost_idr"])
+                if not lines or expected != actual:
+                    raise DomainError(409, "inventory_inconsistent", "Mutasi stok penjualan tidak lengkap.")
+            if kind == "purchase" and (len(moves) != 1 or moves[0]["offering_id"] != original["offering_id"]
+                    or Decimal(moves[0]["qty_delta"]) != Decimal(original["qty"])
+                    or moves[0]["total_cost_idr"] != original["total_cost_idr"]):
+                raise DomainError(409, "inventory_inconsistent", "Mutasi stok pembelian tidak lengkap.")
+            cash = conn.execute(
+                """SELECT direction, amount_idr FROM cash_movements
+                   WHERE workspace_id = ? AND reference_type = ? AND reference_id = ?""",
+                (workspace_id, kind, original_id),
+            ).fetchall()
+            amount = original["total_revenue_idr"] if kind == "sale" else original["total_cost_idr"]
+            if len(cash) != 1 or cash[0]["amount_idr"] != amount or cash[0]["direction"] != ("in" if kind == "sale" else "out"):
+                raise DomainError(409, "cash_ledger_inconsistent", "Mutasi kas transaksi asal tidak lengkap.")
+            if moves:
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "inventory.write")
+                self._restore_reversed_batches(conn, workspace_id, kind, original_id, moves, now)
+            for move in moves:
+                offering_id = move["offering_id"]
+                pool = conn.execute(
+                    "SELECT qty_on_hand, total_value_idr FROM inventory_pools WHERE workspace_id = ? AND offering_id = ?",
+                    (workspace_id, offering_id),
+                ).fetchone()
+                qty = -Decimal(move["qty_delta"])
+                cost = int(move["total_cost_idr"])
+                new_qty = Decimal(pool["qty_on_hand"]) + qty if pool else Decimal(-1)
+                new_value = int(pool["total_value_idr"]) + (cost if qty > 0 else -cost) if pool else -1
+                if new_qty < 0 or new_value < 0 or (new_qty == 0 and new_value != 0):
+                    raise DomainError(409, "inventory_inconsistent", "Koreksi tidak dapat direkonsiliasi dengan persediaan.")
+                ensure_idr_bound(new_value, "total_value_idr")
+                conn.execute(
+                    "UPDATE inventory_pools SET qty_on_hand = ?, total_value_idr = ? WHERE workspace_id = ? AND offering_id = ?",
+                    (str(new_qty), new_value, workspace_id, offering_id),
+                )
+                conn.execute(
+                    """INSERT INTO stock_movements (movement_id, workspace_id, offering_id, movement_type, qty_delta,
+                         unit_cost_idr, total_cost_idr, reference_type, reference_id, occurred_at, recorded_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'transaction_reversal', ?, ?, ?)""",
+                    ("mov_" + uuid.uuid4().hex, workspace_id, offering_id, "purchase_in" if qty > 0 else "sale_out",
+                     str(qty), move["unit_cost_idr"], cost, reversal_id, now, now),
+                )
+            conn.execute(
+                """INSERT INTO cash_movements (cash_id, workspace_id, direction, amount_idr,
+                       reference_type, reference_id, occurred_at, recorded_at)
+                   VALUES (?, ?, ?, ?, 'transaction_reversal', ?, ?, ?)""",
+                ("csh_" + uuid.uuid4().hex, workspace_id, "out" if kind == "sale" else "in", amount,
+                 reversal_id, now, now),
+            )
+            conn.execute(
+                """INSERT INTO transaction_reversals
+                   (reversal_id, workspace_id, original_kind, original_id, reason, actor_id, occurred_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (reversal_id, workspace_id, kind, original_id, reason, actor_id, now),
+            )
+            result = {"reversal_id": reversal_id, "original_kind": kind, "original_id": original_id,
+                      "occurred_at": now, "reason": reason}
+            _record_audit(conn, workspace_id, actor_id, f"{kind}.reversed", kind, original_id, result)
+            self._save_idempotency(conn, workspace_id, operation, idempotency_key, request_hash, 201, result, now)
+            return 201, result
+
+    def _restore_reversed_batches(self, conn, workspace_id, kind, original_id, moves, now):
+        expected = {}
+        for move in moves:
+            offering_id = move["offering_id"]
+            newest = conn.execute(
+                "SELECT MAX(occurred_at) AS latest FROM stock_movements WHERE workspace_id = ? AND offering_id = ?",
+                (workspace_id, offering_id),
+            ).fetchone()["latest"]
+            if newest > now:
+                raise DomainError(409, "future_stock_movement", "Ada mutasi stok yang waktunya lebih baru daripada koreksi.")
+            expected[offering_id] = expected.get(offering_id, Decimal(0)) + abs(Decimal(move["qty_delta"]))
+        if kind == "purchase":
+            move = moves[0]
+            batch = conn.execute(
+                "SELECT * FROM inventory_batches WHERE workspace_id = ? AND purchase_id = ?",
+                (workspace_id, original_id),
+            ).fetchone()
+            later = conn.execute(
+                """SELECT 1 FROM stock_movements WHERE workspace_id = ? AND offering_id = ?
+                   AND movement_id <> ? AND (occurred_at >= ? OR recorded_at > ?) LIMIT 1""",
+                (workspace_id, move["offering_id"], move["movement_id"], move["occurred_at"], move["recorded_at"]),
+            ).fetchone()
+            if not batch or later or Decimal(batch["qty_remaining"]) != Decimal(batch["qty_initial"]):
+                raise DomainError(409, "purchase_has_stock_dependencies", "Pembelian memiliki ketergantungan stok yang harus ditangani dahulu.")
+            conn.execute("UPDATE inventory_batches SET qty_remaining = '0' WHERE workspace_id = ? AND batch_id = ?",
+                         (workspace_id, batch["batch_id"]))
+            return
+        audit = conn.execute(
+            """SELECT payload_json FROM audit_events WHERE workspace_id = ? AND entity_id = ?
+               AND action = 'sale.created' LIMIT 1""",
+            (workspace_id, original_id),
+        ).fetchone()
+        allocations = json.loads(audit["payload_json"]).get("batch_allocations", {}) if audit else {}
+        restored = {}
+        for batch_id, qty_str in allocations.items():
+            batch = conn.execute(
+                "SELECT * FROM inventory_batches WHERE workspace_id = ? AND batch_id = ?", (workspace_id, batch_id),
+            ).fetchone()
+            qty = Decimal(qty_str)
+            if not batch or qty <= 0 or Decimal(batch["qty_remaining"]) + qty > Decimal(batch["qty_initial"]):
+                raise DomainError(409, "sale_batch_unavailable", "Alokasi batch penjualan tidak dapat dipulihkan.")
+            offering_id = batch["offering_id"]
+            restored[offering_id] = restored.get(offering_id, Decimal(0)) + qty
+            conn.execute("UPDATE inventory_batches SET qty_remaining = ? WHERE workspace_id = ? AND batch_id = ?",
+                         (str(Decimal(batch["qty_remaining"]) + qty), workspace_id, batch_id))
+        if restored != expected:
+            raise DomainError(409, "sale_batch_unavailable", "Penjualan tidak memiliki jejak alokasi batch yang lengkap.")
+
     def get_daily_report(
         self,
         workspace_id: str,
@@ -2466,8 +2938,11 @@ class BaselineService:
         actor_status: str | None = None,
         *,
         connection: Any = None,
+        include_transaction_details: bool = True,
     ) -> dict[str, Any]:
         with (self._tx() if connection is None else nullcontext(connection)) as conn:
+            if connection is None and conn.dialect == "postgres":
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             for capability in ("finance.read", "inventory.read", "products.read"):
                 self._assert_workspace_capability_tx(conn, workspace_id, actor_id, capability)
 
@@ -2500,15 +2975,23 @@ class BaselineService:
                 (workspace_id, start_utc, end_utc),
             ).fetchall()
 
-            revenue_idr = sum(r["total_revenue_idr"] for r in sales_rows)
-            has_open_cogs = any(r["cogs_status"] == "open" for r in sales_rows)
+            reversals = conn.execute(
+                """SELECT r.*, s.total_revenue_idr, s.total_cogs_idr, s.cogs_status
+                   FROM transaction_reversals r LEFT JOIN sales s
+                     ON r.original_kind = 'sale' AND s.workspace_id = r.workspace_id AND s.sale_id = r.original_id
+                   WHERE r.workspace_id = ? AND r.occurred_at >= ? AND r.occurred_at < ?
+                   ORDER BY r.occurred_at""",
+                (workspace_id, start_utc, end_utc),
+            ).fetchall()
+            revenue_idr = sum(r["total_revenue_idr"] for r in sales_rows) - sum(r["total_revenue_idr"] or 0 for r in reversals)
+            has_open_cogs = any(r["cogs_status"] == "open" for r in chain(sales_rows, reversals))
             if has_open_cogs:
                 cogs_idr: int | None = None
                 cogs_status = "open"
                 gross_profit_idr: int | None = None
                 gross_profit_status = "unavailable"
             else:
-                cogs_idr = sum((r["total_cogs_idr"] or 0) for r in sales_rows)
+                cogs_idr = sum(r["total_cogs_idr"] or 0 for r in sales_rows) - sum(r["total_cogs_idr"] or 0 for r in reversals)
                 cogs_status = "assessed"
                 gross_profit_idr = revenue_idr - cogs_idr
                 gross_profit_status = "assessed"
@@ -2581,26 +3064,28 @@ class BaselineService:
                 """,
                 (workspace_id, start_utc, end_utc),
             ).fetchall()
-            sale_ids = [r["sale_id"] for r in sales_rows]
             lines_by_sale: dict[str, list[dict[str, Any]]] = {}
-            if sale_ids:
-                placeholders = ",".join("?" for _ in sale_ids)
+            if include_transaction_details and sales_rows:
                 line_rows = conn.execute(
-                    f"""
+                    """
                     SELECT l.*, o.name AS offering_name, o.unit AS unit
                     FROM sale_lines l
                     LEFT JOIN offerings o ON o.offering_id = l.offering_id
-                    WHERE l.workspace_id = ? AND l.sale_id IN ({placeholders})
+                    WHERE l.workspace_id = ? AND l.sale_id IN (
+                        SELECT s.sale_id FROM sales s
+                        WHERE s.workspace_id = ? AND s.occurred_at >= ? AND s.occurred_at < ?
+                    )
                     ORDER BY l.line_id ASC
                     """,
-                    (workspace_id, *sale_ids),
-                ).fetchall()
-                for lr in line_rows:
+                    (workspace_id, workspace_id, start_utc, end_utc),
+                )
+                for lr in iter(line_rows.fetchone, None):
                     lines_by_sale.setdefault(lr["sale_id"], []).append(dict(lr))
             sales_drill: list[dict[str, Any]] = []
             for r in sales_rows:
                 sale_item = dict(r)
-                sale_item["lines"] = lines_by_sale.get(r["sale_id"], [])
+                if include_transaction_details:
+                    sale_item["lines"] = lines_by_sale.get(r["sale_id"], [])
                 sales_drill.append(sale_item)
             movement_rows = conn.execute(
                 """
@@ -2621,7 +3106,7 @@ class BaselineService:
                 ORDER BY created_at DESC LIMIT 50
                 """,
                 (workspace_id, start_utc, end_utc),
-            ).fetchall()
+            ).fetchall() if include_transaction_details else []
 
             return {
                 "workspace_id": workspace_id,
@@ -2650,6 +3135,7 @@ class BaselineService:
                 },
                 "drill_down": {
                     "purchases": [dict(r) for r in purchase_rows],
+                    **({"transaction_reversals": [dict(r) for r in reversals]} if reversals and include_transaction_details else {}),
                     "sales": sales_drill,
                     "stock_movements": [dict(r) for r in movement_rows],
                     "cash_movements": [dict(r) for r in cash_rows],
@@ -3226,6 +3712,96 @@ class BaselineService:
                 "benchmark_note": "Benchmark bersifat read-only dan tidak mengubah harga katalog (unit_price_idr), stok, atau ledger.",
             }
 
+    def reserve_ai_quota(self, workspace_id: str, principal: str, operation: str) -> str | None:
+        from app import quota
+
+        with self._tx(immediate=True) as conn:
+            return quota.reserve_tx(conn, workspace_id, principal, operation)
+
+    def settle_ai_quota(self, reservation_id: str | None, outcome: str, tokens: int = 0) -> bool:
+        from app import quota
+
+        if not reservation_id:
+            return False
+        with self._tx(immediate=True) as conn:
+            return quota.settle_tx(conn, reservation_id, outcome, tokens=tokens)
+
+    def get_ai_quota(self, principal: str) -> dict[str, Any]:
+        from app import quota
+
+        with self._tx() as conn:
+            return {
+                "day": quota.jakarta_day(),
+                "timezone": "Asia/Jakarta",
+                "defaults": dict(quota.DEFAULT_DAILY_LIMITS),
+                "usage": quota.usage_tx(conn, principal),
+            }
+
+    def get_ai_quota_admin(self, principal: str, target: str | None = None) -> dict[str, Any]:
+        from app import quota
+
+        with self._tx() as conn:
+            self._assert_super_admin_tx(conn, principal)
+            overrides = [
+                {"principal": row["principal"], "operation": row["operation"], "daily_limit": int(row["daily_limit"]),
+                 "updated_by": row["updated_by"], "updated_at": row["updated_at"]}
+                for row in conn.execute(
+                    "SELECT principal, operation, daily_limit, updated_by, updated_at FROM ai_quota_overrides ORDER BY principal, operation"
+                ).fetchall()
+            ]
+            result: dict[str, Any] = {
+                "day": quota.jakarta_day(),
+                "timezone": "Asia/Jakarta",
+                "defaults": dict(quota.DEFAULT_DAILY_LIMITS),
+                "overrides": overrides,
+            }
+            if target:
+                result["usage"] = quota.usage_tx(conn, target)
+            return result
+
+    def update_ai_quota_override(self, principal: str, data: dict[str, Any], request_id: str) -> dict[str, Any]:
+        from app import quota
+
+        if not isinstance(data, dict) or set(data) != {"principal", "operation", "daily_limit", "reason", "confirmed"}:
+            raise DomainError(422, "invalid_quota_override", "Lengkapi pengguna, jenis, batas, alasan, dan konfirmasi.")
+        target, operation, daily_limit, reason = data.get("principal"), data.get("operation"), data.get("daily_limit"), data.get("reason")
+        if (
+            data.get("confirmed") is not True
+            or not isinstance(target, str) or not target.strip() or len(target.strip()) > 200
+            or not isinstance(operation, str) or operation not in quota.DEFAULT_DAILY_LIMITS
+            or (daily_limit is not None and (type(daily_limit) is not int or not 1 <= daily_limit <= 100000))
+            or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 300
+        ):
+            raise DomainError(422, "invalid_quota_override", "Batas harian harus bilangan bulat 1-100000, alasan 1-300 karakter, dan dikonfirmasi.")
+        target = target.strip()
+        with self._tx(immediate=True) as conn:
+            self._assert_super_admin_tx(conn, principal)
+            conn.acquire_write_lock(f"settings:ai_quota:{target}:{operation}")
+            previous_row = conn.execute(
+                "SELECT daily_limit FROM ai_quota_overrides WHERE principal = ? AND operation = ?",
+                (target, operation),
+            ).fetchone()
+            previous = int(previous_row["daily_limit"]) if previous_row else None
+            if daily_limit is None:
+                conn.execute(
+                    "DELETE FROM ai_quota_overrides WHERE principal = ? AND operation = ?",
+                    (target, operation),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO ai_quota_overrides (principal, operation, daily_limit, updated_by, updated_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT (principal, operation) DO UPDATE SET daily_limit = excluded.daily_limit,
+                       updated_by = excluded.updated_by, updated_at = excluded.updated_at""",
+                    (target, operation, daily_limit, principal, _utc_now()),
+                )
+            change = {
+                "principal": target, "operation": operation, "previous": previous,
+                "daily_limit": daily_limit, "reason": reason.strip(), "request_id": request_id,
+            }
+            _record_audit(conn, "system", principal, "system.ai_quota_override_updated", "ai_quota", f"{target}:{operation}", change)
+            return change
+
     def get_ai_review_config(
         self,
         workspace_id: str,
@@ -3291,7 +3867,9 @@ class BaselineService:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0 or timeout_seconds > 30:
             raise DomainError(422, "invalid_timeout", "timeout_seconds harus di antara 0 dan 30 detik.")
 
-        report = self.get_daily_report(workspace_id, actor_id, date_str=date_str)
+        report = self.get_daily_report(
+            workspace_id, actor_id, date_str=date_str, include_transaction_details=False,
+        )
         result = execute_ai_review(
             report,
             stub_mode=stub_mode,
@@ -3318,8 +3896,10 @@ class BaselineService:
     def _assert_creative_product_scope_tx(
         self, conn: Any, workspace_id: str, actor_id: str | None, offering_id: str | None, asset_id: str, *, contains_offering_facts: bool = False,
     ) -> None:
-        if contains_offering_facts or offering_id is not None or asset_id.startswith("img_"):
+        if contains_offering_facts or offering_id is not None or asset_id.startswith(("img_", "photo_off_")):
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+        if asset_id.startswith("photo_off_") and offering_id != asset_id.removeprefix("photo_").rsplit("_", 1)[0]:
+            raise DomainError(422, "photo_product_mismatch", "Aset foto harus dipakai dengan produk asalnya.")
 
     @staticmethod
     def _generated_asset_record(row: Any) -> dict[str, Any]:
@@ -3339,23 +3919,42 @@ class BaselineService:
             "created_at": row["created_at"],
         }
 
+    @staticmethod
+    def _lock_poster_claim_tx(conn, job_claim: tuple[str, str]) -> None:
+        locked = conn.execute(
+            """UPDATE jobs SET updated_at = updated_at
+               WHERE job_id = ? AND lease_owner = ? AND kind = 'creative.poster_image'
+                 AND status = 'running' AND lease_expires_at > ?""",
+            (*job_claim, jobs.to_iso(jobs.utc_now())),
+        )
+        if not locked.rowcount:
+            raise jobs.JobCanceled()
+
     def generate_creative_image(
         self, workspace_id: str, actor_id: str, asset_id: str, payload: dict[str, Any],
-        *, provider: ImageProvider | None = None,
+        *, provider: ImageProvider | None = None, retry_failed: bool = False,
+        job_claim: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
+        from app import quota
         from app.ai_review import is_public_mode
 
         if is_public_mode():
             raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
         self.require_workspace_capability(workspace_id, actor_id, "creative.generate")
         with self._tx(immediate=True) as conn:
+            if job_claim:
+                self._lock_poster_claim_tx(conn, job_claim)
             conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
             self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
-            if not isinstance(payload, dict) or set(payload) != {"offering_id", "style"}:
+            if not isinstance(payload, dict) or set(payload) not in ({"offering_id", "style"}, {"offering_id", "style", "background_effects"}, {"offering_id", "style", "background_effects", "background_instructions"}):
                 raise DomainError(422, "invalid_image_brief", "Pilih produk atau jasa dan gaya gambar sintetis.")
             offering_id, style = payload["offering_id"], payload["style"]
+            effects = validate_background_effects(payload["background_effects"]) if "background_effects" in payload else None
+            instructions = validate_background_instructions(payload.get("background_instructions", ""))
+            if effects is not None and not job_claim:
+                raise DomainError(422, "invalid_image_brief", "Latar poster harus dibuat melalui antrean.")
             if not isinstance(offering_id, str) or not isinstance(style, str) or style not in STYLES:
                 raise DomainError(422, "invalid_image_brief", "Pilih produk atau jasa dan gaya gambar sintetis.")
             offering = conn.execute(
@@ -3365,68 +3964,114 @@ class BaselineService:
             if not offering:
                 raise DomainError(404, "offering_not_found", "Offering tidak ditemukan pada workspace ini.")
             now = _utc_now()
+            # Only a confirmed rejection of this job can make a durable attempt reusable.
+            retry_marker = json.dumps({"rejected_job_id": job_claim[0]}) if job_claim else None
+            conflict = "DO NOTHING"
+            params: tuple[Any, ...] = (workspace_id, asset_id, actor_id, now)
+            if retry_failed:
+                conflict = ("DO UPDATE SET status = 'pending', created_at = excluded.created_at "
+                            "WHERE creative_image_attempts.status = 'failed' "
+                            "AND creative_image_attempts.actor_id = excluded.actor_id")
+                if retry_marker:
+                    conflict += " AND creative_image_attempts.provenance_json = ?"
+                    params += (retry_marker,)
             inserted = conn.execute(
                 """INSERT INTO creative_image_attempts (workspace_id, asset_id, actor_id, status, created_at)
-                   VALUES (?, ?, ?, 'pending', ?) ON CONFLICT (workspace_id, asset_id) DO NOTHING""",
-                (workspace_id, asset_id, actor_id, now),
+                   VALUES (?, ?, ?, 'pending', ?) ON CONFLICT (workspace_id, asset_id) """ + conflict,
+                params,
             )
             if not inserted.rowcount:
                 raise DomainError(409, "image_attempt_exists", "Permintaan sudah digunakan. Mulai percobaan baru.")
 
-        prompt = synthetic_prompt(offering["offering_type"], style)
-        error = None
+            quota_reservation = quota.reserve_tx(conn, workspace_id, actor_id, "image")
+            if job_claim:
+                conn.execute(
+                    """INSERT INTO poster_dispatches (job_id, workspace_id, asset_id, reservation_id)
+                       VALUES (?, ?, ?, ?)""",
+                    (job_claim[0], workspace_id, asset_id, quota_reservation),
+                )
+                # The claim row was locked before recording the dispatch.
+                conn.execute(
+                    "UPDATE jobs SET progress = ?, progress_message = ?, updated_at = ? WHERE job_id = ?",
+                    (15, "Menunggu hasil gambar dari penyedia AI", now, job_claim[0]),
+                )
+        provider_dispatched = False
         try:
-            provider = provider if provider is not None else configured_provider()
-            png, width, height = normalize_image(provider.generate(prompt))
-        except DomainError as exc:
-            error = exc
-        except TimeoutError:
-            error = provider_error("image_provider_timeout")
-        except Exception:
-            error = provider_error()
+            prompt = background_prompt(effects, instructions) if effects is not None else synthetic_prompt(offering["offering_type"], style)
+            error = None
+            try:
+                provider = provider if provider is not None else configured_provider()
+                provider_dispatched = True
+                png, width, height = normalize_image(provider.generate(prompt))
+            except DomainError as exc:
+                error = exc
+            except TimeoutError:
+                error = provider_error("image_provider_timeout")
+            except Exception:
+                error = provider_error()
 
-        with self._tx(immediate=True) as conn:
-            conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
-            self._assert_poster_write_access(conn, workspace_id, actor_id)
-            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
-            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
-            attempt = conn.execute(
-                "SELECT status FROM creative_image_attempts WHERE workspace_id = ? AND asset_id = ?",
-                (workspace_id, asset_id),
-            ).fetchone()
-            if attempt["status"] == "cancelled":
-                raise DomainError(409, "image_cancelled", "Pembuatan gambar dibatalkan.")
-            if error is not None:
-                conn.execute(
-                    "UPDATE creative_image_attempts SET status = 'failed' WHERE workspace_id = ? AND asset_id = ?",
+            with self._tx(immediate=True) as conn:
+                if job_claim:
+                    self._lock_poster_claim_tx(conn, job_claim)
+                conn.acquire_write_lock(f"creative-image:{workspace_id}:{asset_id}")
+                self._assert_poster_write_access(conn, workspace_id, actor_id)
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "creative.generate")
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+                attempt = conn.execute(
+                    "SELECT status FROM creative_image_attempts WHERE workspace_id = ? AND asset_id = ?",
                     (workspace_id, asset_id),
-                )
-            else:
-                generated_at = _utc_now()
-                provenance = {
-                    "type": "generated",
-                    "rights": "internal_use_only",
-                    "offering_id": offering_id,
-                    "brief": {"offering_type": offering["offering_type"], "style": style},
-                    "prompt": prompt,
-                    "provider": provider.name,
-                    "generated_at": generated_at,
-                    "sha256": hashlib.sha256(png).hexdigest(),
-                    "width": width,
-                    "height": height,
-                }
-                row = {"asset_id": asset_id, "created_at": generated_at, "provenance_json": json.dumps(provenance)}
-                conn.execute(
-                    """UPDATE creative_image_attempts SET status = 'ready', provenance_json = ?, png = ?,
-                       created_at = ? WHERE workspace_id = ? AND asset_id = ?""",
-                    (row["provenance_json"], png, generated_at, workspace_id, asset_id),
-                )
-                _record_audit(conn, workspace_id, actor_id, "creative_image.generated", "creative_asset",
-                              asset_id, {"provider": provider.name, "offering_id": offering_id})
-        if error is not None:
-            raise error
-        return {**self._generated_asset_record(row),
-                "preview_data_url": "data:image/png;base64," + base64.b64encode(png).decode("ascii")}
+                ).fetchone()
+                if attempt["status"] == "cancelled":
+                    raise DomainError(409, "image_cancelled", "Pembuatan gambar dibatalkan.")
+                if error is not None:
+                    known_rejection = error.status_code == 429 or error.code == "image_provider_unavailable"
+                    status = "failed" if known_rejection else "cancelled"
+                    conn.execute(
+                        """UPDATE creative_image_attempts SET status = ?, provenance_json = ?
+                           WHERE workspace_id = ? AND asset_id = ?""",
+                        (status, retry_marker if known_rejection else None, workspace_id, asset_id),
+                    )
+                    if job_claim and not known_rejection:
+                        status = jobs.fail_tx(conn, *job_claim, {"code": "poster_outcome_unknown", "reservation_id": quota_reservation,
+                                              "message": "Hasil provider belum dapat dipastikan."}, retryable=False)
+                        if status == "ignored":
+                            raise jobs.JobCanceled()
+                else:
+                    generated_at = _utc_now()
+                    provenance = {
+                        "type": "generated",
+                        "rights": "internal_use_only",
+                        "offering_id": offering_id,
+                        "brief": {"offering_type": offering["offering_type"], "style": style},
+                        **({"purpose": "poster_background", "effects": effects} if effects is not None else {"prompt": prompt}),
+                        "provider": provider.name,
+                        "generated_at": generated_at,
+                        "sha256": hashlib.sha256(png).hexdigest(),
+                        "width": width,
+                        "height": height,
+                    }
+                    row = {"asset_id": asset_id, "created_at": generated_at, "provenance_json": json.dumps(provenance)}
+                    conn.execute(
+                        """UPDATE creative_image_attempts SET status = 'ready', provenance_json = ?, png = ?,
+                           created_at = ? WHERE workspace_id = ? AND asset_id = ?""",
+                        (row["provenance_json"], png, generated_at, workspace_id, asset_id),
+                    )
+                    _record_audit(conn, workspace_id, actor_id, "creative_image.generated", "creative_asset",
+                                  asset_id, {"provider": provider.name, "offering_id": offering_id})
+                if error is None or known_rejection:
+                    quota.settle_tx(conn, quota_reservation, "refunded" if error else "committed")
+                if job_claim:
+                    conn.execute("DELETE FROM poster_dispatches WHERE job_id = ?", (job_claim[0],))
+                    if error is None and not jobs.complete_tx(conn, *job_claim, self._generated_asset_record(row)):
+                        raise jobs.JobCanceled()
+            if error is not None:
+                raise error
+            return {**self._generated_asset_record(row),
+                    "preview_data_url": "data:image/png;base64," + base64.b64encode(png).decode("ascii")}
+        except BaseException:
+            if job_claim is None and not provider_dispatched:
+                self.settle_ai_quota(quota_reservation, "refunded")
+            raise
 
     def cancel_creative_image(self, workspace_id: str, actor_id: str, asset_id: str) -> None:
         with self._tx(immediate=True) as conn:
@@ -3447,6 +4092,8 @@ class BaselineService:
         conn: Any,
         workspace_id: str,
         asset_id: str,
+        *,
+        include_photo: bool = True,
     ) -> dict[str, Any]:
         if asset_id in BUILTIN_ASSET_MAP:
             return dict(BUILTIN_ASSET_MAP[asset_id])
@@ -3456,10 +4103,17 @@ class BaselineService:
             (workspace_id, asset_id),
         ).fetchone()
         if generated:
-            return {**self._generated_asset_record(generated), "png": generated["png"]}
+            return {
+                **self._generated_asset_record(generated),
+                "png": generated["png"],
+                "data_url": "data:image/png;base64," + base64.b64encode(generated["png"]).decode("ascii"),
+            }
         row = conn.execute(
-            "SELECT * FROM creative_assets WHERE workspace_id = ? AND asset_id = ?",
-            (workspace_id, asset_id),
+            """SELECT asset_id, workspace_id, title, mime_type, file_path, asset_source, asset_license,
+                      license_status, attribution_text, asset_provenance_json, created_at,
+                      CASE WHEN ? THEN photo_png ELSE NULL END AS photo_png
+               FROM creative_assets WHERE workspace_id = ? AND asset_id = ?""",
+            (include_photo, workspace_id, asset_id),
         ).fetchone()
         if not row:
             raise DomainError(
@@ -3487,6 +4141,7 @@ class BaselineService:
             "license_status": row["license_status"],
             "attribution_text": row["attribution_text"],
             "asset_provenance": provenance,
+            **({"png": bytes(row["photo_png"]), "sha256": provenance["sha256"]} if row["photo_png"] is not None else {}),
             "is_builtin": False,
             "created_at": row["created_at"],
         }
@@ -3530,6 +4185,9 @@ class BaselineService:
             "asset_source": row["asset_source"],
             "asset_license": row["asset_license"],
             "asset_provenance": asset_prov,
+            "photo_layout": asset_prov.get("poster_photo_layout"),
+            "layer_layout": asset_prov.get("poster_layer_layout"),
+            "background_asset_id": asset_prov.get("poster_background_asset_id"),
             "version": version,
             "revision_hash": row["revision_hash"],
             "status": "archived" if row["archived_at"] else row["status"],
@@ -3561,19 +4219,26 @@ class BaselineService:
                 for item in LICENSED_LOCAL_ASSETS
             ]
             rows = conn.execute(
-                "SELECT * FROM creative_assets WHERE workspace_id = ? ORDER BY created_at DESC",
-                (workspace_id,),
+                """SELECT asset_id FROM creative_assets WHERE workspace_id = ?
+                   AND (asset_source <> 'catalog_photo' OR ?) ORDER BY created_at DESC""",
+                (workspace_id, can_read_products),
             ).fetchall()
             for r in rows:
-                items.append(self._resolve_asset_record(conn, workspace_id, r["asset_id"]))
+                items.append(self._resolve_asset_record(conn, workspace_id, r["asset_id"], include_photo=False))
             if not can_read_products:
                 return items
             generated = conn.execute(
-                """SELECT asset_id, provenance_json, created_at FROM creative_image_attempts
+                """SELECT asset_id, provenance_json, png, created_at FROM creative_image_attempts
                    WHERE workspace_id = ? AND status = 'ready' ORDER BY created_at DESC""",
                 (workspace_id,),
             )
-            items.extend(self._generated_asset_record(row) for row in generated.fetchall())
+            items.extend(
+                {
+                    **self._generated_asset_record(row),
+                    "data_url": "data:image/png;base64," + base64.b64encode(row["png"]).decode("ascii"),
+                }
+                for row in generated.fetchall()
+            )
             return items
 
     def list_poster_drafts(
@@ -3623,6 +4288,17 @@ class BaselineService:
             )
             return self._row_to_poster_draft(row)
 
+    def poster_automatic_direction(self, workspace_id, actor_id, offering_id, draft_id, version):
+        draft = self.get_poster_draft(workspace_id, draft_id, actor_id)
+        if (draft["version"] != version or draft["status"] != "draft"
+                or draft["asset_source"] != "catalog_photo" or draft["offering_id"] != offering_id):
+            raise DomainError(409, "poster_draft_changed", "Muat ulang draft poster dan gunakan foto produk yang sesuai.")
+        with self._tx() as conn:
+            self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+            record = self._resolve_asset_record(conn, workspace_id, draft["asset_id"])
+        asset = load_and_verify_asset(record, self.creative_assets_dir)
+        return automatic_poster_direction(asset, has_price=bool(draft["price_label"]), has_cta=bool(draft["cta_text"]))
+
     def _insert_poster_draft(
         self,
         conn: Any,
@@ -3640,6 +4316,10 @@ class BaselineService:
             "license_status": asset_record["license_status"],
             "mime_type": asset_record["mime_type"],
         }
+        if cleaned.get("photo_layout"):
+            asset_prov["poster_photo_layout"] = cleaned["photo_layout"]
+        if cleaned.get("layer_layout"):
+            asset_prov["poster_layer_layout"] = cleaned["layer_layout"]
         base_draft = {
             "draft_id": draft_id,
             "workspace_id": workspace_id,
@@ -3654,6 +4334,8 @@ class BaselineService:
             "asset_source": asset_record["asset_source"],
             "asset_license": asset_record["asset_license"],
             "version": 1,
+            "photo_layout": cleaned.get("photo_layout"),
+            "layer_layout": cleaned.get("layer_layout"),
         }
         revision_hash = compute_draft_revision_hash(base_draft)
         copy_prov_json = (
@@ -3746,8 +4428,13 @@ class BaselineService:
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             body = payload if isinstance(payload, dict) else {}
-            cleaned = validate_poster_draft_input(body, partial=False)
+            use_photo = body.get("use_product_photo") is True
+            cleaned = validate_poster_draft_input({**body, "asset_id": "catalog_photo"} if use_photo else body, partial=False)
             self._assert_creative_product_scope_tx(conn, workspace_id, actor_id, cleaned["offering_id"], cleaned["asset_id"])
+            if use_photo:
+                self._assert_workspace_capability_tx(conn, workspace_id, actor_id, "products.read")
+                if not cleaned["offering_id"] or body.get("asset_id"):
+                    raise DomainError(422, "invalid_photo_source", "Pilih produk sebagai sumber foto poster.")
             req_hash = _hash_payload(body)
 
             replay = self._check_idempotency(
@@ -3769,6 +4456,32 @@ class BaselineService:
                         {"offering_id": "Offering tidak ditemukan pada workspace ini."},
                     )
 
+            if use_photo:
+                photo = conn.execute(
+                    """SELECT p.original_data_url, o.name FROM offering_photos p
+                       JOIN offerings o ON o.offering_id = p.offering_id AND o.workspace_id = p.workspace_id
+                       WHERE p.workspace_id = ? AND p.offering_id = ?""",
+                    (workspace_id, cleaned["offering_id"]),
+                ).fetchone()
+                if not photo:
+                    raise DomainError(404, "photo_not_found", "Tambahkan foto asli di katalog produk terlebih dahulu.")
+                original = photo["original_data_url"]
+                png = normalize_catalog_photo(original)
+                digest = hashlib.sha256(png).hexdigest()
+                photo_id = f"photo_{cleaned['offering_id']}_{digest}"
+                conn.execute(
+                    """INSERT INTO creative_assets
+                       (asset_id, workspace_id, title, mime_type, file_path, photo_png, asset_source, asset_license,
+                        license_status, attribution_text, asset_provenance_json, created_by, created_at)
+                       VALUES (?, ?, ?, 'image/png', '', ?, 'catalog_photo', 'workspace_upload',
+                               'verified', 'Foto katalog ruang kerja', ?, ?, ?)
+                       ON CONFLICT (asset_id) DO NOTHING""",
+                    (photo_id, workspace_id, photo["name"], png,
+                     json.dumps({"sha256": digest, "original_sha256": hashlib.sha256(original.encode()).hexdigest(),
+                                 "offering_id": cleaned["offering_id"]}),
+                     actor or actor_id, _utc_now()),
+                )
+                cleaned["asset_id"] = photo_id
             asset_record = self._resolve_asset_record(conn, workspace_id, cleaned["asset_id"])
             self._assert_verified_asset_metadata(asset_record)
 
@@ -3819,6 +4532,7 @@ class BaselineService:
                     or not isinstance(asset_id, str) or not asset_id
                     or mode not in ("ai", "manual") or tone not in TONES):
                 raise DomainError(422, "invalid_copy_input", "Pilih produk atau jasa, aset berizin, dan gaya bahasa.")
+            self._assert_creative_product_scope_tx(conn, workspace_id, actor_id, offering_id, asset_id)
             request_hash = _hash_payload(payload)
             replay = self._check_idempotency(
                 conn, workspace_id, "create_caption_draft", idempotency_key, request_hash,
@@ -4066,6 +4780,20 @@ class BaselineService:
                 "license_status": asset_record["license_status"],
                 "mime_type": asset_record["mime_type"],
             }
+            photo_layout = cleaned.get("photo_layout") or self._row_to_poster_draft(row)["photo_layout"]
+            if photo_layout:
+                asset_prov["poster_photo_layout"] = photo_layout
+            layer_layout = cleaned.get("layer_layout", self._row_to_poster_draft(row)["layer_layout"])
+            if layer_layout:
+                asset_prov["poster_layer_layout"] = layer_layout
+            background_id = cleaned.get("background_asset_id", self._row_to_poster_draft(row)["background_asset_id"])
+            if background_id:
+                background = self._resolve_asset_record(conn, workspace_id, background_id)
+                provenance = background["asset_provenance"]
+                if (asset_record["asset_source"] != "catalog_photo" or provenance.get("purpose") != "poster_background"
+                        or provenance.get("offering_id") != offering_id):
+                    raise DomainError(422, "invalid_poster_background", "Pilih latar yang dibuat untuk foto produk ini.")
+                asset_prov["poster_background_asset_id"] = background_id
             new_hash = compute_draft_revision_hash(
                 {
                     "draft_id": draft_id,
@@ -4081,6 +4809,9 @@ class BaselineService:
                     "asset_source": asset_record["asset_source"],
                     "asset_license": asset_record["asset_license"],
                     "version": new_version,
+                    "photo_layout": photo_layout,
+                    "layer_layout": layer_layout,
+                    "background_asset_id": background_id,
                 }
             )
             now_utc = _utc_now()
@@ -4144,6 +4875,53 @@ class BaselineService:
             )
             return self._row_to_poster_draft(updated_row)
 
+    def _load_poster_background(self, conn: Any, workspace_id: str, draft: dict[str, Any]) -> Any:
+        background_id = draft.get("background_asset_id")
+        if not background_id:
+            return None
+        record = self._resolve_asset_record(conn, workspace_id, background_id)
+        return load_and_verify_asset(record, self.creative_assets_dir)
+
+    def _preview_poster_changes(self, workspace_id: str, draft_id: str, actor_id: str | None,
+                                payload: dict[str, Any]) -> dict[str, Any]:
+        """Render an unsaved snapshot without changing the export lock or holding a write lock."""
+        fmt, sim_fail = validate_preview_request(payload)
+        changes = payload["changes"]
+        allowed = {"title", "headline", "caption", "price_label", "cta_text", "photo_layout", "layer_layout", "background_asset_id", "expected_version"}
+        if not isinstance(changes, dict) or set(changes) - allowed:
+            raise DomainError(422, "validation_error", "Perubahan pratinjau tidak valid.")
+        cleaned = validate_poster_draft_input(changes, partial=True)
+        with self._tx() as conn:
+            self._assert_poster_write_access(conn, workspace_id, actor_id)
+            assert actor_id is not None
+            row = conn.execute("SELECT * FROM poster_drafts WHERE workspace_id = ? AND draft_id = ?",
+                               (workspace_id, draft_id)).fetchone()
+            if not row:
+                raise DomainError(404, "poster_draft_not_found", "Draft poster tidak ditemukan pada workspace ini.")
+            self._assert_creative_product_scope_tx(conn, workspace_id, actor_id, row["offering_id"], row["asset_id"],
+                                                   contains_offering_facts=bool(row["copy_provenance_json"]))
+            draft = self._row_to_poster_draft(row)
+            if cleaned.get("expected_version") != draft["version"]:
+                raise DomainError(409, "poster_version_conflict", "Draft telah berubah. Muat ulang sebelum melihat pratinjau.")
+            asset_record = self._resolve_asset_record(conn, workspace_id, row["asset_id"])
+            background_id = cleaned.get("background_asset_id", draft["background_asset_id"])
+            background_record = self._resolve_asset_record(conn, workspace_id, background_id) if background_id else None
+            if background_record:
+                provenance = background_record["asset_provenance"]
+                if (draft["asset_source"] != "catalog_photo" or provenance.get("purpose") != "poster_background"
+                        or provenance.get("offering_id") != draft["offering_id"]):
+                    raise DomainError(422, "invalid_poster_background", "Pilih latar yang dibuat untuk foto produk ini.")
+            ws_row = conn.execute("SELECT name FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
+            ws_name = ws_row["name"] if ws_row else "MarketStudio"
+        draft.update({key: value for key, value in cleaned.items() if key != "expected_version"})
+        draft["revision_hash"] = compute_draft_revision_hash(draft)
+        asset = load_and_verify_asset(asset_record, self.creative_assets_dir, simulate_failure=sim_fail)
+        background = load_and_verify_asset(background_record, self.creative_assets_dir) if background_record else None
+        content, mime, _, digest = render_poster_artifact(draft, asset, ws_name, fmt, background=background)
+        return {"workspace_id": workspace_id, "draft": draft, "preview_format": fmt,
+                "preview_data_url": f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}",
+                "preview_sha256": digest, "temporary": True, "publish_mutated": False, "ledger_unchanged": True}
+
     def preview_poster_draft(
         self,
         workspace_id: str,
@@ -4152,6 +4930,8 @@ class BaselineService:
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Verify licensed asset, render preview for current version, and lock preview revision."""
+        if isinstance(payload, dict) and "changes" in payload:
+            return self._preview_poster_changes(workspace_id, draft_id, actor_id, payload)
         with self._tx(immediate=True) as conn:
             conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
@@ -4186,7 +4966,8 @@ class BaselineService:
             )
 
             draft_dict = self._row_to_poster_draft(row)
-            content, mime, _, digest = render_poster_artifact(draft_dict, loaded_asset, ws_name, fmt)
+            background = self._load_poster_background(conn, workspace_id, draft_dict)
+            content, mime, _, digest = render_poster_artifact(draft_dict, loaded_asset, ws_name, fmt, background=background)
 
             now_utc = _utc_now()
             conn.execute(
@@ -4258,6 +5039,7 @@ class BaselineService:
     ) -> dict[str, Any]:
         """Export poster bytes strictly matching the exact previewed draft_version without publishing."""
         with self._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"creative:{workspace_id}")
             self._assert_poster_write_access(conn, workspace_id, actor_id)
             assert actor_id is not None
             row = conn.execute(
@@ -4321,8 +5103,9 @@ class BaselineService:
             )
 
             draft_dict = self._row_to_poster_draft(row)
+            background = self._load_poster_background(conn, workspace_id, draft_dict)
             content_bytes, content_type, filename, sha256_hex = render_poster_artifact(
-                draft_dict, loaded_asset, ws_name, fmt
+                draft_dict, loaded_asset, ws_name, fmt, background=background
             )
             if sha256_hex != row["last_previewed_sha256"] or sha256_hex != preview_sha256:
                 raise DomainError(
@@ -4457,8 +5240,8 @@ class BaselineService:
             asset = None
             if asset_id:
                 record = self._resolve_asset_record(conn, workspace_id, asset_id)
-                if record["asset_source"] == "ai_generated":
-                    raise DomainError(422, "asset_internal_only", "Gambar AI hanya berizin untuk penggunaan internal.")
+                if record["asset_source"] in {"ai_generated", "catalog_photo"}:
+                    raise DomainError(422, "asset_internal_only", "Aset ini hanya tersedia untuk penggunaan internal.")
                 image = load_and_verify_asset(record, self.creative_assets_dir)
                 # Re-encode pixels so source file metadata cannot become public.
                 png = encode_png_rgb(image.width, image.height, image.rgb_bytes)

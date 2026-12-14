@@ -65,6 +65,14 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
         help="Read password from a single line on stdin instead of interactive prompt",
     )
 
+    reconcile = sub.add_parser("reconcile-ai-quota", help="Inspect or settle one historical orphan after verifying provider evidence")
+    reconcile.add_argument("--admin-id", required=True)
+    reconcile.add_argument("--reservation-id", required=True)
+    reconcile.add_argument("--outcome", required=True, choices=("committed", "refunded"))
+    reconcile.add_argument("--evidence-sha256", required=True)
+    reconcile.add_argument("--tokens", type=int, default=0)
+    reconcile.add_argument("--apply", action="store_true", help="Write the reviewed settlement and audit event; default is read-only")
+
     args = parser.parse_args(argv)
     try:
         password = _read_password(password_stdin=args.password_stdin, stdin=stdin) if args.command == "provision-admin" else None
@@ -75,6 +83,11 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None) -> int:
         )
         service = BaselineService(db_cfg)
         try:
+            if args.command == "reconcile-ai-quota":
+                print(json.dumps(service.reconcile_historical_ai_quota(
+                    args.admin_id, args.reservation_id, args.outcome, args.evidence_sha256, tokens=args.tokens, apply=args.apply,
+                )))
+                return 0
             init_db(service.db_config)
             if args.command == "provision-super-admin":
                 print(json.dumps(service.provision_super_admin(args.user_id)))

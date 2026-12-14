@@ -516,6 +516,24 @@ class Chat9RouterSliceTest(unittest.TestCase):
             self.assertIn(self.offering_id, outbound[1]["content"])
             self.assertEqual(outbound[2]["content"], "Halo")
 
+    def test_stream_total_limits_fail_closed_and_release_slot(self) -> None:
+        _Mock9RouterChatHandler.mode = "sse_text"
+        with mock.patch.dict(os.environ, self._base_env(), clear=True):
+            for limits in ({"MAX_PROVIDER_RESPONSE_BYTES": 5}, {"MAX_STREAM_WIRE_BYTES": 40}):
+                with mock.patch.multiple("app.chat_9router", **limits):
+                    session = open_9router_chat_stream(self.service, self.ws_id, "owner_1", {
+                        "messages": [{"role": "user", "content": "Halo"}],
+                    })
+                    events = list(session.iter_events())
+                errors = [data for name, data in events if name == "error"]
+                self.assertEqual(len(errors), 1)
+                self.assertEqual(errors[0]["code"], "chat_output_invalid")
+                self.assertNotIn("done", [name for name, _ in events])
+            session = open_9router_chat_stream(self.service, self.ws_id, "owner_1", {
+                "messages": [{"role": "user", "content": "Halo"}],
+            })
+            self.assertIn("done", [name for name, _ in session.iter_events()])
+
 
     def test_readonly_tool_loop_minimizes_data_reauthorizes_and_bounds_iterations(self) -> None:
         _Mock9RouterChatHandler.mode = "sse_tool_snapshot"
@@ -635,9 +653,9 @@ class Chat9RouterSliceTest(unittest.TestCase):
         self.service.add_membership(self.ws_id, "temp_viewer", role="viewer")
         original_get_daily_report = self.service.get_daily_report
 
-        def revoke_then_call(ws_id: str, actor_id: str | None, date_str: str | None = None):
+        def revoke_then_call(ws_id: str, actor_id: str | None, date_str: str | None = None, **options):
             self.service.revoke_membership(ws_id, "temp_viewer")
-            return original_get_daily_report(ws_id, actor_id, date_str=date_str)
+            return original_get_daily_report(ws_id, actor_id, date_str=date_str, **options)
 
         with mock.patch.dict(os.environ, self._base_env(), clear=True):
             with mock.patch.object(self.service, "get_daily_report", side_effect=revoke_then_call):

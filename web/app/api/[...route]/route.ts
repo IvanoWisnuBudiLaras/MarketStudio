@@ -3,13 +3,14 @@ import type { NextRequest } from "next/server";
 import { isLocalAiEnabled, isLocalDevMode, isPrivateAiProxyEnabled, isRegistrationClosed, resolveUpstreamApiBaseUrl } from "../../lib/runtime-mode";
 
 const routes = {
-  GET: /^(?:admin\/(?:demo-accounts(?:\/usr_[a-zA-Z0-9_-]+)?|overview|system|settings|audit|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/members)?|users(?:\/usr_[a-zA-Z0-9_-]+\/entitlements)?)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings|inventory\/batches|worksheet|workbook|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog))?|auth\/(?:me|session))$/,
-  PUT: /^(?:admin\/settings|admin\/users\/usr_[a-zA-Z0-9_-]+\/entitlements|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|profile|creative-drafts\/[a-zA-Z0-9_-]+))$/,
-  POST: /^(?:admin\/demo-accounts\/usr_[a-zA-Z0-9_-]+(?:\/ip)?|sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|accept-demo|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|purchases|sales|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/(?:preview|archive|restore))?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|worksheet\/export))?)$/,
+  GET: /^(?:admin\/(?:demo-accounts(?:\/usr_[a-zA-Z0-9_-]+)?|overview|system|settings|ai-config|ai-capabilities|ai-quota|audit|jobs|job-schedules|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/members)?|users(?:\/usr_[a-zA-Z0-9_-]+\/entitlements)?)|models\/(?:chat|image)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:capabilities|profile|offerings(?:\/import-jobs\/active|\/photos|\/off_[a-zA-Z0-9_-]+\/photo)?|inventory\/batches|worksheet|workbook|workbooks|reports\/(?:daily|range)|ai-review\/config|price-benchmarks\/snapshots|creative-assets|creative-drafts|catalog|jobs\/job_[a-zA-Z0-9_-]+))?|auth\/(?:me|session))$/,
+  PUT: /^(?:admin\/(?:settings|ai-config|ai-capabilities|ai-quota|job-schedules\/[a-zA-Z0-9_.-]+)|admin\/users\/usr_[a-zA-Z0-9_-]+\/entitlements|workspaces\/ws_[a-zA-Z0-9_-]+\/(?:worksheet|workbook|workbooks|profile|offerings\/off_[a-zA-Z0-9_-]+\/photo|creative-drafts\/[a-zA-Z0-9_-]+))$/,
+  DELETE: /^workspaces\/ws_[a-zA-Z0-9_-]+\/offerings\/off_[a-zA-Z0-9_-]+\/photo$/,
+  POST: /^(?:admin\/ai-config\/test|admin\/backup|admin\/jobs\/job_[a-zA-Z0-9_-]+\/(?:retry|cancel)|admin\/demo-accounts\/usr_[a-zA-Z0-9_-]+(?:\/ip)?|sessions|auth\/(?:register|login|logout|verify-email|forgot-password|reset-password|accept-demo|onboarding)|workspaces(?:\/ws_[a-zA-Z0-9_-]+\/(?:offerings(?:\/import-jobs(?:\/job_[a-zA-Z0-9_-]+\/retry-failed)?|\/off_[a-zA-Z0-9_-]+\/(?:pricing|archive|unarchive))?|creative-image-jobs|workbooks|purchases|sales|transactions\/(?:sale|purchase)\/(?:sal|pur)_[a-zA-Z0-9_-]+\/reverse|reports\/daily\/ai-review|simulations|price-benchmarks\/compare|creative-drafts(?:\/caption|\/[a-zA-Z0-9_-]+\/(?:preview|export|archive|restore))?|images\/generations|catalog\/(?:preview|publish|unpublish)|chat\/completions|vision\/catalog-photo|worksheet\/(?:export|import)))?)$/,
 };
 const AI_ROUTES = {
   GET: /^(?:models\/(?:chat|image)|workspaces\/ws_[a-zA-Z0-9_-]+\/ai-review\/config)$/,
-  POST: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:reports\/daily\/ai-review|chat\/completions|images\/generations|creative-drafts\/caption)$/,
+  POST: /^workspaces\/ws_[a-zA-Z0-9_-]+\/(?:reports\/daily\/ai-review|chat\/completions|vision\/catalog-photo|images\/generations|creative-image-jobs|creative-drafts\/caption)$/,
 };
 const CLOSED_REGISTRATION_ROUTES = /^auth\/(?:register|verify-email|forgot-password|reset-password)$/;
 const CHAT_STREAM_ROUTE = /^workspaces\/ws_[a-zA-Z0-9_-]+\/chat\/completions$/;
@@ -150,7 +151,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
   }
 
   const isChatStream = method === "POST" && CHAT_STREAM_ROUTE.test(path);
-  const isImageGeneration = method === "POST" && IMAGE_GENERATION_ROUTE.test(path);
+  const isImageGeneration = method === "POST" && (IMAGE_GENERATION_ROUTE.test(path) || path.endsWith("/vision/catalog-photo"));
   const timeoutMs = resolveProxyTimeoutMs(isChatStream, isImageGeneration);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
   try {
@@ -190,3 +191,4 @@ async function proxy(request: NextRequest, context: { params: Promise<{ route: s
 export const GET = proxy;
 export const POST = proxy;
 export const PUT = proxy;
+export const DELETE = proxy;

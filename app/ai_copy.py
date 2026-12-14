@@ -38,7 +38,7 @@ def generate_copy(facts: dict[str, Any], tone: str, *, private_access: bool = Fa
         "opening": list(OPENINGS[tone]),
         "closing": list(CLOSINGS[tone]),
     }
-    config = get_ai_provider_config_status(private_access=True) if private_access else get_ai_provider_config_status()
+    config = get_ai_provider_config_status(private_access=True, capability="caption") if private_access else get_ai_provider_config_status(capability="caption")
     stub = (
         os.environ.get("MARKETSTUDIO_AI_COPY_STUB")
         if os.environ.get("MARKETSTUDIO_ENV") != "production"
@@ -62,8 +62,8 @@ def generate_copy(facts: dict[str, Any], tone: str, *, private_access: bool = Fa
                 "choices": template_choices,
             })
         )
-        if private_access:
-            output, reason = call_9router_json(prompt, config["model"], 8.0, private_access=True)
+        if private_access or config.get("source") == "database":
+            output, reason = call_9router_json(prompt, config["model"], 8.0, private_access=private_access, capability="caption")
         else:
             output, reason = call_gemini_json(prompt, config["model"], 8.0)
     else:

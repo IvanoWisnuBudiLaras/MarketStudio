@@ -1,0 +1,112 @@
+{
+  "kind": "actual CSV parseCatalogFile source execution; Node strips types; unused imports omitted; synthetic inputs for test only; no writes to catalog",
+  "source": "web/app/lib/catalog-io.ts",
+  "cases": [
+    {
+      "name": "blank price",
+      "rows": [
+        {
+          "rowNumber": 2,
+          "valid": true,
+          "errors": [],
+          "payload": {
+            "name": "Produk A",
+            "offering_type": "goods",
+            "unit": "pcs",
+            "unit_price_idr": 0,
+            "description": ""
+          },
+          "rawKeys": [
+            "rawName",
+            "rawType",
+            "rawUnit",
+            "rawPrice"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "nonnumeric price",
+      "rows": [
+        {
+          "rowNumber": 2,
+          "valid": true,
+          "errors": [],
+          "payload": {
+            "name": "Produk A",
+            "offering_type": "goods",
+            "unit": "pcs",
+            "unit_price_idr": 0,
+            "description": ""
+          },
+          "rawKeys": [
+            "rawName",
+            "rawType",
+            "rawUnit",
+            "rawPrice"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "physical row identity",
+      "rows": [
+        {
+          "rowNumber": 2,
+          "valid": true,
+          "errors": [],
+          "payload": {
+            "name": "Produk A",
+            "offering_type": "goods",
+            "unit": "pcs",
+            "unit_price_idr": 1000,
+            "description": ""
+          },
+          "rawKeys": [
+            "rawName",
+            "rawType",
+            "rawUnit",
+            "rawPrice"
+          ]
+        },
+        {
+          "rowNumber": 3,
+          "valid": true,
+          "errors": [],
+          "payload": {
+            "name": "Produk B",
+            "offering_type": "goods",
+            "unit": "pcs",
+            "unit_price_idr": 2000,
+            "description": ""
+          },
+          "rawKeys": [
+            "rawName",
+            "rawType",
+            "rawUnit",
+            "rawPrice"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "invalid row raw fields",
+      "rows": [
+        {
+          "rowNumber": 2,
+          "valid": false,
+          "errors": [
+            "Nama harus 2–100 karakter."
+          ],
+          "payload": null,
+          "rawKeys": [
+            "rawName",
+            "rawType",
+            "rawUnit",
+            "rawPrice"
+          ]
+        }
+      ]
+    }
+  ]
+}

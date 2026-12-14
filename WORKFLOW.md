@@ -8,3 +8,8 @@ Jalankan `python3 scripts/check_repository.py` untuk memeriksa dokumen inti, met
 GitHub Actions menjalankan workflow CI (`.github/workflows/ci.yml`) pada PR dan push ke `main` dengan dua job terpisah:
 1. `repository-checks`: memeriksa dokumen inti, metadata skill, file terlarang, dan pola kredensial melalui `scripts/check_repository.py`.
 2. `build`: membangun paket aplikasi dari clone bersih (`pip wheel` / `pip install`), memverifikasi startup dan impor paket (`app`, `app.server`, `app.service`), serta menjalankan test suite (`unittest discover -s tests`) menggunakan profil default SQLite (live PostgreSQL dilewati di CI tanpa runner eksternal).
+
+## UI design gate
+Setiap perubahan UI mengikuti [Design System](docs/DESIGN_SYSTEM.md) dan [Design QA](docs/design-system/DESIGN_QA.md): flow sebelum coding, lookup komponen aktual, browser evidence sesudah coding, review independen, lalu update guideline bila defect sistemik.
+
+Design decisions for material changes follow [Design Reasoning](docs/design-system/DESIGN_REASONING.md) before implementation, with concise decision evidence and [QA-05](docs/design-system/DESIGN_QA.md#qa-05--reasoning--cross-surface-gates) in review. Do not treat a checklist as a substitute for evaluating alternatives.

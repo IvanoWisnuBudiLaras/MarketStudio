@@ -1,3 +1,4 @@
+import { accountSwitcher, activeWorkspaceId, signOut, submitRegistration } from "./dashboard-ui";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -245,7 +246,7 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     await page.getByLabel("NPWP (15 atau 16 Digit)").fill("01.234.567.4-901.000");
     await page.getByLabel("Alamat Email").fill("andi@produksi.id");
     await page.getByLabel("Kata Sandi").fill("SandiProduksi123!");
-    await page.getByRole("button", { name: "Buat Akun" }).click();
+    await submitRegistration(page);
 
     await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
     // Critical: token is NOT auto-filled in UI response when SMTP is active
@@ -272,14 +273,14 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body.item.session_token).toBeUndefined();
 
-    // Reload picks up HttpOnly cookie and routes to Onboarding!
+    // Verification via API leaves onboarding completion to the browser.
     await page.reload();
     await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
     await page.getByLabel("Nama Usaha / Bisnis").fill("Kopi Produksi");
     await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
 
-    const wsA = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+    const wsA = await activeWorkspaceId(page);
 
     const newAccountChecks = await page.evaluate(async (workspaceId) => {
       const offerings = await fetch(`/api/workspaces/${workspaceId}/offerings`);
@@ -340,7 +341,7 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     expect((await aiProxy.json()).code).toBe("ai_public_disabled");
 
     // 5. Forgot password -> transitions to reset-password with empty token -> reset via SMTP token -> relogin
-    await page.getByRole("button", { name: "Keluar" }).click();
+    await signOut(page);
     await page.getByRole("button", { name: "Lupa kata sandi?" }).click();
     await page.getByLabel("Alamat Email Terdaftar").fill("andi@produksi.id");
     await page.getByRole("button", { name: "Kirim Instruksi Reset" }).click();
@@ -359,21 +360,20 @@ test("Vercel HTTPS proxy, SMTP email verification, cookie CSRF, no dev auth, and
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
 
     // 6. Per-tenant isolation through Vercel proxy: Register & verify User B -> 404 on wsA
-    await page.getByRole("button", { name: "Keluar" }).click();
+    await signOut(page);
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await page.getByLabel("Nama Lengkap").fill("Budi Tenant");
+    await page.getByLabel("Nama Usaha", { exact: true }).fill("Toko Budi");
     await page.getByLabel("NPWP (15 atau 16 Digit)").fill("3171010101010002");
     await page.getByLabel("Alamat Email").fill("budi@produksi.id");
     await page.getByLabel("Kata Sandi").fill("SandiBudi123!");
-    await page.getByRole("button", { name: "Buat Akun" }).click();
+    await submitRegistration(page);
     await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
     await expect(page.getByLabel("Kode / Token Verifikasi Email")).toHaveValue("");
     expect(smtp.messages.length).toBe(3);
     const verifyTokenB = extractToken(smtp.messages[2].body);
     await page.getByLabel("Kode / Token Verifikasi Email").fill(verifyTokenB);
     await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
-    await page.getByLabel("Nama Usaha / Bisnis").fill("Toko Budi");
-    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
 
     const crossTenantStatus = await page.evaluate(async (targetWs) => {
@@ -576,11 +576,8 @@ test("Closed registration mode (admin-only without SMTP): CLI admin provisioning
     await page.getByLabel("Email", { exact: true }).fill("admin-a@closed.id");
     await page.getByLabel("Password", { exact: true }).fill(adminPwA);
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
-    await page.getByLabel("Nama Usaha / Bisnis").fill("Toko Admin Closed A");
-    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
-    const wsA = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+    const wsA = await activeWorkspaceId(page);
 
     await page.reload();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
@@ -610,7 +607,7 @@ test("Closed registration mode (admin-only without SMTP): CLI admin provisioning
     });
     await page.reload();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
-    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await page.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(page.getByRole("button", { name: "Kirim", exact: true })).toHaveCount(0);
     expect(providerRequests).toBe(0);
     await page.getByRole("button", { name: "Setujui pengiriman data untuk AI" }).click();
@@ -622,7 +619,7 @@ test("Closed registration mode (admin-only without SMTP): CLI admin provisioning
     await expect(page.getByRole("button", { name: "Kirim", exact: true })).toHaveCount(0);
 
     // 4. Logout works cleanly; Admin B logs in and cannot access Admin A's workspace (404)
-    await page.getByRole("button", { name: "Keluar" }).click();
+    await signOut(page);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
     await page.getByLabel("Email", { exact: true }).fill("admin-b@closed.id");
     await page.getByLabel("Password", { exact: true }).fill(adminPwB);
@@ -738,6 +735,7 @@ finally:
     await submit.click();
     await expect(adminPage).toHaveURL(`${origin}/admin`);
     await adminPage.goto(`${origin}/admin/users`);
+    await adminPage.getByRole("tab", { name: "Akun Demo Privat", exact: true }).click();
     const demo = adminPage.getByRole("region", { name: "Akun demo privat" });
     const names = ["Toko Sembako", "Kedai Kopi", "Studio Desain", "Bengkel Sepeda", "Laundry Kiloan", "Toko Tanaman"];
     await expect(demo.getByRole("row")).toHaveCount(7);
@@ -776,12 +774,13 @@ finally:
         await reviewer.getByLabel("Kode undangan").fill(token);
         await reviewer.getByLabel("Kata sandi baru").fill(password);
         await reviewer.getByRole("button", { name: "Tetapkan kata sandi" }).click();
-        await reviewer.getByRole("link", { name: "Masuk dengan email akun demo Anda" }).click();
+        await expect(reviewer.getByRole("link", { name: "Masuk dengan email akun demo Anda" })).toHaveAttribute("href", "/login");
+        await reviewer.goto(`${origin}/login`);
         await reviewer.getByLabel("Email", { exact: true }).fill(email);
         await reviewer.getByLabel("Password", { exact: true }).fill(password);
         await reviewer.getByRole("button", { name: "Masuk", exact: true }).click();
-        await expect(reviewer.getByText("DATA SIMULASI", { exact: true })).toBeVisible();
-        const wid = await reviewer.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+        await expect(reviewer.getByRole("status").filter({ hasText: "DATA SIMULASI" })).toBeVisible();
+        const wid = await activeWorkspaceId(reviewer);
         const workbook = await (await reviewer.request.get(`${origin}/api/workspaces/${wid}/workbook`)).json();
         expect(workbook.item.workbook.sheetOrder).toEqual(["annual-snapshot", "break-even-scenario"]);
         const drafts = await (await reviewer.request.get(`${origin}/api/workspaces/${wid}/creative-drafts`)).json();

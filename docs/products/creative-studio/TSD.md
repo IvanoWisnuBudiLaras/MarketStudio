@@ -50,3 +50,6 @@ Di Creative Studio, pengguna dapat menghasilkan gambar visual dari brief sinteti
 `POST /v1/workspaces/{workspace_id}/creative-images/{asset_id}/cancel` membatalkan pembuatan gambar in-flight. Percobaan yang dibatalkan tidak dapat diputar ulang (replayed). Jika provider mengalami timeout atau kegagalan, pesan kegagalan ditampilkan dan antarmuka mengizinkan coba lagi dengan ID baru atau fallback ke aset berizin lokal (#42). Endpoint dilindungi isolasi workspace ketat (401 unauthenticated, 404 outsider).
 
 Konfigurasi provider mendukung gateway HTTPS terotorisasi (`MARKETSTUDIO_AI_IMAGE_URL`, `MARKETSTUDIO_AI_IMAGE_TOKEN`, `MARKETSTUDIO_AI_IMAGE_APPROVED=1`) dan mode pengujian lokal (`MARKETSTUDIO_AI_IMAGE_STUB=valid|timeout|failure|slow` dalam lingkungan `development`). Skrip `CHROMIUM_PATH=/usr/bin/chromium node scripts/check_ai_image.cjs /tmp/marketstudio-image-evidence` memverifikasi alur generasi, pembatalan, stub, pratinjau, ekspor, isolasi tenant, dan fallback manual pada resolusi 390px dan 1440px.
+
+## Kontrak implementasi UI (2026-12-08)
+Ikuti [Library & skills](../../design-system/LIBRARY_SKILLS.md) untuk lookup versi aktual serta [Design System](../../DESIGN_SYSTEM.md) dan [Design QA](../../design-system/DESIGN_QA.md) untuk flow/state, browser evidence dan regression; tidak mengubah kontrak API/domain atau scope ticket.

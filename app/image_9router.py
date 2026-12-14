@@ -15,13 +15,15 @@ import time
 import urllib.error
 import urllib.request
 import zlib
+from urllib.parse import quote, urlsplit
 from typing import Any
 
+from app import egress
+from app.ai_config import get_effective_ai_config, validate_ai_endpoint_url
 from app.ai_review import NoRedirect, get_9router_api_key, is_public_mode, resolve_9router_endpoint_url
 from app.domain import DomainError
+from app.resilience import breaker_for
 
-IMAGE_MODEL_ID = "ag/gemini-3.1-flash-image"
-IMAGE_MODEL_OWNER = "ag"
 MAX_PROMPT_CHARS = 1000
 MAX_MODEL_CHARS = 128
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -50,20 +52,27 @@ def list_image_models(*, private_access: bool = False) -> dict[str, Any]:
     """Return only the single approved local image model metadata."""
     if is_public_mode() and not private_access:
         return {"object": "list", "configured": False, "data": []}
-    model = _require_configured_9router(private_access=True)[1] if private_access else IMAGE_MODEL_ID
+    try:
+        model = _require_configured_9router(private_access=private_access)[1]
+    except DomainError:
+        return {"object": "list", "configured": False, "data": []}
     return {
         "object": "list",
+        "configured": True,
         "data": [
             {
                 "id": model,
                 "object": "model",
-                "owned_by": model.split("/", 1)[0] if private_access else IMAGE_MODEL_OWNER,
+                "owned_by": get_effective_ai_config("generative")["provider"],
             }
         ],
     }
 
 
 def _resolve_timeout_seconds() -> float:
+    cfg = get_effective_ai_config("generative")
+    if cfg.get("source") == "database":
+        return max(MIN_TIMEOUT_SECONDS, min(MAX_TIMEOUT_SECONDS, float(cfg.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS)))
     raw = (os.environ.get("NINE_ROUTER_IMAGE_TIMEOUT_SECONDS") or "").strip()
     if not raw:
         return DEFAULT_TIMEOUT_SECONDS
@@ -77,7 +86,18 @@ def _resolve_timeout_seconds() -> float:
 
 
 def _resolve_configured_image_model() -> str:
-    raw = (os.environ.get("NINE_ROUTER_IMAGE_MODEL") or "").strip()
+    from app.ai_config import get_capability_model
+
+    cfg = get_effective_ai_config("generative")
+    if cfg.get("source") == "database" and not cfg.get("enabled"):
+        return ""
+    override = get_capability_model("poster")
+    if override:
+        return override
+    if cfg.get("source") == "database":
+        raw = str(cfg.get("model") or "").strip()
+    else:
+        raw = (os.environ.get("NINE_ROUTER_IMAGE_MODEL") or "").strip()
     if not raw or len(raw) > MAX_MODEL_CHARS or _CTRL_RE.search(raw) or "\n" in raw or "\r" in raw:
         return ""
     return raw
@@ -86,29 +106,54 @@ def _resolve_configured_image_model() -> str:
 def _require_configured_9router(*, private_access: bool = False) -> tuple[str, str, str, float]:
     if is_public_mode() and not private_access:
         raise DomainError(403, "ai_public_disabled", "Fitur AI dinonaktifkan pada mode publik.")
+    cfg = get_effective_ai_config("generative")
+    if cfg.get("source") == "database" and not cfg.get("enabled"):
+        raise DomainError(503, "image_provider_unconfigured", "Layanan AI Generatif dinonaktifkan oleh administrator.")
     model = _resolve_configured_image_model()
     if not model:
         raise DomainError(
             503,
             "image_provider_unconfigured",
-            "Model gambar 9Router (NINE_ROUTER_IMAGE_MODEL) belum dikonfigurasi.",
+            "Model gambar AI Generatif belum dikonfigurasi.",
         )
-    target_url, is_private = resolve_9router_endpoint_url("/v1/images/generations", default_base=None)
-    if not target_url:
-        raise DomainError(
-            503,
-            "image_provider_unconfigured",
-            "Endpoint 9Router belum dikonfigurasi.",
-        )
-    if not is_private:
-        raise DomainError(
-            503,
-            "image_provider_unavailable",
-            "Endpoint 9Router harus berupa alamat loopback lokal yang aman.",
-        )
-    key = get_9router_api_key()
+    if cfg.get("source") == "database":
+        clean_base, is_valid = validate_ai_endpoint_url(str(cfg.get("base_url") or ""))
+        if not clean_base:
+            raise DomainError(503, "image_provider_unconfigured", "Endpoint AI Generatif belum dikonfigurasi.")
+        if not is_valid:
+            raise DomainError(503, "image_provider_unavailable", "Endpoint AI Generatif harus berupa alamat loopback lokal atau HTTPS publik.")
+        base = clean_base.rstrip("/")
+        for known in ("/v1/chat/completions", "/v1/images/generations", "/v1"):
+            if base.endswith(known):
+                base = base[: -len(known)]
+                break
+        target_url = f"{base}/v1/images/generations"
+        if cfg["provider"] == "anthropic":
+            raise DomainError(503, "image_provider_unconfigured", "Provider Anthropic tidak menyediakan generasi gambar.")
+        if cfg["provider"] == "gemini_native":
+            base = clean_base if clean_base.endswith("/v1beta") else clean_base + "/v1beta"
+            native_model = model.removeprefix("models/")
+            if not native_model or "/" in native_model:
+                raise DomainError(503, "image_provider_unconfigured", "Model gambar Gemini native tidak valid.")
+            target_url = f"{base}/models/{quote(native_model, safe='')}:generateContent"
+        key = str(cfg.get("api_key") or "").strip()
+    else:
+        target_url, is_private = resolve_9router_endpoint_url("/v1/images/generations", default_base=None)
+        if not target_url:
+            raise DomainError(
+                503,
+                "image_provider_unconfigured",
+                "Endpoint gambar belum dikonfigurasi. Atur provider melalui Admin.",
+            )
+        if not is_private:
+            raise DomainError(
+                503,
+                "image_provider_unavailable",
+                "Endpoint 9Router harus berupa alamat loopback lokal yang aman.",
+            )
+        key = get_9router_api_key()
     if private_access and not key:
-        raise DomainError(503, "image_provider_unconfigured", "Kredensial 9Router belum dikonfigurasi.")
+        raise DomainError(503, "image_provider_unconfigured", "Kredensial AI Generatif belum dikonfigurasi.")
     return target_url, model, key, _resolve_timeout_seconds()
 
 
@@ -140,13 +185,13 @@ def validate_generation_payload(payload: Any, *, allowed_models: set[str] | None
             elif len(clean_prompt) > MAX_PROMPT_CHARS:
                 errors["prompt"] = f"Prompt maksimal {MAX_PROMPT_CHARS} karakter."
 
-    valid_models = allowed_models if allowed_models is not None else {IMAGE_MODEL_ID}
+    valid_models = allowed_models if allowed_models is not None else set()
     raw_model = payload.get("model")
     if raw_model is not None:
         if not isinstance(raw_model, str) or not raw_model.strip():
             errors["model"] = "Model harus berupa teks yang valid."
         elif raw_model.strip() not in valid_models:
-            errors["model"] = f"Model tidak didukung. Gunakan {IMAGE_MODEL_ID}."
+            errors["model"] = "Gunakan model gambar yang dikonfigurasi Admin."
 
     raw_n = payload.get("n")
     if raw_n is not None:
@@ -312,8 +357,81 @@ def validate_inline_image_bytes(raw: bytes, *, expected_mime: str | None = None)
     return mime_type, width, height
 
 
-def parse_9router_image_response(raw_body: bytes, *, configured_model: str) -> dict[str, Any]:
-    """Parse and strictly validate documented inline image output; reject remote URLs."""
+def _fetch_provider_image(url: str, deadline: float, slot_lease: list[bool] | None = None) -> bytes:
+    """Fetch one HTTPS artifact without provider credentials, redirects, or private egress."""
+    try:
+        parsed = urlsplit(url)
+        if (len(url) > 2048 or parsed.scheme != "https" or not parsed.hostname or parsed.username
+                or parsed.password or parsed.fragment or parsed.port == 0 or _CTRL_RE.search(url)):
+            raise ValueError
+    except ValueError:
+        raise DomainError(502, "image_output_invalid", "URL gambar tidak valid atau tidak aman.") from None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise DomainError(504, "image_provider_timeout", "Provider gambar melewati batas waktu.")
+    slots = _IMAGE_SLOTS
+    if slot_lease is None and not slots.acquire(blocking=False):
+        raise DomainError(429, "image_provider_rate_limited", "Permintaan pembuatan gambar sedang sibuk. Coba lagi sesaat.")
+    completed = threading.Event()
+    result: list[bytes | BaseException] = []
+
+    def download() -> None:
+        try:
+            result.append(_download_provider_image(url, deadline))
+        except BaseException as exc:
+            result.append(exc)
+        finally:
+            slots.release()
+            completed.set()
+
+    try:
+        threading.Thread(target=download, daemon=True, name="provider-image-download").start()
+    except BaseException:
+        if slot_lease is None:
+            slots.release()
+        raise
+    if slot_lease is not None:
+        slot_lease[0] = True
+    if not completed.wait(max(0, deadline - time.monotonic())) or time.monotonic() >= deadline:
+        raise DomainError(504, "image_provider_timeout", "Provider gambar melewati batas waktu.")
+    if isinstance(result[0], BaseException):
+        raise result[0]
+    return result[0]
+
+
+def _download_provider_image(url: str, deadline: float) -> bytes:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise DomainError(504, "image_provider_timeout", "Provider gambar melewati batas waktu.")
+    try:
+        request = urllib.request.Request(url, headers={"Accept": "image/png, image/jpeg, image/webp"})
+        with egress.build_opener(NoRedirect(), public_only=True, deadline=deadline).open(request, timeout=remaining) as response:
+            data = bytearray()
+            while len(data) <= MAX_IMAGE_BYTES:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+                if sock is not None:
+                    sock.settimeout(remaining)
+                chunk = response.read1(min(65536, MAX_IMAGE_BYTES + 1 - len(data)))
+                if not chunk:
+                    return bytes(data)
+                data.extend(chunk)
+        raise DomainError(502, "image_output_invalid", "Gambar penyedia melebihi batas ukuran.")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise DomainError(502, "image_output_invalid", "Gambar penyedia tidak dapat diambil dengan aman.") from None
+    except urllib.error.URLError as exc:
+        if isinstance(getattr(exc, "reason", None), TimeoutError):
+            raise DomainError(504, "image_provider_timeout", "Provider gambar melewati batas waktu.") from None
+        raise DomainError(502, "image_output_invalid", "Gambar penyedia tidak dapat diambil dengan aman.") from None
+    except TimeoutError:
+        raise DomainError(504, "image_provider_timeout", "Provider gambar melewati batas waktu.") from None
+    except (OSError, ValueError):
+        raise DomainError(502, "image_output_invalid", "Gambar penyedia tidak dapat diambil dengan aman.") from None
+def parse_9router_image_response(raw_body: bytes, *, configured_model: str, deadline: float | None = None, slot_lease: list[bool] | None = None) -> dict[str, Any]:
+    """Parse inline output or securely retrieve a provider-returned HTTPS image."""
     try:
         parsed = json.loads(raw_body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -345,14 +463,14 @@ def parse_9router_image_response(raw_body: bytes, *, configured_model: str) -> d
             raise DomainError(502, "image_output_invalid", "Field url gambar tidak valid.")
         match = _DATA_URL_RE.fullmatch(raw_url.strip())
         if not match:
-            # Never dereference arbitrary/remote provider URLs or send credentials to artifact hosts.
-            raise DomainError(
-                502,
-                "image_output_unsupported",
-                "Output berupa URL eksternal atau format non-inline ditolak sampai sampel langsung terverifikasi.",
-            )
-        expected_mime = match.group(1)
-        b64_text = match.group(2)
+            if raw_url.strip().lower().startswith("data:"):
+                raise DomainError(502, "image_output_unsupported", "Format data URL gambar tidak didukung.")
+            if deadline is None:
+                raise DomainError(502, "image_output_unsupported", "Pengambilan URL gambar tidak tersedia.")
+            b64_text = base64.b64encode(_fetch_provider_image(raw_url.strip(), deadline, slot_lease)).decode("ascii")
+        else:
+            expected_mime = match.group(1)
+            b64_text = match.group(2)
     else:
         raise DomainError(
             502,
@@ -400,9 +518,7 @@ def _read_bounded_response(response: Any, deadline: float) -> bytes:
 def generate_9router_image(payload: Any, *, private_access: bool = False) -> dict[str, Any]:
     """Generate a single ephemeral image via configured loopback 9Router /v1/images/generations."""
     configured_model = _resolve_configured_image_model()
-    allowed_models = {IMAGE_MODEL_ID}
-    if configured_model:
-        allowed_models.add(configured_model)
+    allowed_models = {configured_model} if configured_model else set()
     validated = validate_generation_payload(payload, allowed_models=allowed_models)
 
     target_url, exact_model, api_key, timeout_seconds = _require_configured_9router(private_access=private_access)
@@ -423,12 +539,34 @@ def generate_9router_image(payload: Any, *, private_access: bool = False) -> dic
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    config = get_effective_ai_config("generative")
+    native = config["source"] == "database" and config["provider"] == "gemini_native"
+    if native:
+        if not api_key:
+            raise DomainError(503, "image_provider_unconfigured", "Kredensial Gemini belum dikonfigurasi.")
+        headers.pop("Authorization", None)
+        headers["x-goog-api-key"] = api_key
+        size = validated.get("size", "")
+        aspect = {"1024x1536": "2:3", "1536x1024": "3:2", "1200x800": "3:2"}.get(size, "1:1")
+        outbound_body = {
+            "contents": [{"parts": [{"text": validated["prompt"]}]}],
+            "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": aspect}},
+        }
+
     request = urllib.request.Request(
         target_url,
         method="POST",
         data=json.dumps(outbound_body).encode("utf-8"),
         headers=headers,
     )
+
+    breaker = breaker_for(target_url)
+    if not breaker.allow():
+        raise DomainError(
+            503,
+            "image_provider_unavailable",
+            "Provider gambar sedang tidak tersedia. Coba lagi beberapa saat.",
+        )
 
     if not _IMAGE_SLOTS.acquire(blocking=False):
         raise DomainError(
@@ -437,64 +575,82 @@ def generate_9router_image(payload: Any, *, private_access: bool = False) -> dic
             "Permintaan pembuatan gambar sedang sibuk. Coba lagi sesaat.",
         )
 
+    slot_lease = [False]
     try:
         deadline = time.monotonic() + timeout_seconds
-        opener = urllib.request.build_opener(NoRedirect())
+        opener = egress.build_opener(NoRedirect())
         with opener.open(request, timeout=timeout_seconds) as response:
             raw_body = _read_bounded_response(response, deadline)
+        if native:
+            try:
+                parts = json.loads(raw_body)["candidates"][0]["content"]["parts"]
+                inline = next(part.get("inlineData") or part["inline_data"] for part in parts
+                              if "inlineData" in part or "inline_data" in part)
+                raw_body = json.dumps({"data": [{"b64_json": inline["data"]}]}).encode()
+            except (TypeError, ValueError, KeyError, IndexError, StopIteration):
+                raise DomainError(502, "image_output_invalid", "Gemini tidak mengembalikan gambar inline.") from None
+        result = parse_9router_image_response(raw_body, configured_model=exact_model, deadline=deadline, slot_lease=slot_lease)
+        breaker.record_success()
     except DomainError:
         raise
     except urllib.error.HTTPError as exc:
         status = exc.code
         exc.close()
+        if status >= 500 or status in (408, 504):
+            breaker.record_failure()
         if status in (401, 403):
             raise DomainError(
                 503,
                 "image_provider_unauthorized",
-                "Kredensial penyedia gambar 9Router ditolak atau belum valid.",
+                "Kredensial provider gambar ditolak atau belum valid.",
             ) from None
         if status == 429:
             raise DomainError(
                 429,
                 "image_provider_rate_limited",
-                "Penyedia gambar 9Router mencapai batas permintaan (429). Coba lagi nanti.",
+                "Provider gambar mencapai batas permintaan (429). Coba lagi nanti.",
             ) from None
         if status in (408, 504):
             raise DomainError(
                 504,
                 "image_provider_timeout",
-                "Penyedia gambar 9Router melewati batas waktu.",
+                "Provider gambar melewati batas waktu.",
             ) from None
         raise DomainError(
             503,
             "image_provider_failed",
-            "Penyedia gambar 9Router gagal memproses permintaan.",
+            "Provider gambar gagal memproses permintaan.",
         ) from None
     except TimeoutError:
+        breaker.record_failure()
         raise DomainError(
             504,
             "image_provider_timeout",
-            "Penyedia gambar 9Router melewati batas waktu.",
+            "Provider gambar melewati batas waktu.",
         ) from None
     except urllib.error.URLError as exc:
+        breaker.record_failure()
         if isinstance(getattr(exc, "reason", None), TimeoutError):
             raise DomainError(
                 504,
                 "image_provider_timeout",
-                "Penyedia gambar 9Router melewati batas waktu.",
+                "Provider gambar melewati batas waktu.",
             ) from None
         raise DomainError(
             503,
             "image_provider_failed",
-            "Penyedia gambar 9Router tidak dapat dijangkau.",
+            "Provider gambar tidak dapat dijangkau.",
         ) from None
     except OSError:
+        breaker.record_failure()
         raise DomainError(
             503,
             "image_provider_failed",
-            "Terjadi kesalahan koneksi ke penyedia gambar 9Router.",
+            "Terjadi kesalahan koneksi ke provider gambar.",
         ) from None
     finally:
-        _IMAGE_SLOTS.release()
-
-    return parse_9router_image_response(raw_body, configured_model=exact_model)
+        if not slot_lease[0]:
+            _IMAGE_SLOTS.release()
+    if config.get("source") == "database":
+        result["provider"] = config["provider"]
+    return result

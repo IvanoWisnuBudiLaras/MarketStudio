@@ -1,0 +1,16 @@
+**
+!pyproject.toml
+!uv.lock
+!app/
+!app/**
+!assets/
+!assets/creative/
+!assets/creative/**
+!migrations/
+!migrations/**
+!docker/
+!docker/backend-entrypoint.sh
+**/__pycache__/
+**/*.py[cod]
+**/.env
+**/.env.*

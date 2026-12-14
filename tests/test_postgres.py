@@ -28,6 +28,7 @@ from app.db import (  # noqa: E402
     resolve_db_config,
     translate_qmark_to_pyformat,
 )
+from app import jobs, quota  # noqa: E402
 from app.domain import DomainError  # noqa: E402
 from app.migrations import (  # noqa: E402
     MigrationError,
@@ -141,7 +142,7 @@ class PostgresAdapterUnitTest(unittest.TestCase):
 
     def test_discover_migrations_valid(self) -> None:
         specs = discover_migrations()
-        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+        self.assertEqual([s.version for s in specs], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
         self.assertEqual(specs[0].name, "initial_schema")
         self.assertEqual(specs[1].name, "rls_and_service_privileges")
         self.assertEqual(specs[3].name, "offering_pricing_and_archive")
@@ -178,6 +179,14 @@ class PostgresIntegrationTest(unittest.TestCase):
 
     _DOMAIN_TABLES = (
         "private_demo_accounts",
+        "ai_provider_configs",
+        "ai_daily_usage",
+        "ai_quota_reservations",
+        "poster_dispatches",
+        "transaction_reversals",
+        "ai_quota_overrides",
+        "job_schedules",
+        "jobs",
         "runtime_settings",
         "creative_assets",
         "creative_image_attempts",
@@ -205,6 +214,7 @@ class PostgresIntegrationTest(unittest.TestCase):
         "inventory_pools",
         "inventory_batches",
         "purchases",
+        "offering_photos",
         "offerings",
         "workspace_memberships",
         "workspaces",
@@ -339,7 +349,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "ai.chat"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "ai.review"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -357,7 +367,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "products.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "products.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -374,7 +384,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Transaksi", email="transaction-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "transactions.create"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "transactions.create")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -389,7 +399,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Persediaan", email="inventory-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "inventory.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.write")).fetchone()
             self.assertFalse(bool(row["enabled"]))
@@ -404,12 +414,62 @@ class PostgresIntegrationTest(unittest.TestCase):
             user = svc.provision_admin_user(full_name="Uji Spreadsheet", email="spreadsheet-migration@example.test", password="SandiAman123!")
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "spreadsheet.read"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016", "0017", "0018", "0019"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
             with db_transaction(database_url=self.pg_url) as conn:
                 row = conn.execute("SELECT enabled FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "spreadsheet.read")).fetchone()
             self.assertFalse(bool(row["enabled"]))
         finally:
             svc.close()
+
+    def test_transaction_reversal_preserves_fefo_and_period_totals(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        svc = self.server.service
+        _, workspace = svc.create_workspace({"name": "Pembalikan PG"}, actor="actor_a")
+        ws = workspace["workspace_id"]
+        _, product = svc.create_offering(ws, "actor_a", {
+            "name": "Kopi FEFO", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 10000,
+        })
+        oid = product["offering_id"]
+        for cost in (4000, 6000):
+            svc.create_purchase(ws, "actor_a", {"offering_id": oid, "qty": "2", "total_cost_idr": cost})
+        _, sale = svc.create_sale(ws, "actor_a", {"lines": [{"offering_id": oid, "qty": "3"}]})
+        def reverse():
+            return svc.reverse_transaction(ws, "actor_a", "sale", sale["sale_id"], "Salah catat", "same-key")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(lambda _: reverse(), range(2)))
+        self.assertEqual(replies[0], replies[1])
+        report = svc.get_daily_report(ws, "actor_a")
+        self.assertEqual((report["revenue_idr"], report["cogs_idr"], report["net_cash_flow_idr"]), (0, 0, -10000))
+        self.assertEqual((report["ending_inventory"]["total_qty"], report["ending_inventory"]["total_value_idr"]), ("4", 10000))
+        with svc._tx() as conn:
+            rows = conn.execute("SELECT qty_initial, qty_remaining FROM inventory_batches WHERE workspace_id = ?", (ws,)).fetchall()
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(row["qty_initial"] == row["qty_remaining"] == "2" for row in rows))
+
+    def test_photo_snapshot_blocks_destructive_schema_rollback(self):
+        import base64
+        from psycopg.errors import RaiseException
+        from app.creative import encode_png_rgb
+
+        svc = self.server.service
+        _, workspace = svc.create_workspace({"name": "Snapshot foto PG"}, actor="actor_a")
+        wid = workspace["workspace_id"]
+        _, offering = svc.create_offering(wid, "actor_a", {
+            "name": "Kopi Foto", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 15000,
+        })
+        offering_id = offering["offering_id"]
+        photo = "data:image/png;base64," + base64.b64encode(encode_png_rgb(2, 2, b"\x00\x44\x88" * 4)).decode()
+        svc.set_offering_photo(wid, offering_id, "actor_a", {"original_data_url": photo, "preview_data_url": photo})
+        _, draft = svc.create_poster_draft(wid, "actor_a", {
+            "offering_id": offering_id, "use_product_photo": True, "title": "Poster Foto", "headline": "Promo Kopi",
+        })
+        with self.assertRaisesRegex(RaiseException, "Preserve catalog photo snapshots"):
+            rollback_migrations(self.pg_url, to_version="0027")
+        self.assertEqual(get_migration_status(self.pg_url)["pending"], ["0029", "0030"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0029", "0030"])
+        preview = svc.preview_poster_draft(wid, draft["draft_id"], "actor_a", {"format": "svg"})
+        self.assertEqual(preview["asset"]["asset_source"], "catalog_photo")
 
     def test_creative_postgres_persists_assets_drafts_and_preview(self):
         from app.ai_image import StubImageProvider
@@ -434,6 +494,65 @@ class PostgresIntegrationTest(unittest.TestCase):
         catalog = svc.preview_catalog(wid, "actor_a", {"offering_ids": [product["offering_id"]]})
         published = svc.publish_catalog(wid, "actor_a", catalog["draft"]["version_id"])
         self.assertIn("Produk", svc.get_public_catalog(published["public_path"].split("/")[-1]))
+
+    def test_poster_export_serializes_with_revision_update(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from app.ai_image import StubImageProvider
+        from app.service import render_poster_artifact
+
+        svc = self.server.service
+        _, workspace = svc.create_workspace({"name": "Poster lock PG"}, actor="actor_a")
+        wid = workspace["workspace_id"]
+        _, product = svc.create_offering(wid, "actor_a", {"name": "Produk", "offering_type": "goods", "unit": "pcs", "unit_price_idr": 12000})
+        asset_id = "img_" + "2" * 32
+        svc.generate_creative_image(wid, "actor_a", asset_id, {"offering_id": product["offering_id"], "style": "studio"}, provider=StubImageProvider("valid"))
+        _, draft = svc.create_poster_draft(wid, "actor_a", {"asset_id": asset_id, "offering_id": product["offering_id"], "title": "Poster Uji", "headline": "Promo"})
+        draft_id = draft["draft_id"]
+        preview = svc.preview_poster_draft(wid, draft_id, "actor_a", {"format": "svg"})
+        rendering, release, updating, updated = (threading.Event() for _ in range(4))
+
+        def delayed_render(*args, **kwargs):
+            rendering.set()
+            if not release.wait(10):
+                raise TimeoutError("export test release timed out")
+            return render_poster_artifact(*args, **kwargs)
+
+        def update():
+            updating.set()
+            try:
+                return svc.update_poster_draft(wid, draft_id, "actor_a", {"headline": "Promo baru", "expected_version": 1})
+            finally:
+                updated.set()
+
+        with mock.patch("app.service.render_poster_artifact", side_effect=delayed_render), ThreadPoolExecutor(max_workers=2) as pool:
+            exported = pool.submit(svc.export_poster_draft, wid, draft_id, "actor_a", {
+                "format": "svg", "expected_version": 1, "preview_sha256": preview["preview_sha256"],
+            })
+            try:
+                self.assertTrue(rendering.wait(10))
+                changed = pool.submit(update)
+                self.assertTrue(updating.wait(10))
+                self.assertFalse(updated.wait(0.3), "revision update passed the export lock")
+            finally:
+                release.set()
+            self.assertEqual(exported.result(timeout=10)["draft"]["version"], 1)
+            self.assertEqual(changed.result(timeout=10)["version"], 2)
+
+        rendering.clear()
+        release.clear()
+        with mock.patch("app.service.render_poster_artifact", side_effect=delayed_render), ThreadPoolExecutor(max_workers=2) as pool:
+            temporary = pool.submit(svc.preview_poster_draft, wid, draft_id, "actor_a", {
+                "format": "svg", "changes": {"headline": "Percobaan", "expected_version": 2},
+            })
+            try:
+                self.assertTrue(rendering.wait(10))
+                changed = pool.submit(svc.update_poster_draft, wid, draft_id, "actor_a", {
+                    "headline": "Versi ketiga", "expected_version": 2,
+                })
+                self.assertEqual(changed.result(timeout=5)["version"], 3)
+            finally:
+                release.set()
+            self.assertEqual(temporary.result(timeout=10)["draft"]["version"], 2)
 
     def test_production_private_ai_and_admin_mfa(self):
         from base64 import b32encode, b64encode
@@ -600,6 +719,9 @@ class PostgresIntegrationTest(unittest.TestCase):
                 self.assertEqual(client.get("/v1/models/image", headers=user_headers, params={"workspace_id": wid}).status_code, 403)
                 self.assertEqual(len(seen), 6)
                 svc.set_user_entitlement(admin["user_id"], member["user_id"], "creative.generate", True, "Uji akses gambar")
+                limits = mock.patch.dict(quota.DEFAULT_DAILY_LIMITS, {"chat": 1000, "image": 1000})
+                limits.start()
+                self.addCleanup(limits.stop)
                 for _ in range(2):
                     generated = client.post(image, headers=user_headers, json=image_body)
                     self.assertEqual(generated.status_code, 200, generated.text)
@@ -737,7 +859,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "finance.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "inventory.read"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0016", "0017", "0018", "0019"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -755,7 +877,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             with db_transaction(database_url=self.pg_url) as conn:
                 conn.execute("UPDATE user_feature_entitlements SET enabled = ? WHERE user_id = ? AND feature_key = ?", (False, user["user_id"], "creative.read"))
                 conn.execute("DELETE FROM user_feature_entitlements WHERE user_id = ? AND feature_key = ?", (user["user_id"], "creative.write"))
-            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016", "0017", "0018", "0019"])
+            self.assertEqual(apply_migrations(self.pg_url), ["0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
             with db_transaction(database_url=self.pg_url) as conn:
                 rows = conn.execute("SELECT feature_key, enabled FROM user_feature_entitlements WHERE user_id = ?", (user["user_id"],)).fetchall()
             grants = {row["feature_key"]: bool(row["enabled"]) for row in rows}
@@ -764,15 +886,171 @@ class PostgresIntegrationTest(unittest.TestCase):
         finally:
             svc.close()
 
+    def test_queue_limit_holds_under_concurrent_postgres_admission(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        barrier = threading.Barrier(2)
+
+        def enqueue(workspace_id):
+            with db_transaction(database_url=self.pg_url) as conn:
+                barrier.wait(timeout=5)
+                try:
+                    job = jobs.enqueue_tx(conn, kind="fixture", workspace_id=workspace_id, max_depth=1)
+                    return job["status"]
+                except DomainError as error:
+                    return error.code
+
+        with ThreadPoolExecutor(max_workers=2) as worker:
+            self.assertCountEqual(worker.map(enqueue, ("ws-a", "ws-b")), ["queued", "job_queue_full"])
+
+    def test_queue_replay_is_idempotent_when_parallel_admission_fills_queue(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        barrier = threading.Barrier(2)
+
+        def enqueue(_):
+            with db_transaction(database_url=self.pg_url) as conn:
+                barrier.wait(timeout=5)
+                return jobs.enqueue_tx(conn, kind="fixture", workspace_id="ws-a",
+                                       idempotency_key="same-key", max_depth=1)["job_id"]
+
+        with ThreadPoolExecutor(max_workers=2) as worker:
+            identifiers = list(worker.map(enqueue, range(2)))
+        self.assertEqual(identifiers[0], identifiers[1])
+
+    def test_poster_idempotency_rejects_parallel_other_actor(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        barrier = threading.Barrier(2)
+
+        def enqueue(actor):
+            with db_transaction(database_url=self.pg_url) as conn:
+                barrier.wait(timeout=5)
+                try:
+                    job = jobs.enqueue_tx(conn, kind="creative.poster_image", workspace_id="ws-a",
+                                          created_by=actor, payload={"actor_id": actor}, idempotency_key="same-key")
+                    return job["created_by"]
+                except DomainError as error:
+                    return error.code
+
+        with ThreadPoolExecutor(max_workers=2) as worker:
+            results = list(worker.map(enqueue, ("actor_a", "actor_b")))
+        self.assertEqual(results.count("idempotency_conflict"), 1)
+        self.assertEqual(len(set(results) & {"actor_a", "actor_b"}), 1)
+
+    def test_catalog_import_admission_is_serialized_across_postgres_connections(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        service = self.server.service
+        _, workspace = service.create_workspace({"name": "Impor paralel", "business_type": "goods"}, actor="actor_a")
+        ws = workspace["workspace_id"]
+        barrier = threading.Barrier(2)
+
+        def enqueue(key):
+            barrier.wait(timeout=5)
+            try:
+                return service.enqueue_job("catalog.bulk_import", {"rows": []}, workspace_id=ws, created_by="actor_a",
+                                           idempotency_key=key, single_active_import=True)
+            except DomainError as error:
+                return error.code
+
+        with ThreadPoolExecutor(max_workers=2) as worker:
+            results = list(worker.map(enqueue, ("import-one", "import-two")))
+        accepted = [result for result in results if isinstance(result, dict)]
+        self.assertEqual(len(accepted), 1)
+        self.assertIn("catalog_import_active", results)
+        self.assertEqual(service.active_catalog_import(ws, "actor_a")["job_id"], accepted[0]["job_id"])
+
+    def test_pg_poster_cancel_reserves_quota_and_fences_late_provider_output(self) -> None:
+        from app.ai_image import StubImageProvider
+
+        service = self.server.service
+        _, workspace = service.create_workspace({"name": "Poster PG", "business_type": "goods"}, actor="actor_a")
+        ws = workspace["workspace_id"]
+        _, offering = service.create_offering(ws, "actor_a", {
+            "name": "Kopi", "offering_type": "goods", "unit": "kg", "unit_price_idr": 1000,
+        }, actor="actor_a")
+        asset_id = "img_" + "1" * 32
+        job = service.enqueue_job("creative.poster_image", {
+            "workspace_id": ws, "actor_id": "actor_a", "asset_id": asset_id,
+            "offering_id": offering["offering_id"], "style": "studio",
+        }, workspace_id=ws)
+        provider = StubImageProvider("valid")
+        generate = provider.generate
+
+        def late_image(prompt):
+            service.cancel_job(job["job_id"])
+            return generate(prompt)
+
+        with mock.patch("app.service.configured_provider", return_value=provider), \
+                mock.patch.object(provider, "generate", side_effect=late_image):
+            jobs.JobWorker(service).run_once()
+
+        self.assertEqual(service.get_job(job["job_id"])["status"], "canceled")
+        self.assertEqual(service.recover_expired_jobs(), 0)
+        with db_transaction(database_url=self.pg_url) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM poster_dispatches WHERE job_id = ?", (job["job_id"],)).fetchone())
+            usage = conn.execute("SELECT reserved, committed FROM ai_daily_usage WHERE workspace_id = ?", (ws,)).fetchone()
+            self.assertEqual((usage["reserved"], usage["committed"]), (1, 0))
+            attempt = conn.execute(
+                "SELECT status, png FROM creative_image_attempts WHERE workspace_id = ? AND asset_id = ?", (ws, asset_id),
+            ).fetchone()
+            self.assertEqual(attempt["status"], "cancelled")
+            self.assertIsNone(attempt["png"])
+
+    def test_pg_recovery_rechecks_lease_after_concurrent_renewal(self) -> None:
+        service = self.server.service
+        queued = service.enqueue_job("demo")
+        moment = jobs.utc_now()
+        with db_transaction(database_url=self.pg_url) as conn:
+            claimed = jobs.claim_tx(conn, "worker", now=moment)
+        expiry = jobs.parse_iso(claimed["lease_expires_at"])
+        recovery_time = expiry + timedelta(seconds=1)
+
+        with db_transaction(database_url=self.pg_url) as conn:
+            execute = conn.execute
+
+            def renew_before_update(sql, params=()):
+                if sql.lstrip().startswith("UPDATE jobs"):
+                    with db_transaction(database_url=self.pg_url) as other:
+                        self.assertTrue(jobs.heartbeat_tx(
+                            other, queued["job_id"], "worker", now=expiry - timedelta(seconds=1),
+                        ))
+                return execute(sql, params)
+
+            with mock.patch.object(conn, "execute", side_effect=renew_before_update):
+                recovered = jobs.recover_expired_tx(conn, now=recovery_time)
+
+        self.assertEqual(recovered, 0)
+        self.assertEqual(service.get_job(queued["job_id"])["status"], "running")
+
+    def test_pg_worker_failure_rechecks_lease_after_concurrent_cancellation(self) -> None:
+        service = self.server.service
+        queued = service.enqueue_job("demo")
+        service.claim_job("worker")
+        with db_transaction(database_url=self.pg_url) as conn:
+            execute = conn.execute
+
+            def cancel_before_update(sql, params):
+                if sql.lstrip().startswith("UPDATE jobs"):
+                    service.cancel_job(queued["job_id"])
+                return execute(sql, params)
+
+            with mock.patch.object(conn, "execute", side_effect=cancel_before_update):
+                status = jobs.fail_tx(conn, queued["job_id"], "worker", "late error")
+
+        self.assertEqual(status, "ignored")
+        self.assertEqual(service.get_job(queued["job_id"])["status"], "canceled")
+
     def test_pg_migrations_apply_idempotent_rollback_and_checksum(self) -> None:
         self._stop_server()
 
         # 1. Roll back all applied migrations down to 0000
         rolled_all = rollback_migrations(self.pg_url, to_version="0000")
-        self.assertEqual(rolled_all, ["0019", "0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
+        self.assertEqual(rolled_all, ["0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002", "0001"])
         status_empty = get_migration_status(self.pg_url)
         self.assertEqual(status_empty["applied"], [])
-        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+        self.assertEqual(status_empty["pending"], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
         self.assertFalse(status_empty["current"])
 
         with db_transaction(database_url=self.pg_url) as conn:
@@ -786,7 +1064,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # 2. Apply migrations up cleanly + verify idempotent re-run
         applied = apply_migrations(self.pg_url)
-        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+        self.assertEqual(applied, ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
         applied_again = apply_migrations(self.pg_url)
         self.assertEqual(applied_again, [])
         with db_transaction(database_url=self.pg_url) as conn:
@@ -797,7 +1075,7 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         status_current = get_migration_status(self.pg_url)
         self.assertTrue(status_current["current"])
-        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+        self.assertEqual([a["version"] for a in status_current["applied"]], ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
         self.assertIn("://***@", status_current["target"])
         parsed_pg = urlsplit(self.pg_url)
         if parsed_pg.password:
@@ -849,13 +1127,13 @@ class PostgresIntegrationTest(unittest.TestCase):
 
         # Keep migration 0001, verify RLS is rolled back, then re-apply the rest.
         rolled_one = rollback_migrations(self.pg_url, steps=len(discover_migrations()) - 1)
-        self.assertEqual(rolled_one, ["0019", "0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
+        self.assertEqual(rolled_one, ["0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0017", "0016", "0015", "0014", "0013", "0012", "0011", "0010", "0009", "0008", "0007", "0006", "0005", "0004", "0003", "0002"])
         with db_transaction(database_url=self.pg_url) as conn:
             rls_sales = conn.execute(
                 "SELECT relrowsecurity FROM pg_class WHERE relname = 'sales'"
             ).fetchone()["relrowsecurity"]
             self.assertFalse(bool(rls_sales))
-        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"])
+        self.assertEqual(apply_migrations(self.pg_url), ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"])
 
     def test_pg_rls_and_service_pool_privileges_and_503_unavailable(self) -> None:
         import psycopg
@@ -1203,6 +1481,124 @@ class PostgresIntegrationTest(unittest.TestCase):
         self.assertEqual(s_rep_rev, 403)
         s_off_rev, _ = self._request("GET", f"/v1/workspaces/{ws_a_id}/offerings", token=self.token_a)
         self.assertEqual(s_off_rev, 404)
+
+    def test_pg_fastapi_pool_reuses_connection_and_closes_on_shutdown(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from app.v3 import app
+
+        with tempfile.TemporaryDirectory() as directory:
+            identities = Path(directory) / "identities.json"
+            identities.write_text(json.dumps({"pool-fixture": "isolated-pool-check-1234567890"}))
+            identities.chmod(0o600)
+            with mock.patch.dict(os.environ, {
+                "MARKETSTUDIO_ENV": "test",
+                "MARKETSTUDIO_DB_BACKEND": "postgres",
+                "DATABASE_URL": self.pg_url,
+                "MARKETSTUDIO_V3_IDENTITIES": str(identities),
+                "MARKETSTUDIO_DB_POOL_MIN": "1",
+                "MARKETSTUDIO_DB_POOL_MAX": "1",
+            }):
+                with TestClient(app):
+                    service = app.state.service
+                    with service._tx() as conn:
+                        first = conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+                    with service._tx() as conn:
+                        second = conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+                    pool = service._pool
+                    self.assertIsNotNone(pool)
+                    self.assertEqual(first, second)
+                self.assertIsNone(service._pool)
+                self.assertTrue(pool._pool.closed)
+
+    def test_pg_fefo_single_batch_and_cross_batch_sales(self) -> None:
+        service = self.server.service
+        _, workspace = service.create_workspace({"name": "FEFO stock"}, actor="actor_a")
+        workspace_id = workspace["workspace_id"]
+        _, offering = service.create_offering(workspace_id, "actor_a", {
+            "name": "Beras", "offering_type": "goods", "unit_price_idr": 1000, "unit": "kg",
+        })
+        offering_id = offering["offering_id"]
+        timestamp = "2026-11-01T00:00:00+00:00"
+        batches = []
+        for expiry in ("2027-01-01", "2026-12-01"):
+            _, purchase = service.create_purchase(workspace_id, "actor_a", {
+                "offering_id": offering_id, "qty": "2.5", "total_cost_idr": 2000, "occurred_at": timestamp,
+            })
+            batch_id = purchase["batch_id"]
+            batches.append(batch_id)
+            with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute(
+                    "INSERT INTO v3_batch_expiry (batch_id, workspace_id, expires_at, updated_at) VALUES (?, ?, ?, ?)",
+                    (batch_id, workspace_id, expiry, timestamp),
+                )
+
+        for qty, remaining, cost in (("1.5", ("2.5", "1"), 1200), ("2", ("1.5", "0"), 1600)):
+            _, sale = service.create_sale(workspace_id, "actor_a", {
+                "lines": [{"offering_id": offering_id, "qty": qty}], "occurred_at": timestamp,
+            })
+            self.assertEqual(sale["total_cogs_idr"], cost)
+            with db_transaction(database_url=self.pg_url) as conn:
+                for batch_id, expected in zip(batches, remaining, strict=True):
+                    row = conn.execute("SELECT qty_remaining FROM inventory_batches WHERE batch_id = ?", (batch_id,)).fetchone()
+                    self.assertEqual(Decimal(row["qty_remaining"]), Decimal(expected))
+
+    def test_pg_range_cash_uses_workspace_days_and_exact_totals(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from app.v3 import app
+
+        cases = (
+            (
+                "Asia/Jakarta", "2026-11-01", 1,
+                "2026-10-31T16:59:59+00:00", "2026-10-31T17:00:00+00:00",
+                "2026-11-01T16:59:59+00:00", "2026-11-01T17:00:00+00:00",
+            ),
+            (
+                "America/Havana", "2026-11-01", 1,
+                "2026-11-01T03:59:59+00:00", "2026-11-01T04:00:00+00:00",
+                "2026-11-01T05:30:00+00:00", "2026-11-02T05:00:00+00:00",
+            ),
+            (
+                "America/St_Johns", "1988-10-30", 2,
+                "1988-10-29T01:29:59+00:00", "1988-10-30T01:30:30+00:00",
+                "1988-10-30T02:00:00+00:00", "1988-10-31T03:30:00+00:00",
+            ),
+        )
+        for zone, day, days, before, first, last, after in cases:
+            with self.subTest(zone=zone):
+                service = self.server.service
+                _, workspace = service.create_workspace({"name": "Range Cash", "timezone": zone}, actor="actor_a")
+                workspace_id = workspace["workspace_id"]
+                with db_transaction(database_url=self.pg_url) as conn:
+                    for index, (ts, direction, amount) in enumerate((
+                        (before, "in", 1), (first, "in", 10**15),
+                        (last, "out", 987), (after, "in", 1),
+                    )):
+                        conn.execute(
+                            """
+                            INSERT INTO cash_movements (
+                                cash_id, workspace_id, direction, amount_idr, reference_type,
+                                reference_id, occurred_at, recorded_at
+                            ) VALUES (?, ?, ?, ?, 'test', 'cash-range', ?, ?)
+                            """,
+                            (f"{zone}-{index}", workspace_id, direction, amount, ts, ts),
+                        )
+                with (
+                    mock.patch.object(app.state, "service", service, create=True),
+                    mock.patch.object(app.state, "identities", {"actor_a": ""}, create=True),
+                ):
+                    response = TestClient(app).get(
+                        f"/v1/workspaces/{workspace_id}/reports/range",
+                        params={"end_date": day, "days": days},
+                        headers={"Authorization": f"Bearer {self.token_a}"},
+                    )
+                self.assertEqual(response.status_code, 200, response.text)
+                series = response.json()["item"]["series"]
+                self.assertEqual(series[-1]["date"], day)
+                self.assertEqual([point["cash_in_idr"] for point in series], [0] * (days - 1) + [10**15])
+                self.assertEqual([point["cash_out_idr"] for point in series], [987] + [0] * (days - 1))
+                self.assertEqual(sum(point["net_cash_flow_idr"] for point in series), 10**15 - 987)
 
     def test_pg_concurrency_idempotency_and_atomic_rollback(self) -> None:
         _, ws_res = self._request("POST", "/v1/workspaces", {"name": "Atomic PG"}, token=self.token_a)
@@ -1958,7 +2354,43 @@ class PostgresIntegrationTest(unittest.TestCase):
             self.assertIn("v3_workbooks", granted)
             self.assertIn("user_security_roles", granted)
             self.assertIn("user_feature_entitlements", granted)
+            for table in ("jobs", "job_schedules", "ai_provider_configs", "ai_daily_usage", "ai_quota_reservations", "ai_quota_overrides", "poster_dispatches"):
+                self.assertIn(table, granted)
+            with self.assertRaises(MigrationError):
+                grant_runtime_privileges(self.pg_url, role_name="postgres")
+            inherited_role = "marketstudio_ledger_unsafe_test"
             with db_transaction(database_url=self.pg_url) as conn:
+                conn.execute(f"CREATE ROLE {inherited_role} NOLOGIN")
+                conn.execute(f"GRANT UPDATE ON sales TO {inherited_role}")
+                conn.execute(f"GRANT {inherited_role} TO {runtime_role}")
+            try:
+                with self.assertRaises(MigrationError):
+                    grant_runtime_privileges(self.pg_url, role_name=runtime_role)
+                with db_transaction(database_url=self.pg_url) as conn:
+                    conn.execute(f"REVOKE UPDATE ON sales FROM {inherited_role}")
+                    conn.execute(f"GRANT UPDATE ON transaction_reversals TO {inherited_role}")
+                with self.assertRaises(MigrationError):
+                    grant_runtime_privileges(self.pg_url, role_name=runtime_role)
+                with db_transaction(database_url=self.pg_url) as conn:
+                    conn.execute(f"REVOKE UPDATE ON transaction_reversals FROM {inherited_role}")
+                    conn.execute(f"GRANT UPDATE (total_revenue_idr) ON sales TO {inherited_role}")
+                with self.assertRaises(MigrationError):
+                    grant_runtime_privileges(self.pg_url, role_name=runtime_role)
+                with db_transaction(database_url=self.pg_url) as conn:
+                    conn.execute(f"REVOKE UPDATE (total_revenue_idr) ON sales FROM {inherited_role}")
+                    conn.execute(f"GRANT TRUNCATE ON workspaces TO {inherited_role}")
+                with self.assertRaises(MigrationError):
+                    grant_runtime_privileges(self.pg_url, role_name=runtime_role)
+            finally:
+                with db_transaction(database_url=self.pg_url) as conn:
+                    conn.execute(f"REVOKE {inherited_role} FROM {runtime_role}")
+                    conn.execute(f"DROP OWNED BY {inherited_role}")
+                    conn.execute(f"DROP ROLE {inherited_role}")
+            with db_transaction(database_url=self.pg_url) as conn:
+                for table in ("purchases", "sales", "sale_lines", "stock_movements", "cash_movements", "transaction_reversals"):
+                    allowed = conn.execute("SELECT has_table_privilege(?, ?, 'SELECT') AS readable, has_table_privilege(?, ?, 'INSERT') AS insertable, has_table_privilege(?, ?, 'UPDATE') AS updatable, has_table_privilege(?, ?, 'DELETE') AS deletable", (runtime_role, table, runtime_role, table, runtime_role, table, runtime_role, table)).fetchone()
+                    self.assertTrue(allowed["readable"] and allowed["insertable"])
+                    self.assertFalse(allowed["updatable"] or allowed["deletable"])
                 for table in ("user_security_roles", "user_feature_entitlements"):
                     permissions = conn.execute("SELECT has_table_privilege(?, ?, 'SELECT') AS readable, has_table_privilege(?, ?, 'INSERT') AS writable", (runtime_role, table, runtime_role, table)).fetchone()
                     self.assertTrue(permissions["readable"])
@@ -2009,6 +2441,36 @@ class PostgresIntegrationTest(unittest.TestCase):
                 )
                 self.assertEqual(pd_status, 200)
                 self.assertEqual(pd["offering"]["unit_price_idr"], 6000)
+                reservation = svc.reserve_ai_quota(ws_id, reg["user_id"], "chat")
+                self.assertTrue(svc.settle_ai_quota(reservation, "committed", 7))
+                queued = svc.enqueue_job("runtime.fixture", {"value": 1}, workspace_id=ws_id, created_by=reg["user_id"])
+                claimed = svc.claim_job("runtime_worker")
+                self.assertEqual(claimed["job_id"], queued["job_id"])
+                self.assertTrue(svc.complete_job(queued["job_id"], "runtime_worker", {"ok": True}))
+                self.assertTrue(svc.register_schedule("runtime.fixture", "runtime.fixture", 3600))
+                with svc._tx() as conn:
+                    self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM ai_provider_configs").fetchone()["n"], 0)
+                    conn.execute("INSERT INTO poster_dispatches (job_id, workspace_id, asset_id, reservation_id) VALUES (?, ?, ?, ?)",
+                                 (queued["job_id"], ws_id, "img_fixture", reservation))
+                    conn.execute("DELETE FROM poster_dispatches WHERE job_id = ?", (queued["job_id"],))
+
+                _, purchase = svc.create_purchase(ws_id, reg["user_id"], {
+                    "offering_id": off["offering_id"], "qty": "2", "total_cost_idr": 4000,
+                })
+                _, sale = svc.create_sale(ws_id, reg["user_id"], {"lines": [{"offering_id": off["offering_id"], "qty": "1"}]})
+                _, reversal = svc.reverse_transaction(ws_id, reg["user_id"], "sale", sale["sale_id"], "Koreksi uji", "ledger-reverse")
+                self.assertEqual(reversal["original_id"], sale["sale_id"])
+                for table in ("purchases", "sales", "sale_lines", "stock_movements", "cash_movements", "transaction_reversals"):
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        with db_transaction(database_url=runtime_dsn) as conn:
+                            conn.execute(f"DELETE FROM {table} WHERE 1 = 0")
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        with db_transaction(database_url=runtime_dsn) as conn:
+                            conn.execute(f"UPDATE {table} SET workspace_id = workspace_id WHERE 1 = 0")
+                for table in ("workspaces", "offerings", "inventory_batches", "inventory_pools"):
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        with db_transaction(database_url=runtime_dsn) as conn:
+                            conn.execute(f"DELETE FROM {table} WHERE 1 = 0")
 
                 # Separated NOBYPASSRLS runtime role cannot execute DDL or TRUNCATE
                 for forbidden in ("DROP TABLE users", "TRUNCATE TABLE sales"):

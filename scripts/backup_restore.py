@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -307,6 +307,44 @@ def restore_sqlite(
     )
 
 
+@contextmanager
+def _postgres_service(dsn: str):
+    """Keep connection secrets out of process arguments using a private libpq service file."""
+    try:
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        options = conninfo_to_dict(dsn)
+    except Exception:
+        raise BackupRestoreError("Konfigurasi koneksi PostgreSQL tidak valid.") from None
+    # Existing service definitions can be used directly when the DSN contains no secrets.
+    safe_service_options = {"service", "host", "hostaddr", "port", "dbname", "user", "sslmode", "connect_timeout"}
+    if "service" in options and options.keys() <= safe_service_options:
+        yield make_conninfo(**options), os.environ.copy()
+        return
+    # libpq service files cannot represent line breaks or nested service references safely.
+    if "service" in options or any(
+        value != value.strip() or "\n" in value or "\r" in value or "\x00" in value
+        for value in options.values()
+    ):
+        raise BackupRestoreError("Konfigurasi koneksi tidak dapat disimpan dengan aman pada service sementara.")
+    with tempfile.TemporaryDirectory(prefix="marketstudio-pg-") as directory:
+        path = Path(directory) / "service.conf"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write("[marketstudio_backup]\n")
+            for key, value in options.items():
+                stream.write(f"{key}={value}\n")
+        yield "service=marketstudio_backup", {**os.environ, "PGSERVICEFILE": str(path)}
+
+
+def _redact_postgres_target(dsn: str) -> str:
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    options = conninfo_to_dict(dsn)
+    safe = {key: value for key, value in options.items() if key in {"service", "host", "hostaddr", "port", "dbname", "user"}}
+    return make_conninfo(**safe) if safe else "[redacted]"
+
+
 def backup_postgres(
     source_dsn: str,
     target_backup_path: Path | str,
@@ -322,17 +360,25 @@ def backup_postgres(
     dst.parent.mkdir(parents=True, exist_ok=True)
 
     tmp_dump = dst.with_suffix(f".tmp_{uuid.uuid4().hex[:8]}")
+    fd = os.open(tmp_dump, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
     cmd = [
         "pg_dump",
         "--dbname",
-        source_dsn,
+        "",
         "--format=c",
         "--file",
         str(tmp_dump),
     ]
 
     start_time = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        with _postgres_service(source_dsn) as (connection, env):
+            cmd[2] = connection
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
+    except BaseException:
+        tmp_dump.unlink(missing_ok=True)
+        raise
     duration_ms = (time.perf_counter() - start_time) * 1000.0
 
     if proc.returncode != 0:
@@ -346,7 +392,7 @@ def backup_postgres(
 
     meta = BackupMetadata(
         backend="postgres",
-        source=redact_dsn(source_dsn),
+        source=_redact_postgres_target(source_dsn),
         backup_file=str(dst),
         artifact_size_bytes=artifact_size,
         sha256=sha256_checksum,
@@ -392,23 +438,25 @@ def restore_postgres(
         "--if-exists",
         "--no-owner",
         "--no-privileges",
+        "--single-transaction",
         "--dbname",
-        target_dsn,
+        "",
         str(src),
     ]
 
     start_time = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    with _postgres_service(target_dsn) as (connection, env):
+        cmd[-2] = connection
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
     duration_ms = (time.perf_counter() - start_time) * 1000.0
 
-    # Note: pg_restore may return 1 if there were minor warnings during DROP
-    if proc.returncode not in (0, 1):
+    if proc.returncode != 0:
         raise BackupRestoreError(f"pg_restore gagal (exit {proc.returncode}): {proc.stderr.strip()}")
 
     return RestoreResult(
         backend="postgres",
         backup_file=str(src),
-        target=redact_dsn(target_dsn),
+        target=_redact_postgres_target(target_dsn),
         duration_ms=round(duration_ms, 2),
         artifact_size_bytes=src.stat().st_size,
         sha256=actual_sha256,

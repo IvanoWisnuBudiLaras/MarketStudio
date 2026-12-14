@@ -4,6 +4,7 @@ import {
   buildUniverLegacyWorksheet,
   buildUniverWorkbookFromResponse,
   collectLinkedSheetIds,
+  describeOfficialCell,
   extractCustomWorkbookForSave,
   extractLegacyWorksheetCells,
   getFirstCustomSheetId,
@@ -195,6 +196,55 @@ test("extractCustomWorkbookForSave excludes linked sheets, strips cached formula
   );
 });
 
+test("drawing resources round-trip for custom sheets only and enforce the size cap", () => {
+  const image = "data:image/png;base64," + "A".repeat(40);
+  const resource = {
+    name: "SHEET_DRAWING_PLUGIN",
+    data: JSON.stringify({
+      "lembar-kustom": { data: { d1: { imageSource: image } }, order: ["d1"] },
+      ringkasan: { data: { d2: { imageSource: image } } },
+    }),
+  };
+  const snapshot = {
+    id: "marketstudio-spreadsheet",
+    name: "Data Usaha",
+    sheetOrder: ["ringkasan", "lembar-kustom"],
+    sheets: {
+      ringkasan: { id: "ringkasan", name: "Ringkasan", cellData: {} },
+      "lembar-kustom": { id: "lembar-kustom", name: "Lembar Kustom", cellData: {} },
+    },
+    resources: [resource, { name: "SHEET_DRAWING_PLUGIN", data: "" }],
+  };
+  const payload = extractCustomWorkbookForSave(snapshot, 1);
+  assert.equal(payload.workbook.resources.length, 1);
+  const parsed = JSON.parse(payload.workbook.resources[0].data);
+  assert.deepEqual(Object.keys(parsed), ["lembar-kustom"]);
+
+  // Server data loads back into the Univer snapshot unchanged.
+  const built = buildUniverWorkbookFromResponse({
+    workbook: {
+      id: "marketstudio-spreadsheet",
+      name: "Data Usaha",
+      sheetOrder: ["lembar-kustom"],
+      sheets: { "lembar-kustom": { id: "lembar-kustom", name: "Lembar Kustom", cellData: {} } },
+      resources: [resource],
+    },
+    linked_sheets: [],
+    linked_projections_status: "ok",
+    revision: 1,
+    can_edit: true,
+  });
+  assert.deepEqual(built.resources, [resource]);
+
+  const huge = {
+    ...snapshot,
+    resources: [{ name: "SHEET_DRAWING_PLUGIN", data: JSON.stringify({
+      "lembar-kustom": { data: { d1: { imageSource: "data:image/png;base64," + "A".repeat(400_000) } } },
+    }) }],
+  };
+  assert.throws(() => extractCustomWorkbookForSave(huge, 0), /melebihi batas/);
+});
+
 test("isProtectedLinkedCommand blocks mutations on linked sheets and all writes for viewer", () => {
   const linkedIds = collectLinkedSheetIds({ linked_sheets: [] });
 
@@ -253,4 +303,119 @@ test("legacy worksheet helpers detect non-empty cells and preserve formulas/valu
       "1": { f: "=10+5" },
     },
   });
+});
+
+test("extractCustomWorkbookForSave forces text type for auto-cast-sensitive values", () => {
+  const snapshot = {
+    id: "marketstudio-spreadsheet",
+    name: "Data Usaha",
+    sheetOrder: ["lembar-a"],
+    sheets: {
+      "lembar-a": {
+        id: "lembar-a",
+        name: "Lembar A",
+        rowCount: 100,
+        columnCount: 26,
+        cellData: {
+          0: {
+            0: { v: "0012345" },
+            1: { v: "+628123456789" },
+            2: { v: "3201010101900001" },
+            3: { v: "SKU-01" },
+            4: { v: "12345" },
+            5: { v: "3", t: 2 },
+          },
+        },
+      },
+    },
+  };
+  const payload = extractCustomWorkbookForSave(snapshot, 0);
+  const row = payload.workbook.sheets["lembar-a"].cellData["0"];
+  assert.equal(row["0"].t, 1);
+  assert.equal(row["1"].t, 1);
+  assert.equal(row["2"].t, 1);
+  assert.equal(row["3"].t, undefined);
+  assert.equal(row["4"].t, undefined);
+  assert.equal(row["5"].t, 2);
+});
+
+test("describeOfficialCell reports source, period, value, formula and read-only access", () => {
+  const descriptor = {
+    id: "sheet-penjualan",
+    name: "Penjualan",
+    kind: "linked",
+    read_only: true,
+    server_owned: true,
+    materialized: true,
+    columns: ["Tanggal", "Omzet"],
+    period: { date: "2026-12-10", timezone: "Asia/Jakarta" },
+    cellData: { 1: { 1: { v: 150000, f: "=SUM(B2:B9)" } } },
+  };
+  assert.deepEqual(describeOfficialCell(descriptor, 1, 1, 150000, ""), {
+    sheetName: "Penjualan",
+    column: "Omzet",
+    row: 2,
+    period: "2026-12-10",
+    timezone: "Asia/Jakarta",
+    value: "150000",
+    formula: "=SUM(B2:B9)",
+    readOnly: true,
+  });
+  assert.equal(describeOfficialCell(descriptor, 0, 0, null, "=MS_OMZET()").column, "Tanggal");
+  assert.equal(describeOfficialCell(descriptor, 0, 0, null, "=MS_OMZET()").value, "");
+  assert.equal(describeOfficialCell(descriptor, 0, 0, null, "=MS_OMZET()").formula, "=MS_OMZET()");
+  const custom = { ...descriptor, read_only: false, server_owned: false, columns: [] };
+  assert.equal(describeOfficialCell(custom, 0, 5, { a: 1 }, "").column, "Kolom 6");
+  assert.equal(describeOfficialCell(custom, 0, 5, { a: 1 }, "").value, '{"a":1}');
+  assert.equal(describeOfficialCell(custom, 0, 5, { a: 1 }, "").readOnly, false);
+});
+
+test("custom row heights and column widths survive the workbook round trip", () => {
+  const snapshot = {
+    id: "data-usaha",
+    name: "Data Usaha",
+    sheetOrder: ["custom"],
+    sheets: {
+      custom: {
+        id: "custom",
+        name: "Lembar Kustom",
+        rowCount: 4,
+        columnCount: 3,
+        rowData: { 1: { h: 70, ia: 0 }, 2: { ah: 32.5, ia: 1 }, 4: { h: 89 } },
+        columnData: { 0: { w: 210, s: "ignored" }, 3: { w: 300 } },
+      },
+    },
+  };
+  const { workbook } = JSON.parse(JSON.stringify(extractCustomWorkbookForSave(snapshot, 3)));
+  const restored = buildUniverWorkbookFromResponse({ workbook, linked_sheets: [] });
+  assert.deepEqual(restored.sheets.custom.rowData, { 1: { h: 70, ia: 0 }, 2: { ah: 32.5, ia: 1 } });
+  assert.deepEqual(restored.sheets.custom.columnData, { 0: { w: 210 } });
+});
+
+
+test("wrapped rich text retains its visible value through workbook save", () => {
+  const { workbook } = extractCustomWorkbookForSave({
+    sheetOrder: ["custom"],
+    sheets: { custom: { name: "Kustom", cellData: {
+      0: { 0: { p: { body: { dataStream: "Deskripsi panjang\r\n" } }, s: { tb: 2 } } },
+    } } },
+  }, 0);
+  assert.deepEqual(workbook.sheets.custom.cellData["0"]["0"], { v: "Deskripsi panjang", s: { tb: 2 } });
+});
+
+test("official inspection uses server value, method and formula even if the grid displays stale data", () => {
+  const info = describeOfficialCell({
+    id: "ringkasan", name: "Ringkasan", kind: "linked",
+    read_only: true, server_owned: true, materialized: true, columns: ["Metrik", "Periode", "Nilai"],
+    period: { date: "2026-12-10", timezone: "Asia/Jakarta" }, source_label: "Laporan harian",
+    column_methods: ["Nama metrik", "Tanggal laporan", "Agregat resmi"],
+    value_methods: ["Jumlah penjualan dikurangi pembalikan"],
+    cellData: { "1": { "2": { v: 0 } } },
+  }, 1, 2, 125000, "=SUM(A1:A9)");
+  assert.equal(info.value, "0");
+  assert.equal(info.formula, "");
+  assert.equal(info.method, "Jumlah penjualan dikurangi pembalikan");
+  assert.equal(info.source, "Laporan harian");
+  assert.equal(info.period, "2026-12-10");
+  assert.equal(info.readOnly, true);
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { PanelRightClose, PanelRightOpen, RotateCcw } from "lucide-react";
+import { Maximize2, Minimize2, PanelRightClose, PanelRightOpen, RotateCcw } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
   clampRightPanePct,
@@ -38,6 +38,7 @@ export function IntelligenceSplitWorkspace({
     loadSplitWorkspacePrefs(accountId, workspaceId),
   );
   const [resizing, setResizing] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
 
   latestPctRef.current = prefs.rightWidthPct;
 
@@ -163,16 +164,30 @@ export function IntelligenceSplitWorkspace({
               <span>Reset ukuran</span>
             </button>
           )}
+          {prefs.open && (
+            <button
+              type="button"
+              className="btn-secondary text-xs"
+              onClick={() => setFullscreen((v) => !v)}
+              aria-label={fullscreen ? "Kembali ke Percakapan" : "Layar penuh panel analisis"}
+            >
+              {fullscreen ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
+              <span>{fullscreen ? "Kembali ke Percakapan" : "Fullscreen"}</span>
+            </button>
+          )}
           <button
             type="button"
-            className="btn-secondary text-xs"
+            className="btn-secondary !min-h-[44px] text-xs"
             aria-expanded={prefs.open}
             aria-controls={panelId}
             data-testid="intelligence-split-toggle"
-            onClick={togglePanel}
+            onClick={() => {
+              if (prefs.open) setFullscreen(false);
+              togglePanel();
+            }}
           >
             {prefs.open ? <PanelRightClose size={15} aria-hidden /> : <PanelRightOpen size={15} aria-hidden />}
-            <span>{prefs.open ? "Tutup AI Review" : "Buka AI Review"}</span>
+            <span>{prefs.open ? "Tutup Canvas" : "Canvas Analisis"}</span>
           </button>
         </div>
       </div>
@@ -181,14 +196,15 @@ export function IntelligenceSplitWorkspace({
         ref={containerRef}
         className="intel-split-body"
         data-open={prefs.open}
+        data-fullscreen={fullscreen}
         data-resizing={resizing}
         style={splitStyle}
       >
-        <div className="intel-split-primary min-w-0" data-testid="intelligence-split-primary">
+        <div className="intel-split-primary min-w-0" hidden={prefs.open && fullscreen} data-testid="intelligence-split-primary">
           {primary}
         </div>
 
-        {prefs.open && (
+        {prefs.open && !fullscreen && (
           <div
             role="separator"
             tabIndex={0}

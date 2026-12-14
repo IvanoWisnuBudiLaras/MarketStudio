@@ -209,6 +209,11 @@ export function BantuanGlossaryDrawer({
 }) {
   const drawerRef = useRef<HTMLElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const [tab, setTab] = useState<"guide" | "list">("guide");
+  const [guideIdx, setGuideIdx] = useState(0);
+  const keys = Object.keys(GLOSSARY) as GlossaryKey[];
+  const currentKey = keys[guideIdx] ?? keys[0];
+  const currentItem = GLOSSARY[currentKey];
 
   function handleClose() {
     onClose();
@@ -267,20 +272,85 @@ export function BantuanGlossaryDrawer({
         </div>
 
         <div className="help-drawer-body">
-          {(Object.keys(GLOSSARY) as GlossaryKey[]).map((key) => {
-            const item = GLOSSARY[key];
-            return (
-              <article key={key} className="glossary-card">
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <span className="glossary-badge">{key}</span>
-                  <h3 className="text-sm font-semibold m-0 flex-1">{item.title}</h3>
+          <div className="segmented-toggle mb-3" role="tablist" aria-label="Mode Bantuan">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "guide"}
+              className={`seg-btn ${tab === "guide" ? "active" : ""}`}
+              onClick={() => setTab("guide")}
+            >
+              Panduan Istilah
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "list"}
+              className={`seg-btn ${tab === "list" ? "active" : ""}`}
+              onClick={() => setTab("list")}
+            >
+              Daftar Lengkap
+            </button>
+          </div>
+
+          {tab === "guide" ? (
+            <div className="grid gap-3">
+              <div className="grid gap-1">
+                <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
+                  <span>Istilah {guideIdx + 1} dari {keys.length}</span>
+                  <span>{currentKey}</span>
                 </div>
-                <p className="text-xs leading-relaxed text-[var(--text-secondary)] mb-2">{item.summary}</p>
-                <div className="glossary-formula">{item.formula}</div>
-                <p className="text-[11px] text-[var(--text-muted)] mt-1.5">Contoh: {item.example}</p>
+                <div className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[var(--primary)] transition-all"
+                    style={{ width: `${((guideIdx + 1) / keys.length) * 100}%` }}
+                  />
+                </div>
+              </div>
+              <article className="glossary-card">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="glossary-badge">{currentKey}</span>
+                  <h3 className="text-sm font-semibold m-0 flex-1">{currentItem.title}</h3>
+                </div>
+                <p className="text-xs leading-relaxed text-[var(--text-secondary)] mb-2">{currentItem.summary}</p>
+                <div className="glossary-formula">{currentItem.formula}</div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-1.5">Contoh: {currentItem.example}</p>
               </article>
-            );
-          })}
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary text-xs flex-1"
+                  disabled={guideIdx === 0}
+                  onClick={() => setGuideIdx((i) => Math.max(0, i - 1))}
+                >
+                  Sebelumnya
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary text-xs flex-1"
+                  disabled={guideIdx >= keys.length - 1}
+                  onClick={() => setGuideIdx((i) => Math.min(keys.length - 1, i + 1))}
+                >
+                  Selanjutnya
+                </button>
+              </div>
+            </div>
+          ) : (
+            keys.map((key) => {
+              const item = GLOSSARY[key];
+              return (
+                <article key={key} className="glossary-card">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="glossary-badge">{key}</span>
+                    <h3 className="text-sm font-semibold m-0 flex-1">{item.title}</h3>
+                  </div>
+                  <p className="text-xs leading-relaxed text-[var(--text-secondary)] mb-2">{item.summary}</p>
+                  <div className="glossary-formula">{item.formula}</div>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-1.5">Contoh: {item.example}</p>
+                </article>
+              );
+            })
+          )}
         </div>
       </aside>
     </div>

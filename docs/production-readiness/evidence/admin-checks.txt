@@ -1,0 +1,16 @@
+desktop overview {"heading":"Ringkasan Sistem","overflow":false}
+desktop /users {"heading":"Pengguna & Hak Akses","overflow":false}
+desktop /permissions {"heading":"Manajer Hak Akses","overflow":false}
+desktop /workspaces {"heading":"Manajemen Usaha","overflow":false}
+desktop /ai-security {"heading":"Keamanan & Kebijakan AI","overflow":false}
+desktop /logs {"heading":"Aktivitas & Audit","overflow":false}
+desktop /settings {"heading":"Layanan AI & Pengaturan Sistem","overflow":false}
+desktop /system {"heading":"Monitoring Teknis & Kesehatan Sistem","overflow":false}
+mobile overview {"heading":"Ringkasan Sistem","overflow":false}
+mobile /users {"heading":"Pengguna & Hak Akses","overflow":false}
+mobile /permissions {"heading":"Manajer Hak Akses","overflow":false}
+mobile /workspaces {"heading":"Manajemen Usaha","overflow":false}
+mobile /ai-security {"heading":"Keamanan & Kebijakan AI","overflow":false}
+mobile /logs {"heading":"Aktivitas & Audit","overflow":false}
+mobile /settings {"heading":"Layanan AI & Pengaturan Sistem","overflow":false}
+mobile /system {"heading":"Monitoring Teknis & Kesehatan Sistem","overflow":false}

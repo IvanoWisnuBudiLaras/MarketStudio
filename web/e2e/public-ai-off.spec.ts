@@ -1,3 +1,4 @@
+import { accountSwitcher, activeWorkspaceId, submitRegistration } from "./dashboard-ui";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -77,43 +78,40 @@ test("public mode disables AI in UI, Next.js proxy, and direct FastAPI backend w
     // Register, verify, onboard
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await page.getByLabel("Nama Lengkap").fill("Rina Publik");
+    await page.getByLabel("Nama Usaha", { exact: true }).fill("Toko Publik");
     await page.getByLabel("NPWP (15 atau 16 Digit)").fill("01.234.567.4-901.000");
     await page.getByLabel("Alamat Email").fill("rina@tokopublik.id");
     await page.getByLabel("Kata Sandi").fill("SandiPublik123!");
-    await page.getByRole("button", { name: "Buat Akun" }).click();
+    await submitRegistration(page);
     await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
-    await page.getByLabel("Nama Usaha / Bisnis").fill("Toko Publik");
-    await page.getByLabel("Kategori Usaha").fill("F&B / Kuliner");
-    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+    await expect(accountSwitcher(page)).toContainText(
       "Toko Publik",
     );
 
-    const wsId = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+    const wsId = await activeWorkspaceId(page);
 
     // Ringkasan: AI Business Review must NOT be visible
     await expect(page.getByRole("heading", { name: "AI Business Review" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Jalankan AI Review" })).toHaveCount(0);
 
     // Intelligence reports unavailable; non-AI simulation remains in Business Studio.
-    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await page.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Asisten Chat Intelligence (Read-Only)" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "AI Business Review" })).toHaveCount(0);
     await expect(page.getByTestId("intelligence-split-workspace")).toHaveCount(0);
     await expect(page.getByText("AI belum tersedia pada lingkungan ini.")).toBeVisible();
-    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
-    await page.getByRole("button", { name: "Simulasi Harga & BEP" }).click();
+    await page.getByRole("button", { name: "HPP & BEP", exact: true }).click();
     await expect(page.getByRole("button", { name: "Hitung Simulasi" })).toBeVisible();
     await page.getByRole("button", { name: "Hitung Simulasi" }).click();
     await expect(page.getByText(/Mode Simulasi/)).toBeVisible();
 
     // Creative Studio: CreativeImageStudio hidden, manual poster draft panel remains visible
-    await page.getByRole("button", { name: "Creative Studio", exact: true }).click();
+    await page.getByRole("button", { name: "Desain & Promosi", exact: true }).click();
     await expect(page.getByTestId("creative-image-studio")).toHaveCount(0);
     await expect(page.getByText("AI belum tersedia pada lingkungan ini.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Buat caption AI" })).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Buat Draft Poster Promosi" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Simpan Draft Poster", exact: true })).toBeVisible();
 
     // Proxy blocks dev sessions and all AI routes (403)
     const proxyResults = await page.evaluate(async (id) => {

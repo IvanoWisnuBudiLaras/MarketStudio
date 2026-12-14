@@ -70,6 +70,13 @@ export class ChatClientError extends Error {
   }
 }
 
+const TRANSIENT_CHAT_CODES = new Set(["network_error", "chat_stream_interrupted", "chat_stream_incomplete"]);
+
+/** True untuk kegagalan jaringan/stream yang aman dicoba ulang sekali. */
+export function isTransientChatError(err: unknown): boolean {
+  return err instanceof ChatClientError && TRANSIENT_CHAT_CODES.has(err.code);
+}
+
 export type SseFrame = {
   event: string;
   data: string;

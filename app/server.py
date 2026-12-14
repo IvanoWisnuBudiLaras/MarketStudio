@@ -16,7 +16,6 @@ from app.ai_review import is_public_mode
 from app.db import (
     DEFAULT_DB_PATH,
     DatabaseConfig,
-    PostgresPoolManager,
     init_db,
     resolve_db_config,
 )
@@ -475,7 +474,13 @@ class BaselineHTTPHandler(BaseHTTPRequestHandler):
                 self.service.require_workspace_capability(ws_id, actor_id, "creative.write")
                 self.service.require_workspace_capability(ws_id, actor_id, "creative.generate")
                 body = self._read_json_body()
-                item = generate_9router_image(body)
+                quota_reservation = self.service.reserve_ai_quota(ws_id, actor_id, "image")
+                try:
+                    item = generate_9router_image(body)
+                except BaseException:
+                    self.service.settle_ai_quota(quota_reservation, "refunded")
+                    raise
+                self.service.settle_ai_quota(quota_reservation, "committed")
                 self._send_json(200, {"item": item, "request_id": request_id})
                 return
 
@@ -654,12 +659,9 @@ def create_server(
     config = resolve_db_config(db_path=db_path, database_url=database_url, backend=backend)
     init_db(config, auto_migrate=auto_migrate)
 
-    pool: PostgresPoolManager | None = None
-    if config.backend == "postgres" and use_pool:
-        pool = PostgresPoolManager(config)
-
-    service = BaselineService(config, pool=pool, creative_assets_dir=creative_assets_dir)
-    service._owns_pool = pool is not None
+    service = BaselineService(config, creative_assets_dir=creative_assets_dir)
+    if use_pool:
+        service.open_postgres_pool()
 
     class _Handler(BaselineHTTPHandler):
         pass

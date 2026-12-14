@@ -54,6 +54,20 @@ _RUNTIME_DOMAIN_TABLES = (
     "catalog_versions",
 )
 
+# Corrections append compensating entries; original financial history is immutable.
+_APPEND_ONLY_LEDGER_TABLES = frozenset({"purchases", "sales", "sale_lines", "stock_movements", "cash_movements", "transaction_reversals"})
+# Parent deletion cascades into ledger rows; inventory state must also remain recoverable.
+_LEDGER_PARENT_TABLES = frozenset({"workspaces", "offerings", "inventory_batches", "inventory_pools"})
+_RUNTIME_OPERATION_TABLES = {
+    "ai_provider_configs": "SELECT, INSERT, UPDATE",
+    "ai_daily_usage": "SELECT, INSERT, UPDATE, DELETE",
+    "ai_quota_reservations": "SELECT, INSERT, UPDATE, DELETE",
+    "ai_quota_overrides": "SELECT, INSERT, UPDATE, DELETE",
+    "jobs": "SELECT, INSERT, UPDATE",
+    "job_schedules": "SELECT, INSERT, UPDATE",
+    "poster_dispatches": "SELECT, INSERT, DELETE",
+}
+
 
 class MigrationError(RuntimeError):
     """Raised on invalid migration files, checksum drift, or failed migration operations."""
@@ -380,6 +394,10 @@ def grant_runtime_privileges(
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (clean_role,))
             if not cur.fetchone():
                 raise MigrationError(f"Role PostgreSQL '{clean_role}' tidak ditemukan.")
+            cur.execute("""SELECT rolname FROM pg_roles WHERE (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)
+                           AND pg_has_role(%s, oid, 'MEMBER') LIMIT 1""", (clean_role,))
+            if cur.fetchone():
+                raise MigrationError("Role runtime memiliki atau mewarisi hak administratif PostgreSQL.")
             cur.execute("SELECT current_schema()")
             schema_row = cur.fetchone()
             target_schema = schema_row[0] if schema_row else "public"
@@ -393,11 +411,26 @@ def grant_runtime_privileges(
                 if not reg or reg[0] is None:
                     continue
                 cur.execute(f"REVOKE ALL ON TABLE {target_schema}.{tbl} FROM {clean_role}")
-                cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {target_schema}.{tbl} TO {clean_role}")
+                if tbl in _APPEND_ONLY_LEDGER_TABLES:
+                    operations = "SELECT, INSERT"
+                elif tbl in _LEDGER_PARENT_TABLES:
+                    operations = "SELECT, INSERT, UPDATE"
+                else:
+                    operations = "SELECT, INSERT, UPDATE, DELETE"
+                cur.execute(f"GRANT {operations} ON TABLE {target_schema}.{tbl} TO {clean_role}")
                 cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.{tbl}")
                 cur.execute(
                     f"CREATE POLICY {policy_name} ON {target_schema}.{tbl} FOR ALL TO {clean_role} USING (true) WITH CHECK (true)"
                 )
+                granted.append(tbl)
+            for tbl, operations in _RUNTIME_OPERATION_TABLES.items():
+                cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.{tbl}",))
+                if cur.fetchone()[0] is None:
+                    continue
+                cur.execute(f"REVOKE ALL ON TABLE {target_schema}.{tbl} FROM {clean_role}")
+                cur.execute(f"GRANT {operations} ON TABLE {target_schema}.{tbl} TO {clean_role}")
+                cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.{tbl}")
+                cur.execute(f"CREATE POLICY {policy_name} ON {target_schema}.{tbl} FOR ALL TO {clean_role} USING (true) WITH CHECK (true)")
                 granted.append(tbl)
             if cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.private_demo_accounts",)).fetchone()[0]:
                 table = f"{target_schema}.private_demo_accounts"
@@ -412,6 +445,26 @@ def grant_runtime_privileges(
                 cur.execute(f"DROP POLICY IF EXISTS {policy_name} ON {target_schema}.runtime_settings")
                 cur.execute(f"CREATE POLICY {policy_name} ON {target_schema}.runtime_settings TO {clean_role} USING (true) WITH CHECK (true)")
                 granted.append("runtime_settings")
+            if cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.transaction_reversals",)).fetchone()[0]:
+                table = f"{target_schema}.transaction_reversals"
+                cur.execute(f"REVOKE ALL ON TABLE {table} FROM {clean_role}")
+                cur.execute(f"GRANT SELECT, INSERT ON TABLE {table} TO {clean_role}")
+                for suffix, action, condition in (("read", "SELECT", "USING (true)"), ("insert", "INSERT", "WITH CHECK (true)")):
+                    policy = f"{policy_name}_{suffix}"
+                    cur.execute(f"DROP POLICY IF EXISTS {policy} ON {table}")
+                    cur.execute(f"CREATE POLICY {policy} ON {table} FOR {action} TO {clean_role} {condition}")
+                granted.append("transaction_reversals")
+            for tbl in (*_APPEND_ONLY_LEDGER_TABLES, *_LEDGER_PARENT_TABLES):
+                if tbl not in granted:
+                    continue
+                operations = ("UPDATE", "DELETE", "TRUNCATE") if tbl in _APPEND_ONLY_LEDGER_TABLES else ("DELETE", "TRUNCATE")
+                for operation in operations:
+                    privilege_check = "has_any_column_privilege" if operation == "UPDATE" else "has_table_privilege"
+                    cur.execute("""SELECT rolname FROM pg_roles WHERE pg_has_role(%s, oid, 'MEMBER')
+                                   AND """ + privilege_check + """(oid, to_regclass(%s), %s) LIMIT 1""",
+                                (clean_role, f"{target_schema}.{tbl}", operation))
+                    if cur.fetchone():
+                        raise MigrationError(f"Role runtime mempertahankan hak {operation} pada {tbl} melalui kepemilikan atau keanggotaan.")
             for tbl in ("user_security_roles", "user_feature_entitlements"):
                 cur.execute("SELECT to_regclass(%s)", (f"{target_schema}.{tbl}",))
                 reg = cur.fetchone()

@@ -37,6 +37,33 @@ class AIImageTest(unittest.TestCase):
             self.workspace, self.actor, asset_id, self.brief if brief is None else brief, provider=provider,
         )
 
+    def test_failed_attempt_is_retryable_but_ready_attempt_is_not(self):
+        asset_id = "img_" + uuid.uuid4().hex
+        provider = StubImageProvider("valid")
+        original = provider.generate
+        calls = {"n": 0}
+
+        def flaky(prompt):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise DomainError(429, "image_provider_rate_limited", "Coba lagi.")
+            return original(prompt)
+
+        provider.generate = flaky
+        with self.assertRaises(DomainError):
+            self.generate(asset_id, provider)
+        item = self.service.generate_creative_image(
+            self.workspace, self.actor, asset_id, self.brief, provider=provider, retry_failed=True,
+        )
+        self.assertEqual(item["asset_id"], asset_id)
+        for retry_failed in (False, True):
+            with self.assertRaises(DomainError) as caught:
+                self.service.generate_creative_image(
+                    self.workspace, self.actor, asset_id, self.brief, provider=provider, retry_failed=retry_failed,
+                )
+            self.assertEqual(caught.exception.code, "image_attempt_exists")
+        self.assertEqual(calls["n"], 2)
+
     def test_ready_asset_renders_exact_preview_with_internal_provenance(self):
         asset_id = "img_" + uuid.uuid4().hex
         provider = StubImageProvider("valid")
@@ -80,6 +107,8 @@ class AIImageTest(unittest.TestCase):
         self.assertEqual(rejected.exception.code, "asset_internal_only")
 
     def test_reject_unverified_output_and_retry_with_new_id(self):
+        with self.service._tx(immediate=True) as conn:
+            conn.execute("INSERT INTO ai_quota_overrides VALUES (?, 'image', 10, ?, ?)", (self.actor, self.actor, "2026-01-01T00:00:00Z"))
         asset_id = "img_" + uuid.uuid4().hex
         for mode, code in (("timeout", "image_provider_timeout"), ("failure", "image_provider_failed")):
             with self.subTest(mode=mode):
@@ -205,7 +234,15 @@ class AIImageTest(unittest.TestCase):
             def __exit__(self, *args):
                 pass
 
-        with patch("urllib.request.build_opener") as mock_opener:
+        with patch("app.ai_image.egress.urllib.request.build_opener") as mock_opener:
+            from urllib.error import HTTPError
+
+            mock_opener.return_value.open.side_effect = HTTPError(https_prov.url, 429, "Limited", {}, None)
+            with self.assertRaises(DomainError) as error:
+                https_prov.generate("test prompt")
+            self.assertEqual(error.exception.status_code, 429)
+
+        with patch("app.ai_image.egress.urllib.request.build_opener") as mock_opener:
             mock_opener.return_value.open.return_value = MockResponse(stub_png)
             output = https_prov.generate("test prompt")
             self.assertEqual(output, stub_png)

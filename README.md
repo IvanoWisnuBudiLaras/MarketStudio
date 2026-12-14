@@ -52,3 +52,6 @@ Jangan menjalankan semua roadmap sekaligus. Baca ticket yang disetujui dan depen
   python3 scripts/spike_stack_metrics.py
   ```
   Lihat [docs/engineering/STACK_COMPATIBILITY_AND_LICENSES.md](docs/engineering/STACK_COMPATIBILITY_AND_LICENSES.md) untuk analisis opsi stack, verifikasi lisensi resmi, dan hasil ukur kuantitatif alur #1.
+
+## Dokumentasi desain UI
+Mulai dari [Design System & Guidelines](docs/DESIGN_SYSTEM.md). Dokumen kanonik menghubungkan kontrak interaksi, layout, Astryx/Univer/Canva, dan QA; [AGENTS.md](AGENTS.md) mengatur alur coding agent.

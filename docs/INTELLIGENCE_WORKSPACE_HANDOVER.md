@@ -16,3 +16,6 @@ Dokumen ini merangkum arsitektur final **Intelligence Studio** sesuai keputusan 
 - [web/app/intelligence/storage.ts](../web/app/intelligence/storage.ts): Helper IndexedDB (`listArtifacts`, `saveArtifact`, `deleteArtifact`).
 - [web/app/intelligence/component-registry.tsx](../web/app/intelligence/component-registry.tsx): Renderer untuk `spreadsheet`, `table`, dan `chart`.
 - [web/app/intelligence/intelligence-workspace.tsx](../web/app/intelligence/intelligence-workspace.tsx): Chat Astryx + Dynamic Split Workspace + Modal Artefak.
+
+## Design routing (2026-12-08)
+Gunakan [Design System](DESIGN_SYSTEM.md), [LP-07](design-system/LAYOUT_PATTERNS.md#lp-07--intelligence-workspace), [Interaction](design-system/INTERACTION_GUIDELINES.md) dan [Design QA](design-system/DESIGN_QA.md). Chat-first, Analysis Canvas tertutup default, split dapat ditutup/diperluas tanpa kehilangan konteks; perubahan data memerlukan aksi pengguna yang sah.

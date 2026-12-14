@@ -1,0 +1,27 @@
+{
+  "viewport": 768,
+  "doc": 768,
+  "headings": [
+    "Produk & Jasa",
+    "Daftar Katalog Produk Usaha"
+  ],
+  "tables": [
+    {
+      "y": 427,
+      "w": 901,
+      "rows": 9,
+      "cols": [
+        "",
+        "Produk",
+        "Tipe",
+        "Harga Jual",
+        "Biaya Satuan ",
+        "Margin ",
+        "Stok",
+        "Aksi"
+      ]
+    }
+  ],
+  "dialogs": 0,
+  "focus": "BUTTON"
+}

@@ -18,3 +18,8 @@ Server memverifikasi token issuer/audience/expiry sesuai provider; membership da
 
 ## Engineering topology
 Monorepo kandidat apps/web, services/backend, packages/design-system, infrastructure, tests, docs, tooling/ai-teammate. Domain modules memiliki service/repository boundary, bukan microservices. Migrations versioned; CI lint/typecheck/unit/integration/build; staging smoke sebelum production. Test command aktual harus ditemukan dari repo, jangan mengarang hasil.
+
+## UI design contract
+Untuk implementasi frontend, [Design System](docs/DESIGN_SYSTEM.md) adalah entry point kanonik. [Library & skills](docs/design-system/LIBRARY_SKILLS.md) mengarahkan lookup Astryx/Univer/Canva sesuai scope; [Design QA](docs/design-system/DESIGN_QA.md) menetapkan bukti interaksi. Tidak mengubah keputusan stack atau kontrak domain.
+
+UI/backend co-design: [System Experience](docs/design-system/SYSTEM_EXPERIENCE.md) explains lifecycle, durability, concurrency, status and UI implications; [Document Experience](docs/design-system/DOCUMENT_EXPERIENCE.md) explains native artifact capabilities. New queue/worker/API/plugin/writer proposals follow existing approval, compatibility and capacity checks; no implied implementation.

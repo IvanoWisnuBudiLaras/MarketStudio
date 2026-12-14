@@ -22,3 +22,6 @@ Tenant isolation, keyboard accessibility, responsive layout, explicit loading/em
 
 ## Future / non-scope
 Booking, project costing, rental, subscription, return kompleks dan multi-location setelah policy disepakati. Tidak ada janji delivery date. Semua integrasi tergantung izin dan compatibility. Acceptance detail ada di ACCEPTANCE_CRITERIA.md; technical candidate di TSD.md. Ukur keberhasilan melalui task completion dan error rate; baseline belum tersedia.
+
+## Rujukan desain lintas studio (2026-12-08)
+Untuk UI dalam scope approved, gunakan [Design System](../../DESIGN_SYSTEM.md), [Interaction & flow](../../design-system/INTERACTION_GUIDELINES.md), [Layout patterns](../../design-system/LAYOUT_PATTERNS.md) dan [Design QA](../../design-system/DESIGN_QA.md). Rujukan tidak mengubah status PROPOSED atau mengotorisasi fitur baru.

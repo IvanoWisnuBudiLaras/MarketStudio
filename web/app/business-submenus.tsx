@@ -3,6 +3,7 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowRight,
@@ -10,18 +11,45 @@ import {
   Calculator,
   Calendar,
   ChartNoAxesColumnIncreasing,
+  CheckCircle2,
+  Clock,
   Coins,
+  Download,
+  ImageOff,
+  Layers,
+  PackageCheck,
   PackagePlus,
   Percent,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShoppingBag,
   ShoppingCart,
   Sparkles,
   Tag,
   TrendingUp,
+  Upload,
   Wallet,
+  X,
 } from "lucide-react";
+import {
+  compressImageFile,
+  deleteOfferingPhoto,
+  listOfferingPhotos,
+  readImageFile,
+  setBulkOfferingPhotos,
+  setOfferingPhoto,
+  type OfferingPhotoInput,
+} from "./lib/local-media-store";
+import { enqueueBulkImport, retryFailedImport, waitForJob } from "./lib/jobs";
+import {
+  downloadImportTemplateCsv,
+  downloadImportTemplateXlsx,
+  exportCatalogCsv,
+  exportCatalogXlsx,
+  parseCatalogFile,
+  type CatalogImportRow,
+} from "./lib/catalog-io";
 import {
   formatUserError,
   type AIReviewItem,
@@ -34,9 +62,16 @@ import {
 } from "./client";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
-import { CashflowBarChart, MiniSparkline, SalesTrendChart } from "./charts";
+import { CashflowBarChart, SalesTrendChart } from "./charts";
 import { GlossarySlideButton, HelpTip, trapTabKey } from "./glossary";
 import { Panel } from "./panel";
+import { useToast } from "./notifications/notification-store";
+import { CatalogBulkDock } from "./catalog/CatalogBulkDock";
+import { CatalogHeaderBand } from "./catalog/CatalogHeaderBand";
+import { CatalogInspector } from "./catalog/CatalogInspector";
+import { CatalogLedgerTable } from "./catalog/CatalogLedgerTable";
+import { CatalogMobileList } from "./catalog/CatalogMobileList";
+import { CatalogToolbar, type CatalogTypeFilter } from "./catalog/CatalogToolbar";
 
 export type BusinessSubmenu =
   | "ringkasan"
@@ -85,7 +120,7 @@ export function ActionForm({
   children,
 }: {
   label: string;
-  onSubmit: (data: FormData) => Promise<void>;
+  onSubmit: (data: FormData) => Promise<unknown>;
   children: ReactNode;
 }) {
   const running = useRef(false);
@@ -166,12 +201,21 @@ export function TransactionForm({
   kind: "purchases" | "sales";
   offerings: Offering[];
   hasExpiry?: boolean;
-  save: (endpoint: string, body: object) => Promise<void>;
+  save: (endpoint: string, body: object) => Promise<unknown>;
 }) {
   const purchase = kind === "purchases";
   const [selectedId, setSelectedId] = useState(offerings[0]?.offering_id ?? "");
+  const [query, setQuery] = useState("");
   const selectedOffering = offerings.find((o) => o.offering_id === selectedId) ?? offerings[0];
   const isServiceSale = !purchase && Boolean(selectedOffering && !selectedOffering.requires_stock_movement);
+  const needle = query.trim().toLowerCase();
+  const filteredOfferings = needle
+    ? offerings.filter((o) => `${o.name} ${o.unit}`.toLowerCase().includes(needle))
+    : offerings;
+  const visibleOfferings =
+    selectedOffering && !filteredOfferings.some((o) => o.offering_id === selectedOffering.offering_id)
+      ? [selectedOffering, ...filteredOfferings]
+      : filteredOfferings;
 
   return (
     <ActionForm
@@ -205,14 +249,34 @@ export function TransactionForm({
     >
       <label>
         Produk
+        <input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Cari nama atau satuan produk"
+          aria-label="Cari produk"
+        />
         <select name="product" value={selectedOffering?.offering_id ?? ""} onChange={(e) => setSelectedId(e.target.value)}>
-          {offerings.map((item) => (
+          {visibleOfferings.map((item) => (
             <option key={item.offering_id} value={item.offering_id}>
               {item.name} ({item.unit})
             </option>
           ))}
         </select>
       </label>
+      {selectedOffering && (
+        <p className="text-xs text-[var(--text-muted)] m-0">
+          Satuan {selectedOffering.unit} · Harga {idr(selectedOffering.unit_price_idr)}
+          {selectedOffering.requires_stock_movement
+            ? ` · Stok ${selectedOffering.qty_on_hand ?? "0"}`
+            : " · Jasa tanpa stok"}
+          {selectedOffering.cost_status === "restricted"
+            ? " · HPP dibatasi peran"
+            : selectedOffering.unit_cost_idr !== null
+              ? ` · HPP ${idr(selectedOffering.unit_cost_idr)}`
+              : " · HPP belum tersedia"}
+        </p>
+      )}
       <Field label="Jumlah" name="qty" type="number" min="0" step="any" />
       <Field
         label={purchase ? "Total biaya (Rp)" : "Total penjualan (Rp)"}
@@ -263,7 +327,7 @@ export function AIReviewPanel({
     <section className="ai-review-bento" aria-labelledby="ai-review-heading">
       <div className="flex items-center gap-2 mb-1">
         <Sparkles size={17} className="text-[var(--ai-accent)]" aria-hidden />
-        <span className="ai-chip">Business Studio AI</span>
+        <span className="ai-chip">Asisten AI Usaha</span>
       </div>
       <h2 id="ai-review-heading" className="m-0 text-base font-bold text-[var(--text-primary)] mb-2">
         AI Business Review
@@ -381,9 +445,10 @@ export interface BusinessSharedProps {
   loadingRange: boolean;
   reportError: string;
   rangeError: string;
+  onRefresh: () => void;
   onRetryReport: () => void;
   onRetryRange: () => void;
-  save: (endpoint: string, body: object) => Promise<void>;
+  save: (endpoint: string, body: object) => Promise<unknown>;
   aiEnabled?: boolean;
   aiReview?: AIReviewItem;
   loadingReview: boolean;
@@ -443,8 +508,6 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
     workspace,
     profile,
     userName,
-    date,
-    onDateChange,
     rangeDays,
     onRangeDaysChange,
     offerings,
@@ -452,17 +515,9 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
     report,
     rangeReport,
     loadingReport,
-    loadingRange,
     reportError,
-    rangeError,
+    onRefresh,
     onRetryReport,
-    onRetryRange,
-    save,
-    aiEnabled = true,
-    aiReview,
-    loadingReview,
-    reviewError,
-    onRunAiReview,
     onNavigateSubmenu,
     onNavigateStudio,
   } = props;
@@ -480,14 +535,6 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         )
       : "—";
 
-  const sparkRev = rangeReport?.series.map((s) => s.revenue_idr) ?? [];
-  const sparkProfit = rangeReport?.series.every((s) => s.gross_profit_idr !== null)
-    ? rangeReport.series.map((s) => s.gross_profit_idr as number)
-    : [];
-
-  const [selectedOfferingId, setSelectedOfferingId] = useState<string | null>(null);
-  const selectedOffering = offerings.find((o) => o.offering_id === selectedOfferingId) ?? null;
-
   const periodOptions = [
     { label: "Harian", days: 1 },
     { label: "Mingguan", days: 7 },
@@ -496,79 +543,152 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
     { label: "Maks", days: 1825 },
   ];
 
-  const [offeringTrendSeries, setOfferingTrendSeries] = useState<RangeReport["series"] | null>(null);
+  // Real readiness checklist derived strictly from workspace state
+  const readinessItems = [
+    {
+      id: "profile",
+      label: "Profil usaha & model operasi dilengkapi",
+      done: Boolean(workspace.name && profile?.sector),
+      actionLabel: "Atur Profil",
+      onAction: undefined as (() => void) | undefined,
+    },
+    {
+      id: "catalog",
+      label: "Minimal 1 produk atau jasa terdaftar",
+      done: offerings.length > 0,
+      actionLabel: "Tambah Produk",
+      onAction: () => onNavigateSubmenu("produk"),
+    },
+    {
+      id: "tx",
+      label: "Transaksi penjualan atau pembelian tercatat",
+      done:
+        (rangeReport?.recent_transactions.length ?? 0) > 0 ||
+        (report?.revenue_idr ?? 0) > 0 ||
+        (report?.cash_out_idr ?? 0) > 0,
+      actionLabel: "Catat Penjualan",
+      onAction: () => onNavigateSubmenu("penjualan"),
+    },
+    {
+      id: "cost",
+      label: "Biaya satuan produk siap dihitung",
+      done:
+        offerings.length > 0 &&
+        offerings.every((o) => o.unit_cost_idr !== null || o.cost_status === "restricted"),
+      actionLabel: "Cek Katalog",
+      onAction: () => onNavigateSubmenu("produk"),
+    },
+  ];
+  const readyCount = readinessItems.filter((item) => item.done).length;
 
-  useEffect(() => {
-    if (!selectedOffering) {
-      setOfferingTrendSeries(null);
-      return;
-    }
-    let cancelled = false;
-    const endDate = date || report?.period?.date || new Date().toISOString().slice(0, 10);
-    fetch(
-      `/api/workspaces/${encodeURIComponent(workspace.workspace_id)}/reports/range?end_date=${encodeURIComponent(endDate)}&days=${rangeDays}&offering_id=${encodeURIComponent(selectedOffering.offering_id)}`
-    )
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("fetch failed"))))
-      .then((res: { report: RangeReport }) => {
-        if (!cancelled) setOfferingTrendSeries(res.report.series);
-      })
-      .catch(() => {
-        if (!cancelled) setOfferingTrendSeries(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedOffering, workspace.workspace_id, rangeDays, report?.period?.date]);
-
-  const trendSeries = selectedOffering ? (offeringTrendSeries ?? []) : (rangeReport?.series ?? []);
+  // Real operational attention signals derived strictly from inventory/cost state
+  const expiredOrSoon = tracksExpiry
+    ? batches.filter(
+        (b) =>
+          Number(b.qty_remaining) > 0 &&
+          (b.expiry_status === "expired" || b.expiry_status === "expiring_soon"),
+      )
+    : [];
+  const lowOrEmptyItems =
+    tracksInventory || tracksRawMaterials
+      ? inventory.filter((o) => o.qty_on_hand !== null && Number(o.qty_on_hand) <= 3)
+      : [];
+  const missingCostItems = offerings.filter(
+    (o) => o.unit_cost_idr === null && o.cost_status !== "restricted",
+  );
 
   return (
     <div className="grid gap-5 min-w-0">
-      {/* Header: Business Studio / Ringkasan Usaha & Period Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-[var(--brand)]">
-            Business Studio
-          </span>
-          <h1 className="m-0 mt-0.5 text-2xl font-bold leading-tight text-[var(--text-primary)]">
-            Ringkasan Usaha
-          </h1>
-          <p className="text-sm text-[var(--text-muted)] m-0 mt-0.5">
-            {getGreeting()}, <strong className="text-[var(--text-primary)]">{userName}</strong> — pantau penjualan, biaya, persediaan, dan laba{" "}
-            {workspace.name} ({profile?.sector ?? "UMKM"}).
-          </p>
-        </div>
+      <header className="ms-header-band">
+        <div className="ms-header-inner">
+          <div className="ms-title-row pb-4">
+            <div className="min-w-0">
+              <h1 className="m-0 text-2xl font-bold leading-tight text-[var(--text-primary)]">
+                Ringkasan Usaha
+              </h1>
+              <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
+                {getGreeting()}, <strong className="text-[var(--text-primary)]">{userName}</strong> — pusat kendali operasional{" "}
+                {workspace.name} ({profile?.sector ?? "UMKM"}).
+              </p>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <GlossarySlideButton />
-          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text-secondary)]">
-            <Calendar size={14} className="text-[var(--text-muted)] shrink-0" aria-hidden />
-            <span className="sr-only">Tanggal ({workspace.timezone})</span>
-            <input
-              type="date"
-              aria-label={`Tanggal (${workspace.timezone})`}
-              value={date}
-              onChange={(e) => e.target.value && onDateChange(e.target.value)}
-              className="!border-0 !p-0 !min-h-[32px] !w-auto text-xs bg-transparent text-[var(--text-primary)]"
-            />
-          </label>
-          <div className="segmented-toggle" role="group" aria-label="Rentang grafik">
-            {periodOptions.map((opt) => (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="ms-seg" role="group" aria-label="Rentang periode ringkasan">
+                {periodOptions.map((opt) => (
+                  <button
+                    key={opt.days}
+                    type="button"
+                    aria-pressed={rangeDays === opt.days}
+                    className={`ms-seg-btn${rangeDays === opt.days ? " active" : ""}`}
+                    onClick={() => onRangeDaysChange(opt.days)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <button
-                key={opt.days}
                 type="button"
-                className={`seg-btn ${rangeDays === opt.days ? "active" : ""}`}
-                onClick={() => onRangeDaysChange(opt.days)}
+                className="icon-btn"
+                aria-label="Muat ulang ringkasan usaha"
+                title="Muat ulang"
+                onClick={onRefresh}
               >
-                {opt.label}
+                <RefreshCw size={15} aria-hidden />
               </button>
-            ))}
+            </div>
           </div>
         </div>
+      </header>
+
+      {/* Action Center Quick Jumps (ADR-0001: pure navigation, no embedded forms) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn-primary !min-h-[38px] text-xs"
+            onClick={() => onNavigateSubmenu("penjualan")}
+          >
+            <Plus size={14} aria-hidden /> Catat Penjualan
+          </button>
+          {canPurchase && (
+            <button
+              type="button"
+              className="btn-secondary !min-h-[38px] text-xs"
+              onClick={() => onNavigateSubmenu("pembelian")}
+            >
+              <PackagePlus size={14} aria-hidden /> Catat Pembelian
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-secondary !min-h-[38px] text-xs"
+            onClick={() => onNavigateSubmenu("produk")}
+          >
+            <Tag size={14} aria-hidden /> Kelola Produk &amp; Jasa
+          </button>
+          <button
+            type="button"
+            className="btn-secondary !min-h-[38px] text-xs"
+            onClick={() => onNavigateStudio("worksheet")}
+          >
+            <ChartNoAxesColumnIncreasing size={14} aria-hidden /> Buka Spreadsheet
+          </button>
+          <button
+            type="button"
+            className="btn-secondary !min-h-[38px] text-xs"
+            onClick={() => onNavigateStudio("intelligence", "ai-review")}
+          >
+            <Sparkles size={14} aria-hidden /> Tanya Asisten AI
+          </button>
+        </div>
+        {report && !reportError && (
+          <span className="text-xs text-[var(--text-muted)] tabular-nums">
+            Posisi harian: {report.period.date} ({report.period.timezone})
+          </span>
+        )}
       </div>
 
-      {/* Daily financial metrics; the range selector above applies to trend charts. */}
-      {report && !reportError && <p className="text-xs text-[var(--text-muted)] m-0">Angka harian: {report.period.date} ({report.period.timezone}). Pilihan periode berlaku untuk grafik tren.</p>}
+      {/* 4 Neutral Financial KPIs */}
       {loadingReport && !report ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" aria-busy="true">
           <p role="status" className="sr-only">Memuat laporan…</p>
@@ -588,361 +708,326 @@ export function RingkasanBentoView(props: BusinessSharedProps) {
         report && (
           <dl className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 m-0">
             <div className="kpi-card">
-              <div className="kpi-top">
-                <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
-                  <ShoppingCart size={18} aria-hidden />
-                </span>
-                <MiniSparkline values={sparkRev} tone="brand" />
-              </div>
-              <dt className="kpi-label-row">Penjualan <HelpTip term="Omzet" /></dt>
-              <dd className="kpi-value tabular-nums">{idr(report.revenue_idr)}</dd>
+              <dt className="kpi-label-row text-xs text-[var(--text-muted)] font-medium">
+                Omzet <HelpTip term="Omzet" />
+              </dt>
+              <dd className="m-0"><div className="kpi-value tabular-nums">{idr(report.revenue_idr)}</div>
+              <span className="text-[11px] text-[var(--text-muted)]">Penjualan tanggal {report.period.date}</span></dd>
             </div>
 
             <div className="kpi-card">
-              <div className="kpi-top">
-                <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--danger-bg)] text-[var(--danger-text)]">
-                  <ShoppingBag size={18} aria-hidden />
-                </span>
-                <MiniSparkline values={rangeReport?.series.map((s) => s.cash_out_idr) ?? []} tone="danger" />
-              </div>
-              <dt className="kpi-label-row">Pengeluaran</dt>
-              <dd className="kpi-value tabular-nums">{idr(report.cash_out_idr)}</dd>
+              <dt className="kpi-label-row text-xs text-[var(--text-muted)] font-medium">
+                HPP <HelpTip term="HPP" />
+              </dt>
+              <dd className="m-0"><div className="kpi-value tabular-nums">{idr(report.cogs_idr)}</div>
+              <span className="text-[11px] text-[var(--text-muted)]">Biaya barang/jasa terjual</span></dd>
             </div>
 
             <div className="kpi-card">
-              <div className="kpi-top">
-                <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--success-bg)] text-[var(--success-text)]">
-                  <Boxes size={18} aria-hidden />
-                </span>
-              </div>
-              <dt className="kpi-label-row">Persediaan <HelpTip term="Persediaan" /></dt>
-              <dd className="kpi-value tabular-nums">
-                {report.ending_inventory.items.length} item
-                <span className="block text-xs font-normal text-[var(--text-muted)] mt-0.5">
-                  {idr(report.ending_inventory.total_value_idr)}
-                </span>
-              </dd>
+              <dt className="kpi-label-row text-xs text-[var(--text-muted)] font-medium">
+                Laba Kotor <HelpTip term="Laba" />
+              </dt>
+              <dd className="m-0"><div className="kpi-value tabular-nums">{idr(report.gross_profit_idr)}</div>
+              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">Margin {grossMargin}</span></dd>
             </div>
 
             <div className="kpi-card">
-              <div className="kpi-top">
-                <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--warning-bg)] text-[var(--warning-text)]">
-                  <Coins size={18} aria-hidden />
-                </span>
-                <MiniSparkline values={sparkProfit} tone="warning" />
-              </div>
-              <dt className="kpi-label-row">Laba Kotor <HelpTip term="Laba" /></dt>
-              <dd className="kpi-value tabular-nums">
-                {idr(report.gross_profit_idr)}
-                <span className="block text-xs font-normal text-[var(--text-muted)] mt-0.5">
-                  Margin {grossMargin}
-                </span>
-              </dd>
+              <dt className="kpi-label-row text-xs text-[var(--text-muted)] font-medium">
+                Arus Kas Bersih <HelpTip term="Arus kas" />
+              </dt>
+              <dd className="m-0"><div className="kpi-value tabular-nums">{idr(report.net_cash_flow_idr)}</div>
+              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                Kas masuk {idr(report.cash_in_idr)}
+              </span></dd>
             </div>
           </dl>
         )
       )}
 
-      {/* Row 2: Tren Penjualan + Katalog Produk Usaha (clickable filter) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <div className="lg:col-span-7 grid gap-2 min-w-0">
-          <SalesTrendChart
-            series={trendSeries}
-            loading={loadingRange}
-            error={rangeError}
-            onRetry={onRetryRange}
-            onEmptyAction={() => onNavigateSubmenu("penjualan")}
-          />
-        </div>
-
-        <div className="lg:col-span-5 bento-card min-w-0">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div>
-              <h3 className="text-sm font-bold m-0 text-[var(--text-primary)]">Katalog Usaha</h3>
-              <p className="text-[11px] text-[var(--text-muted)] m-0">Klik baris produk untuk menyesuaikan tren penjualan</p>
+      {/* Action Center 2-Column Body */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-7 grid gap-4 min-w-0">
+          {/* Aktivitas Hari Ini & Transaksi Terbaru */}
+          <section className="ms-sheet" aria-label="Transaksi terbaru">
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+              <div>
+                <h2 className="m-0 text-sm font-bold text-[var(--text-primary)]">Transaksi Terbaru</h2>
+                <p className="m-0 text-[11px] text-[var(--text-muted)]">Aktivitas penjualan &amp; pembelian aktual</p>
+              </div>
+              <button
+                type="button"
+                className="ms-row-action-link"
+                onClick={() => onNavigateSubmenu("keuangan")}
+              >
+                Buku Kas &rarr;
+              </button>
             </div>
-            <button type="button" className="link-btn text-xs font-semibold" onClick={() => onNavigateSubmenu("produk")}>
-              Kelola &rarr;
-            </button>
-          </div>
-          {!offerings.length ? (
-            <div className="state-box empty !py-6">
-              <p className="text-xs text-[var(--text-muted)]">Belum ada produk terdaftar.</p>
-            </div>
-          ) : (
-            <div className="max-h-64 overflow-x-auto overflow-y-auto">
-              <table className="w-full">
-                <thead>
-                  <tr>
-                    <th>Produk</th>
-                    <th>Harga jual</th>
-                    <th className="text-right">Biaya WA <HelpTip term="Costing" /></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {offerings.map((offering) => {
-                    const isSelected = offering.offering_id === selectedOfferingId;
-                    return (
-                      <tr
-                        key={offering.offering_id}
-                        onClick={() =>
-                          setSelectedOfferingId(isSelected ? null : offering.offering_id)
-                        }
-                        className={`cursor-pointer transition-colors ${
-                          isSelected ? "bg-[var(--brand-soft)]" : "hover:bg-[var(--surface-elevated)]"
-                        }`}
-                      >
-                        <td className="font-medium text-xs">{offering.name}</td>
-                        <td className="tabular-nums text-xs whitespace-nowrap">
-                          {idr(offering.unit_price_idr)}/{offering.unit}
+            {!rangeReport?.recent_transactions.length ? (
+              <div className="p-6 text-center grid gap-2 justify-items-center">
+                <p className="text-xs text-[var(--text-muted)] m-0">
+                  Belum ada transaksi tercatat pada rentang waktu ini.
+                </p>
+                <button
+                  type="button"
+                  className="btn-secondary !min-h-[34px] text-xs"
+                  onClick={() => onNavigateSubmenu("penjualan")}
+                >
+                  Catat Penjualan Pertama
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="ms-ledger">
+                  <thead>
+                    <tr>
+                      <th>Waktu</th>
+                      <th>Jenis</th>
+                      <th>Keterangan</th>
+                      <th className="num">Nominal</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rangeReport.recent_transactions.slice(0, 6).map((tx) => (
+                      <tr key={tx.id}>
+                        <td className="text-xs text-[var(--text-muted)] whitespace-nowrap tabular-nums">
+                          {formatDateTimeShort(tx.occurred_at)}
                         </td>
-                        <td className="tabular-nums text-xs text-right whitespace-nowrap">
-                          {idr(offering.unit_cost_idr)}
-                          {offering.unit_cost_idr !== null && `/${offering.unit}`}
+                        <td>
+                          <span className={`status-pill ${tx.kind === "sale" ? "ok" : "info"}`}>
+                            {tx.kind === "sale" ? "Penjualan" : "Pembelian"}
+                          </span>
+                        </td>
+                        <td className="text-xs text-[var(--text-secondary)] truncate max-w-[200px]">
+                          {tx.description || "—"}
+                        </td>
+                        <td className="num text-xs font-semibold tabular-nums whitespace-nowrap">
+                          {idr(tx.amount_idr)}
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
 
-      {/* Row 3: Pemasukan & Pengeluaran (2-color chart) + Ringkasan Keuangan */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <div className="lg:col-span-7 min-w-0">
-          <CashflowBarChart
-            series={rangeReport?.series ?? []}
-            loading={loadingRange}
-            error={rangeError}
-            onRetry={onRetryRange}
-          />
-        </div>
-
-        <div className="lg:col-span-5 bento-card min-w-0">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div>
-              <h3 className="text-sm font-bold m-0 text-[var(--text-primary)]">Ringkasan Keuangan</h3>
-              <p className="text-[11px] text-[var(--text-muted)] m-0">Periode {date}</p>
+          {/* Ringkasan Katalog & Biaya Satuan */}
+          <section className="ms-sheet" aria-label="Ringkasan harga dan biaya satuan produk">
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+              <div>
+                <h2 className="m-0 text-sm font-bold text-[var(--text-primary)]">Produk &amp; Biaya Satuan</h2>
+                <p className="m-0 text-[11px] text-[var(--text-muted)]">Perbandingan cepat harga jual terhadap biaya satuan</p>
+              </div>
+              <button
+                type="button"
+                className="ms-row-action-link"
+                onClick={() => onNavigateSubmenu("produk")}
+              >
+                Kelola Katalog &rarr;
+              </button>
             </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              isIconOnly
-              icon={<RefreshCw size={15} aria-hidden />}
-              label="Muat ulang"
-              onClick={onRetryReport}
-            />
-          </div>
-
-          {report ? (
-            <div className="grid gap-2 text-xs">
-              <div className="flex items-center justify-between py-1.5 px-2.5 rounded-lg">
-                <span className="text-[var(--text-secondary)]">Pendapatan (Omzet)</span>
-                <span className="font-semibold tabular-nums">{idr(report.revenue_idr)}</span>
-              </div>
-              <div className="flex items-center justify-between py-1.5 px-2.5 rounded-lg">
-                <span className="text-[var(--text-secondary)] flex items-center gap-1">HPP <HelpTip term="HPP" /></span>
-                <span className="font-semibold tabular-nums">{idr(report.cogs_idr)}</span>
-              </div>
-              <div className="flex items-center justify-between py-2 px-2.5 rounded-lg bg-[var(--brand-soft)] text-[var(--brand)]">
-                <span className="font-bold">Laba Kotor</span>
-                <span className="font-bold tabular-nums">{idr(report.gross_profit_idr)}</span>
-              </div>
-              <div className="flex items-center justify-between py-1.5 px-2.5 rounded-lg">
-                <span className="text-[var(--text-secondary)]">Penerimaan Kas</span>
-                <span className="font-semibold tabular-nums">{idr(report.cash_in_idr)}</span>
-              </div>
-              <div className="flex items-center justify-between py-1.5 px-2.5 rounded-lg border-t border-[var(--border)] pt-2">
-                <span className="font-medium text-[var(--text-primary)]">Arus Kas Bersih</span>
-                <span className="font-bold tabular-nums">{idr(report.net_cash_flow_idr)}</span>
-              </div>
-              <div className="flex items-center justify-between pt-1 text-[11px] text-[var(--text-muted)]">
-                <span>Status pajak</span>
-                <Badge variant="neutral" label="Belum dinilai" />
-              </div>
-            </div>
-          ) : (
-            <p className="text-xs text-[var(--text-muted)]">Memuat ringkasan keuangan…</p>
-          )}
-        </div>
-      </div>
-
-      {/* Row 4: Bottom 3-Column Bento Row */}
-      <div className="bento-grid-12">
-        <div className="col-span-4 bento-card">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div>
-              <h3 className="text-sm font-bold m-0">Produk/Jasa Terlaris</h3>
-              <p className="text-[11px] text-[var(--text-muted)]">Berdasarkan omzet {rangeDays} hari terakhir</p>
-            </div>
-            <button type="button" className="link-btn text-xs font-semibold" onClick={() => onNavigateSubmenu("produk")}>
-              Lihat Semua &rarr;
-            </button>
-          </div>
-          {!rangeReport?.top_offerings.length ? (
-            <div className="state-box empty !py-6">
-              <p className="text-xs text-[var(--text-muted)]">Belum ada data penjualan pada rentang ini.</p>
-            </div>
-          ) : (
-            <ul className="grid gap-2.5">
-              {rangeReport.top_offerings.map((item, idx) => (
-                <li
-                  key={item.offering_id}
-                  className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border)]"
+            {!offerings.length ? (
+              <div className="p-6 text-center grid gap-2 justify-items-center">
+                <p className="text-xs text-[var(--text-muted)] m-0">Belum ada produk atau jasa terdaftar.</p>
+                <button
+                  type="button"
+                  className="btn-secondary !min-h-[34px] text-xs"
+                  onClick={() => onNavigateSubmenu("produk")}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-6 h-6 rounded-full bg-[var(--brand-soft)] text-[var(--brand)] text-xs font-bold flex items-center justify-center shrink-0">
-                      {idx + 1}
+                  Tambah Produk / Jasa
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="ms-ledger">
+                  <thead>
+                    <tr>
+                      <th>Produk</th>
+                      <th className="num">Harga jual</th>
+                      <th className="num">
+                        <span className="inline-flex items-center justify-end gap-1">
+                          Biaya satuan <HelpTip term="Costing" />
+                        </span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {offerings.slice(0, 6).map((offering) => (
+                      <tr key={offering.offering_id}>
+                        <td className="font-semibold text-xs">{offering.name}</td>
+                        <td className="num tabular-nums text-xs whitespace-nowrap">
+                          {idr(offering.unit_price_idr)}/{offering.unit}
+                        </td>
+                        <td className="num tabular-nums text-xs whitespace-nowrap text-[var(--text-secondary)]">
+                          {offering.cost_status === "restricted"
+                            ? "Akses dibatasi"
+                            : offering.unit_cost_idr !== null
+                              ? `${idr(offering.unit_cost_idr)}/${offering.unit}`
+                              : "Belum dinilai"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+
+        <div className="lg:col-span-5 grid gap-4 min-w-0">
+          {/* Progres Persiapan Usaha */}
+          <section className="ms-sheet p-4 grid gap-3" aria-label="Progres persiapan usaha">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="m-0 text-sm font-bold text-[var(--text-primary)]">Persiapan Usaha</h2>
+              <span className="status-pill neutral tabular-nums">
+                {readyCount}/{readinessItems.length} siap
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[var(--primary)] transition-all"
+                style={{ width: `${(readyCount / readinessItems.length) * 100}%` }}
+              />
+            </div>
+            <ul className="grid gap-2 m-0 p-0 list-none">
+              {readinessItems.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] text-xs"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2
+                      size={15}
+                      aria-hidden
+                      className={item.done ? "text-[var(--success-text)] shrink-0" : "text-[var(--text-muted)] shrink-0"}
+                    />
+                    <span className={item.done ? "text-[var(--text-muted)]" : "font-medium text-[var(--text-primary)]"}>
+                      {item.label}
                     </span>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold truncate">{item.name}</div>
-                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                        {item.qty_sold.toLocaleString("id-ID")} {item.unit}
-                      </div>
-                    </div>
-                  </div>
-                  <span className="text-xs font-bold tabular-nums shrink-0">{idr(item.revenue_idr)}</span>
+                  </span>
+                  {!item.done && item.onAction && (
+                    <button
+                      type="button"
+                      className="ms-row-action-link shrink-0"
+                      onClick={item.onAction}
+                    >
+                      {item.actionLabel}
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
-          )}
-        </div>
+          </section>
 
-        <div className="col-span-4 bento-card">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div>
-              <h3 className="text-sm font-bold m-0">Transaksi Terbaru</h3>
-              <p className="text-[11px] text-[var(--text-muted)]">Penjualan &amp; pembelian aktual</p>
-            </div>
-            <button type="button" className="link-btn text-xs font-semibold" onClick={() => onNavigateSubmenu("keuangan")}>
-              Lihat Semua &rarr;
-            </button>
-          </div>
-          {!rangeReport?.recent_transactions.length ? (
-            <div className="state-box empty !py-6">
-              <p className="text-xs text-[var(--text-muted)]">Belum ada transaksi tercatat.</p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr>
-                  <th>Waktu</th>
-                  <th>Jenis</th>
-                  <th className="text-right">Nominal</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rangeReport.recent_transactions.slice(0, 5).map((tx) => (
-                  <tr key={tx.id}>
-                    <td className="text-[11px] text-[var(--text-muted)] whitespace-nowrap tabular-nums">
-                      {formatDateTimeShort(tx.occurred_at)}
-                    </td>
-                    <td>
-                      <span className={`status-pill ${tx.kind === "sale" ? "ok" : "info"}`}>
-                        {tx.kind === "sale" ? "Penjualan" : "Pembelian"}
-                      </span>
-                    </td>
-                    <td className="text-xs font-semibold text-right tabular-nums whitespace-nowrap">
-                      {idr(tx.amount_idr)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            </div>
-          )}
-        </div>
-
-        {(tracksInventory || tracksRawMaterials) && (
-          <div className="col-span-4 bento-card">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div>
-                <h3 className="text-sm font-bold m-0">Kondisi Persediaan</h3>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  {tracksExpiry ? "Prioritas stok & FEFO" : "Pantauan stok barang & bahan"}
-                </p>
-              </div>
-              <button type="button" className="link-btn text-xs font-semibold" onClick={() => onNavigateSubmenu("persediaan")}>
-                Lihat Semua &rarr;
+          {/* Hal yang Membutuhkan Perhatian */}
+          <section className="ms-sheet p-4 grid gap-3" aria-label="Perhatian operasional">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="m-0 text-sm font-bold text-[var(--text-primary)]">Perhatian Operasional</h2>
+              <button
+                type="button"
+                className="ms-row-action-link"
+                onClick={() => onNavigateSubmenu(tracksInventory ? "persediaan" : "produk")}
+              >
+                Periksa &rarr;
               </button>
             </div>
-            {!inventory.length ? (
-              <div className="state-box empty !py-6">
-                <p className="text-xs text-[var(--text-muted)]">
-                  Belum ada produk dengan pelacakan stok.
-                </p>
+            {expiredOrSoon.length === 0 && lowOrEmptyItems.length === 0 && missingCostItems.length === 0 ? (
+              <div className="p-3 rounded-xl bg-[var(--success-bg)] border border-[var(--success-border)] text-xs text-[var(--success-text)] flex items-center gap-2">
+                <PackageCheck size={16} className="shrink-0" aria-hidden />
+                <span>Tidak ada kendala stok, kedaluwarsa, atau harga pokok saat ini.</span>
               </div>
             ) : (
-              <ul className="grid gap-2">
-                {inventory.slice(0, 5).map((item) => {
-                  const qtyNum = Number(item.qty_on_hand ?? 0);
-                  const expBatch = tracksExpiry
-                    ? batches.find(
-                        (b) => b.offering_id === item.offering_id && Number(b.qty_remaining) > 0 && b.expiry_status !== "no_expiry",
-                      )
-                    : undefined;
-                  let badgeLabel = "Aman";
-                  let badgeTone: "ok" | "warn" | "danger" = "ok";
-                  if (item.qty_on_hand == null) {
-                    badgeLabel = "Akses dibatasi";
-                    badgeTone = "warn";
-                  } else if (qtyNum <= 0) {
-                    badgeLabel = "Habis";
-                    badgeTone = "danger";
-                  } else if (expBatch?.expiry_status === "expired") {
-                    badgeLabel = "Kedaluwarsa";
-                    badgeTone = "danger";
-                  } else if (expBatch?.expiry_status === "expiring_soon") {
-                    badgeLabel = "Segera Exp";
-                    badgeTone = "warn";
-                  } else if (qtyNum <= 3) {
-                    badgeLabel = "Menipis";
-                    badgeTone = "warn";
-                  }
-                  return (
-                    <li
-                      key={item.offering_id}
-                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border)]"
-                    >
-                      <span className="text-xs font-semibold truncate">{item.name}</span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className={`status-pill ${badgeTone}`}>{badgeLabel}</span>
-                        <span className="text-xs font-bold tabular-nums">
-                          {item.qty_on_hand == null ? "—" : `${qtyNum.toLocaleString("id-ID")} ${item.unit}`}
-                        </span>
-                      </div>
-                    </li>
-                  );
-                })}
+              <ul className="grid gap-2 m-0 p-0 list-none text-xs">
+                {expiredOrSoon.length > 0 && (
+                  <li className="p-3 rounded-xl bg-[var(--warning-bg)] border border-[var(--warning-border)] text-[var(--warning-text)] flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <Clock size={15} className="shrink-0" aria-hidden />
+                      <span><strong>{expiredOrSoon.length} batch</strong> mendekati/melewati tanggal kedaluwarsa.</span>
+                    </span>
+                    <button type="button" className="underline font-semibold shrink-0" onClick={() => onNavigateSubmenu("persediaan")}>
+                      FEFO
+                    </button>
+                  </li>
+                )}
+                {lowOrEmptyItems.length > 0 && (
+                  <li className="p-3 rounded-xl bg-[var(--danger-bg)] border border-[var(--danger-border)] text-[var(--danger-text)] flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <AlertTriangle size={15} className="shrink-0" aria-hidden />
+                      <span><strong>{lowOrEmptyItems.length} produk</strong> stok habis atau menipis (&le;3 unit).</span>
+                    </span>
+                    <button type="button" className="underline font-semibold shrink-0" onClick={() => onNavigateSubmenu("pembelian")}>
+                      Kulak
+                    </button>
+                  </li>
+                )}
+                {missingCostItems.length > 0 && (
+                  <li className="p-3 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border)] text-[var(--text-secondary)] flex items-center justify-between gap-2">
+                    <span><strong>{missingCostItems.length} item</strong> belum memiliki nilai biaya satuan.</span>
+                    <button type="button" className="ms-row-action-link shrink-0" onClick={() => onNavigateSubmenu("produk")}>
+                      Lihat
+                    </button>
+                  </li>
+                )}
               </ul>
             )}
-          </div>
-        )}
-      </div>
-
-      {aiEnabled && (
-        <div className="bento-card">
-          <AIReviewPanel
-            review={aiReview}
-            loading={loadingReview}
-            error={reviewError}
-            onRun={onRunAiReview}
-            disabled={!report}
-          />
+          </section>
         </div>
-      )}
+      </div>
     </div>
   );
+}
+
+function ProductPhotoThumb({
+  src,
+  alt,
+  size = 40,
+}: {
+  src?: string;
+  alt: string;
+  size?: number;
+}) {
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={alt}
+        width={size}
+        height={size}
+        style={{ width: size, height: size }}
+        className="rounded-lg object-cover border border-[var(--border)] shrink-0 bg-[var(--surface-elevated)]"
+      />
+    );
+  }
+  return (
+    <div
+      style={{ width: size, height: size }}
+      title="Tidak ada foto produk"
+      aria-label="Tidak ada foto produk"
+      className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text-muted)] flex flex-col items-center justify-center shrink-0"
+    >
+      <ImageOff size={Math.max(14, Math.round(size * 0.42))} aria-hidden />
+    </div>
+  );
+}
+
+function computeBulkNextPrice(
+  currentPrice: number,
+  mode: "fixed" | "percent" | "delta",
+  rawValue: string,
+): number {
+  const num = Number(rawValue || 0);
+  if (mode === "fixed") return Math.max(0, Math.round(num));
+  if (mode === "percent") return Math.max(0, Math.round(currentPrice * (1 + num / 100)));
+  return Math.max(0, Math.round(currentPrice + num));
 }
 
 export function ProdukSubmenuView({
   offerings,
   archivedOfferings,
   profile,
+  workspaceId = "",
+  actorId = "",
+  token = "",
   save,
   onReload,
   canWrite = true,
@@ -951,16 +1036,67 @@ export function ProdukSubmenuView({
   offerings: Offering[];
   archivedOfferings: Offering[];
   profile: WorkspaceProfile | null;
-  save: (endpoint: string, body: object) => Promise<void>;
+  workspaceId?: string;
+  actorId?: string;
+  token?: string;
+  save: (endpoint: string, body: object) => Promise<unknown>;
   onReload: () => void;
   canWrite?: boolean;
   canRead?: boolean;
 }) {
-  const [filter, setFilter] = useState<"active" | "goods" | "service" | "archived">("active");
+  const { pushToast } = useToast();
+  const [photos, setPhotos] = useState<Record<string, string>>({});
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkStep, setBulkStep] = useState<1 | 2>(1);
+  const [bulkAction, setBulkAction] = useState<"price" | "archive" | "restore" | "photo">("price");
+  const [bulkPriceMode, setBulkPriceMode] = useState<"fixed" | "percent" | "delta">("fixed");
+  const [bulkPriceVal, setBulkPriceVal] = useState("");
+  const [bulkReason, setBulkReason] = useState("Pembaruan massal dari katalog");
+  const [bulkPhotoData, setBulkPhotoData] = useState<OfferingPhotoInput | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState({ done: 0, total: 0 });
+  const [bulkResultMsg, setBulkResultMsg] = useState("");
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [importStep, setImportStep] = useState<1 | 2 | 3>(1);
+  const [importRows, setImportRows] = useState<CatalogImportRow[]>([]);
+  const [importParseErr, setImportParseErr] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importProgress, setImportProgress] = useState({ done: 0, total: 0, ok: 0, fail: 0 });
+  const [lastImportJobId, setLastImportJobId] = useState<string | null>(null);
+
+  const [addStep, setAddStep] = useState<1 | 2>(1);
+  const [addName, setAddName] = useState("");
+  const [addType, setAddType] = useState<"goods" | "service" | "hybrid">(profile?.business_model === "service" ? "service" : "goods");
+  const [addUnit, setAddUnit] = useState("pcs");
+  const [addPrice, setAddPrice] = useState("");
+  const [addSvcCost, setAddSvcCost] = useState("");
+  const [addDesc, setAddDesc] = useState("");
+  const [addPhoto, setAddPhoto] = useState<OfferingPhotoInput | null>(null);
+  const [addErr, setAddErr] = useState("");
+  const [addBusy, setAddBusy] = useState(false);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    let active = true;
+    listOfferingPhotos(token, workspaceId).then((map) => {
+      if (active) setPhotos(map);
+    });
+    return () => { active = false; };
+  }, [token, workspaceId, offerings.length]);
+
   const [statusFilter, setStatusFilter] = useState<"active" | "archived">("active");
-  const [typeFilter, setTypeFilter] = useState<"all" | "goods" | "service">("all");
+  const [typeFilter, setTypeFilter] = useState<CatalogTypeFilter>("all");
   const [showAddModal, setShowAddModal] = useState(false);
-  const [detailOffering, setDetailOffering] = useState<Offering | null>(null);
+  const addDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = addDialog.current;
+    if (!showAddModal || !dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [showAddModal]);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const pageSize = 8;
@@ -1014,10 +1150,18 @@ export function ProdukSubmenuView({
   const filtered = sourceList.filter((o) => {
     if (typeFilter === "goods" && o.offering_type !== "goods") return false;
     if (typeFilter === "service" && o.offering_type !== "service") return false;
+    if (typeFilter === "hybrid" && o.offering_type !== "hybrid") return false;
     if (query.trim() && !o.name.toLowerCase().includes(query.trim().toLowerCase())) return false;
     return true;
   });
-  const pagedOfferings = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedOfferings = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const inspectedOffering =
+    sourceList.find((o) => o.offering_id === inspectedId) ?? null;
+  const selectedBulkItems = [...offerings, ...archivedOfferings].filter((o) =>
+    selectedIds.includes(o.offering_id),
+  );
 
   async function handlePriceUpdate(e: FormEvent) {
     e.preventDefault();
@@ -1026,13 +1170,16 @@ export function ProdukSubmenuView({
     setPriceError("");
     setBusyId(editingPrice.offering_id);
     try {
+      const targetName = editingPrice.name;
+      const targetPrice = Number(newPrice);
       await save(`offerings/${editingPrice.offering_id}/pricing`, {
-        new_price_idr: Number(newPrice),
+        new_price_idr: targetPrice,
         strategy_notes: "Pembaruan harga dari katalog Produk & Jasa",
       });
       setEditingPrice(null);
       priceTriggerRef.current?.focus();
       onReload();
+      pushToast(`Harga "${targetName}" diperbarui menjadi ${idr(targetPrice)}.`, "success");
     } catch (err) {
       setPriceError(formatUserError(err));
     } finally {
@@ -1049,8 +1196,10 @@ export function ProdukSubmenuView({
     try {
       await save(`offerings/${o.offering_id}/${archive ? "archive" : "unarchive"}`, { reason: archiveReason.trim() });
       setArchiveTarget(null);
+      setInspectedId((prev) => (prev === o.offering_id ? null : prev));
       archiveTriggerRef.current?.focus();
       onReload();
+      pushToast(`"${o.name}" berhasil ${archive ? "diarsipkan" : "dipulihkan"}.`, "success");
     } catch (err) {
       setActionErr(formatUserError(err));
     } finally {
@@ -1060,263 +1209,796 @@ export function ProdukSubmenuView({
   }
 
   return (
-    <div className="grid gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="m-0">Produk &amp; Jasa</h1>
-            {profile?.has_production && <span className="status-pill info">Mode Produksi / Racikan Aktif</span>}
-            {profile && !profile.has_inventory && <span className="status-pill neutral">Mode Tanpa Stok</span>}
-          </div>
-          <p className="text-sm text-[var(--text-muted)] m-0 mt-1 flex items-center gap-1.5">
-            Kelola katalog barang, jasa, harga jual, dan biaya satuan (costing WA). <HelpTip term="Costing" />
-          </p>
-        </div>
-        {canWrite && <Button
-          variant="primary"
-          size="md"
-          icon={<Plus size={16} aria-hidden />}
-          label="Tambah Produk / Jasa"
-          onClick={() => setShowAddModal(true)}
-        />}
-      </div>
+    <div className="grid gap-4">
+      <CatalogHeaderBand
+        profile={profile}
+        activeCount={offerings.length}
+        archivedCount={archivedOfferings.length}
+        filteredCount={filtered.length}
+        statusFilter={statusFilter}
+        onStatusChange={(next) => {
+          setStatusFilter(next);
+          setSelectedIds([]);
+          setInspectedId(null);
+          setPage(1);
+        }}
+        canRead={canRead}
+        canWrite={canWrite}
+        sourceList={sourceList}
+        onOpenImport={() => {
+          setImportStep(1);
+          setImportRows([]);
+          setImportParseErr("");
+          setImportProgress({ done: 0, total: 0, ok: 0, fail: 0 });
+          setImportOpen(true);
+        }}
+        onOpenAdd={() => {
+          setAddStep(1);
+          setAddName("");
+          setAddType(profile?.business_model === "service" ? "service" : "goods");
+          setAddUnit("pcs");
+          setAddPrice("");
+          setAddSvcCost("");
+          setAddDesc("");
+          setAddPhoto(null);
+          setAddErr("");
+          setShowAddModal(true);
+        }}
+      />
 
       {actionErr && <p role="alert" className="auth-alert error">{actionErr}</p>}
 
-      {canRead ? <Panel title="Daftar Katalog Produk Usaha">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="segmented-toggle" role="tablist" aria-label="Status produk">
-              {[
-                ["active", `Aktif (${offerings.length})`],
-                ["archived", `Arsip (${archivedOfferings.length})`],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === key}
-                  className={`seg-btn ${statusFilter === key ? "active" : ""}`}
-                  onClick={() => setStatusFilter(key as "active" | "archived")}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="segmented-toggle" role="tablist" aria-label="Tipe penawaran">
-              {[
-                ["all", "Semua Tipe"],
-                ["goods", "Barang"],
-                ["service", "Jasa"],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={typeFilter === key}
-                  className={`seg-btn ${typeFilter === key ? "active" : ""}`}
-                  onClick={() => setTypeFilter(key as "all" | "goods" | "service")}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <input
-            type="search"
-            aria-label="Cari nama produk atau jasa"
-            placeholder="Cari produk atau jasa..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="max-w-xs"
+      {canRead ? (
+        <div className="grid gap-3 pt-1">
+          <CatalogToolbar
+            actorId={actorId}
+            typeFilter={typeFilter}
+            onTypeChange={(next) => {
+              setTypeFilter(next);
+              setPage(1);
+            }}
+            query={query}
+            onQueryChange={(next) => {
+              setQuery(next);
+              setPage(1);
+            }}
           />
-        </div>
 
-        {!filtered.length ? (
-          <div className="state-box empty">
-            <p className="text-sm font-medium">Tidak ada produk/jasa pada filter ini.</p>
-            <p className="text-xs text-[var(--text-muted)]">Klik tombol &ldquo;Tambah Produk / Jasa&rdquo; di pojok kanan atas untuk menambahkan.</p>
+          <div className={`ms-split-layout${inspectedOffering ? " has-inspector" : ""}`}>
+            <div className="ms-list-column">
+              {!filtered.length ? (
+                <div className="ms-sheet p-8 text-center grid gap-2 justify-items-center">
+                  <p className="text-sm font-semibold text-[var(--text-primary)] m-0">
+                    Tidak ada produk/jasa pada filter ini.
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)] m-0 max-w-md">
+                    {statusFilter === "active"
+                      ? "Tambahkan produk atau jasa baru untuk mulai mengatur harga jual, biaya satuan, dan pencatatan penjualan."
+                      : "Belum ada item yang diarsipkan pada katalog ini."}
+                  </p>
+                  {canWrite && statusFilter === "active" && !query.trim() && typeFilter === "all" && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<Plus size={14} aria-hidden />}
+                      label="Tambah Produk / Jasa"
+                      onClick={() => {
+                        setAddStep(1);
+                        setAddName("");
+                        setAddType(profile?.business_model === "service" ? "service" : "goods");
+                        setAddUnit("pcs");
+                        setAddPrice("");
+                        setAddSvcCost("");
+                        setAddDesc("");
+                        setAddPhoto(null);
+                        setAddErr("");
+                        setShowAddModal(true);
+                      }}
+                    />
+                  )}
+                </div>
+              ) : (
+                <>
+                  <CatalogLedgerTable
+                    items={pagedOfferings}
+                    photos={photos}
+                    canWrite={canWrite}
+                    selectedIds={selectedIds}
+                    onToggleSelect={(id, checked) => {
+                      if (checked) setSelectedIds((prev) => Array.from(new Set([...prev, id])));
+                      else setSelectedIds((prev) => prev.filter((itemId) => itemId !== id));
+                    }}
+                    onToggleSelectPage={(checked) => {
+                      if (checked) {
+                        setSelectedIds((prev) =>
+                          Array.from(new Set([...prev, ...pagedOfferings.map((o) => o.offering_id)])),
+                        );
+                      } else {
+                        const pageSet = new Set(pagedOfferings.map((o) => o.offering_id));
+                        setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
+                      }
+                    }}
+                    inspectedId={inspectedOffering?.offering_id ?? null}
+                    onInspect={(o) =>
+                      setInspectedId((prev) => (prev === o.offering_id ? null : o.offering_id))
+                    }
+                    onEditPrice={(o, trigger) => {
+                      priceTriggerRef.current = trigger;
+                      setPriceError("");
+                      setEditingPrice(o);
+                      setNewPrice(String(o.unit_price_idr));
+                    }}
+                    onArchiveToggle={(o, trigger) => {
+                      archiveTriggerRef.current = trigger;
+                      setArchiveReason("");
+                      setActionErr("");
+                      setArchiveTarget(o);
+                    }}
+                    busyId={busyId}
+                  />
+
+                  <CatalogMobileList
+                    items={pagedOfferings}
+                    photos={photos}
+                    canWrite={canWrite}
+                    selectedIds={selectedIds}
+                    onToggleSelect={(id, checked) => {
+                      if (checked) setSelectedIds((prev) => Array.from(new Set([...prev, id])));
+                      else setSelectedIds((prev) => prev.filter((itemId) => itemId !== id));
+                    }}
+                    inspectedId={inspectedOffering?.offering_id ?? null}
+                    onInspect={(o) =>
+                      setInspectedId((prev) => (prev === o.offering_id ? null : o.offering_id))
+                    }
+                  />
+                </>
+              )}
+
+              <PaginationBar
+                page={safePage}
+                totalItems={filtered.length}
+                pageSize={pageSize}
+                onPageChange={setPage}
+              />
+
+              {canWrite && (
+                <CatalogBulkDock
+                  selectedCount={selectedIds.length}
+                  isArchivedTab={statusFilter === "archived"}
+                  onOpenAction={(action) => {
+                    setBulkAction(action);
+                    setBulkStep(1);
+                    setBulkResultMsg("");
+                    setBulkProgress({ done: 0, total: selectedIds.length });
+                    setBulkOpen(true);
+                  }}
+                  onClear={() => setSelectedIds([])}
+                />
+              )}
+            </div>
+
+            {inspectedOffering && (
+              <CatalogInspector
+                offering={inspectedOffering}
+                photo={photos[inspectedOffering.offering_id]}
+                canWrite={canWrite}
+                busy={busyId === inspectedOffering.offering_id}
+                onClose={() => setInspectedId(null)}
+                onPhotoChange={async (offeringId, original, preview) => {
+                  if (!workspaceId) return;
+                  await setOfferingPhoto(token, workspaceId, offeringId, { original, preview });
+                  setPhotos((prev) => ({ ...prev, [offeringId]: preview }));
+                  pushToast("Foto produk diperbarui.", "success");
+                }}
+                onPhotoDelete={async (offeringId) => {
+                  if (!workspaceId) return;
+                  await deleteOfferingPhoto(token, workspaceId, offeringId);
+                  setPhotos((prev) => {
+                    const copy = { ...prev };
+                    delete copy[offeringId];
+                    return copy;
+                  });
+                  pushToast("Foto produk dihapus.", "info");
+                }}
+                onEditPrice={(o, trigger) => {
+                  priceTriggerRef.current = trigger;
+                  setPriceError("");
+                  setEditingPrice(o);
+                  setNewPrice(String(o.unit_price_idr));
+                }}
+                onArchiveToggle={(o, trigger) => {
+                  archiveTriggerRef.current = trigger;
+                  setArchiveReason("");
+                  setActionErr("");
+                  setArchiveTarget(o);
+                }}
+              />
+            )}
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr>
-                  <th>Nama</th>
-                  <th>Tipe</th>
-                  <th>Harga Jual</th>
-                  <th>Biaya Satuan <HelpTip term="HPP" /></th>
-                  <th>Margin <HelpTip term="Margin" /></th>
-                  <th>Stok</th>
-                  <th>Aksi</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pagedOfferings.map((o) => (
-                  <tr key={o.offering_id}>
-                    <td>
-                      <div className="font-semibold">{o.name}</div>
-                    </td>
-                    <td>
-                      <span className="status-pill neutral">
-                        {o.offering_type === "goods" ? "Barang" : o.offering_type === "service" ? "Jasa" : "Kombinasi"}
-                      </span>
-                    </td>
-                    <td className="tabular-nums font-semibold">
-                      {idr(o.unit_price_idr)}/{o.unit}
-                    </td>
-                    <td className="tabular-nums">
-                      {o.cost_status === "restricted" ? "Akses dibatasi" : o.unit_cost_idr != null ? `${idr(o.unit_cost_idr)}/${o.unit}` : "Belum dinilai"}
-                    </td>
-                    <td className="tabular-nums">
-                      {o.margin_pct !== null && o.margin_pct !== undefined ? `${o.margin_pct}%` : "—"}
-                    </td>
-                    <td className="tabular-nums">
-                      {o.requires_stock_movement
-                        ? o.qty_on_hand == null ? "Akses dibatasi" : `${Number(o.qty_on_hand).toLocaleString("id-ID")} ${o.unit}`
-                        : "Non-stok"}
-                    </td>
-                    <td>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          className="btn-secondary !px-3 text-xs"
-                          onClick={() => setDetailOffering(o)}
-                        >
-                          Detail
-                        </button>
-                        {canWrite && !o.is_archived && (
-                          <button
-                            type="button"
-                            className="btn-secondary !px-3 text-xs"
-                            onClick={(e) => {
-                              priceTriggerRef.current = e.currentTarget;
-                              setPriceError("");
-                              setEditingPrice(o);
-                              setNewPrice(String(o.unit_price_idr));
-                            }}
-                          >
-                            <Tag size={13} aria-hidden /> Ubah Harga
-                          </button>
-                        )}
-                        {canWrite && <button
-                          type="button"
-                          className="btn-secondary !px-3 text-xs"
-                          disabled={busyId === o.offering_id}
-                          onClick={(event) => { archiveTriggerRef.current = event.currentTarget; setArchiveReason(""); setActionErr(""); setArchiveTarget(o); }}
-                        >
-                          {o.is_archived ? <ArchiveRestore size={13} aria-hidden /> : <Archive size={13} aria-hidden />}
-                          {o.is_archived ? "Pulihkan" : "Arsipkan"}
-                        </button>}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel> : <p>Anda dapat menambah produk, tetapi tidak memiliki akses untuk melihat katalog.</p>}
+        </div>
+      ) : (
+        <p>Anda dapat menambah produk, tetapi tidak memiliki akses untuk melihat katalog.</p>
+      )}
 
       {showAddModal && (
-        <div
-          className="fixed inset-0 z-50 bg-[var(--overlay)] backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowAddModal(false)}
+        <dialog
+          ref={addDialog}
+          aria-label="Tambah Produk / Jasa Baru"
+          className="fixed inset-0 m-auto modal-card offering-add-dialog backdrop:bg-[var(--overlay)] backdrop:backdrop-blur-sm"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!addBusy) setShowAddModal(false);
+          }}
+          onClick={(event) => {
+            if (addBusy || event.target !== event.currentTarget) return;
+            const bounds = event.currentTarget.getBoundingClientRect();
+            if (event.clientX < bounds.left || event.clientX > bounds.right
+              || event.clientY < bounds.top || event.clientY > bounds.bottom) {
+              setShowAddModal(false);
+            }
+          }}
         >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Tambah Produk / Jasa Baru"
-            className="modal-card max-w-lg w-full max-h-[90vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
             <div className="flex items-center justify-between gap-2 mb-3">
               <h2 className="m-0 text-base font-bold">Tambah Produk / Jasa Baru</h2>
               <Button variant="ghost" size="sm" label="Tutup" onClick={() => setShowAddModal(false)} />
             </div>
-            <ActionForm
-              label="Simpan produk"
-              onSubmit={async (data) => {
-                const offType = text(data, "offering_type") || "goods";
-                const svcCost = text(data, "service_cost_idr").trim();
-                await save("offerings", {
-                  name: text(data, "name"),
-                  offering_type: offType,
-                  unit: text(data, "unit"),
-                  unit_price_idr: Number(data.get("price")),
-                  description: text(data, "description"),
-                  ...(svcCost && offType !== "goods" ? { service_cost_idr: Number(svcCost) } : {}),
-                });
-                setShowAddModal(false);
+
+            <div className="grid gap-1.5 mb-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
+                <span>Langkah {addStep} dari 2</span>
+                <span>{addStep === 1 ? "Info & Harga" : "Foto & Deskripsi"}</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                <div className="h-full rounded-full bg-[var(--primary)] transition-all" style={{ width: `${(addStep / 2) * 100}%` }} />
+              </div>
+            </div>
+
+            {addErr && <p role="alert" className="auth-alert error text-xs mb-2">{addErr}</p>}
+
+            <form
+              className="grid gap-3"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (addBusy) return;
+                setAddBusy(true);
+                setAddErr("");
+                try {
+                  const created = (await save("offerings", {
+                    name: addName.trim(),
+                    offering_type: addType,
+                    unit: addUnit.trim() || "pcs",
+                    unit_price_idr: Number(addPrice || 0),
+                    description: addDesc.trim(),
+                    ...(addSvcCost.trim() && addType !== "goods" ? { service_cost_idr: Number(addSvcCost) } : {}),
+                  })) as { item?: { offering_id?: string } } | undefined;
+                  if (addPhoto && workspaceId && created?.item?.offering_id) {
+                    const newId = created.item.offering_id;
+                    await setOfferingPhoto(token, workspaceId, newId, addPhoto);
+                    setPhotos((p) => ({ ...p, [newId]: addPhoto.preview }));
+                  }
+                  const createdName = addName.trim();
+                  setShowAddModal(false);
+                  pushToast(`"${createdName}" berhasil ditambahkan ke katalog.`, "success");
+                } catch (err) {
+                  setAddErr(formatUserError(err, "Gagal menyimpan produk."));
+                } finally {
+                  setAddBusy(false);
+                }
               }}
             >
-              <Field label="Nama produk / layanan" name="name" placeholder="Contoh: Bakso Komplit / Cuci AC" />
-              <label>
-                Kategori penawaran
-                <select name="offering_type" defaultValue={profile?.business_model === "service" ? "service" : "goods"}>
-                  <option value="goods">Barang (lacak stok)</option>
-                  <option value="service">Jasa (tanpa stok)</option>
-                  <option value="hybrid">Kombinasi barang &amp; jasa</option>
-                </select>
-              </label>
-              <Field label="Satuan" name="unit" placeholder="porsi, kg, pcs, jam" />
-              <Field label="Harga jual per satuan (Rp)" name="price" type="number" min="0" step="1" />
-              <Field label="Estimasi biaya jasa/unit (Rp, opsional untuk Jasa)" name="service_cost_idr" type="number" min="0" step="1" required={false} />
-              <Field label="Deskripsi singkat (opsional)" name="description" required={false} />
-            </ActionForm>
-          </div>
-        </div>
+              {addStep === 1 ? (
+                <>
+                  <label className="text-xs font-medium">
+                    Nama produk / layanan
+                    <input value={addName} onChange={(e) => setAddName(e.target.value)} required placeholder="Contoh: Bakso Komplit / Cuci AC" />
+                  </label>
+                  <label className="text-xs font-medium">
+                    Kategori penawaran
+                    <select value={addType} onChange={(e) => setAddType(e.target.value as "goods" | "service" | "hybrid")}>
+                      <option value="goods">Barang (lacak stok)</option>
+                      <option value="service">Jasa (tanpa stok)</option>
+                      <option value="hybrid">Kombinasi barang &amp; jasa</option>
+                    </select>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="text-xs font-medium">
+                      Satuan
+                      <input value={addUnit} onChange={(e) => setAddUnit(e.target.value)} required placeholder="pcs, porsi, kg" />
+                    </label>
+                    <label className="text-xs font-medium">
+                      Harga jual (Rp)
+                      <input type="number" min="0" step="1" value={addPrice} onChange={(e) => setAddPrice(e.target.value)} required />
+                    </label>
+                  </div>
+                  {addType !== "goods" && (
+                    <label className="text-xs font-medium">
+                      Estimasi biaya jasa/unit (Rp, opsional)
+                      <input type="number" min="0" step="1" value={addSvcCost} onChange={(e) => setAddSvcCost(e.target.value)} />
+                    </label>
+                  )}
+                  <div className="flex justify-end gap-2 mt-1">
+                    <button
+                      type="button"
+                      className="btn-primary text-xs"
+                      onClick={() => {
+                        if (addName.trim().length < 2) {
+                          setAddErr("Nama produk minimal 2 karakter.");
+                          return;
+                        }
+                        if (!addPrice || Number(addPrice) < 0) {
+                          setAddErr("Harga jual harus diisi (>= 0).");
+                          return;
+                        }
+                        setAddErr("");
+                        setAddStep(2);
+                      }}
+                    >
+                      Selanjutnya
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="grid gap-2">
+                    <span className="text-xs font-medium">Foto Produk (opsional)</span>
+                    <div className="flex items-center gap-3">
+                      <ProductPhotoThumb src={addPhoto?.preview} alt={addName || "Produk"} size={64} />
+                      <div className="grid gap-1.5">
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="text-xs"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            try {
+                              const original = await readImageFile(f);
+                              const preview = await compressImageFile(f, 400);
+                              setAddPhoto({ original, preview });
+                              setAddErr("");
+                            } catch (err) {
+                              setAddErr(err instanceof Error ? err.message : "Gagal memproses foto.");
+                            }
+                          }}
+                        />
+                        {addPhoto && (
+                          <button type="button" className="link-btn text-xs text-left" onClick={() => setAddPhoto(null)}>
+                            Hapus foto
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <label className="text-xs font-medium">
+                    Deskripsi singkat (opsional)
+                    <textarea rows={3} value={addDesc} onChange={(e) => setAddDesc(e.target.value)} placeholder="Catatan produk..." />
+                  </label>
+                  <div className="flex items-center justify-between gap-2 mt-1">
+                    <button type="button" className="btn-secondary text-xs" onClick={() => setAddStep(1)}>
+                      Kembali
+                    </button>
+                    <button type="submit" className="btn-primary text-xs" disabled={addBusy}>
+                      {addBusy ? "Menyimpan…" : "Simpan Produk"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </form>
+        </dialog>
       )}
 
-      {detailOffering && (
+      {bulkOpen && (
         <div
           className="fixed inset-0 z-50 bg-[var(--overlay)] backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setDetailOffering(null)}
+          onClick={() => !bulkBusy && setBulkOpen(false)}
         >
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={`Detail ${detailOffering.name}`}
-            className="modal-card max-w-md w-full"
+            aria-label="Bulk Edit Produk & Jasa"
+            className="modal-card max-w-lg w-full max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 mb-3">
-              <h2 className="m-0 text-base font-bold">{detailOffering.name}</h2>
-              <Button variant="ghost" size="sm" label="Tutup" onClick={() => setDetailOffering(null)} />
+              <h2 className="m-0 text-base font-bold">Bulk Edit ({selectedIds.length} Item)</h2>
+              <Button variant="ghost" size="sm" label="Tutup" onClick={() => !bulkBusy && setBulkOpen(false)} />
             </div>
-            <div className="grid gap-2.5 text-xs">
-              <div className="p-3 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border)]">
-                <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">Deskripsi</div>
-                <p className="m-0 text-[var(--text-primary)] leading-relaxed">
-                  {detailOffering.description?.trim() || "Belum ada deskripsi produk."}
+
+            <div className="grid gap-1.5 mb-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
+                <span>Langkah {bulkStep} dari 2</span>
+                <span>{bulkStep === 1 ? "Atur Perubahan" : "Pratinjau & Terapkan"}</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                <div className="h-full rounded-full bg-[var(--primary)] transition-all" style={{ width: `${(bulkStep / 2) * 100}%` }} />
+              </div>
+            </div>
+
+            {bulkStep === 1 ? (
+              <div className="grid gap-3">
+                <div className="ms-seg" role="tablist" aria-label="Jenis aksi bulk edit">
+                  {[
+                    ["price", "Ubah Harga"],
+                    ["archive", "Arsipkan"],
+                    ["restore", "Pulihkan"],
+                    ["photo", "Foto Massal"],
+                  ].map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={`ms-seg-btn ${bulkAction === k ? "active" : ""}`}
+                      onClick={() => setBulkAction(k as "price" | "archive" | "restore" | "photo")}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                {bulkAction === "price" && (
+                  <div className="grid gap-2.5">
+                    <label className="text-xs font-medium">
+                      Metode Perubahan Harga
+                      <select value={bulkPriceMode} onChange={(e) => setBulkPriceMode(e.target.value as "fixed" | "percent" | "delta")}>
+                        <option value="fixed">Tetapkan Harga Baru (Rp)</option>
+                        <option value="percent">Persentase (+/- %)</option>
+                        <option value="delta">Selisih Nominal (+/- Rp)</option>
+                      </select>
+                    </label>
+                    <label className="text-xs font-medium">
+                      {bulkPriceMode === "fixed" ? "Harga Baru (Rp)" : bulkPriceMode === "percent" ? "Persentase (contoh: 10 atau -5)" : "Selisih (Rp, contoh: 2000 atau -1000)"}
+                      <input type="number" value={bulkPriceVal} onChange={(e) => setBulkPriceVal(e.target.value)} required />
+                    </label>
+                  </div>
+                )}
+
+                {(bulkAction === "archive" || bulkAction === "restore") && (
+                  <label className="text-xs font-medium">
+                    Alasan {bulkAction === "archive" ? "Arsip" : "Pemulihan"}
+                    <input value={bulkReason} onChange={(e) => setBulkReason(e.target.value)} required />
+                  </label>
+                )}
+
+                {bulkAction === "photo" && (
+                  <div className="grid gap-2">
+                    <span className="text-xs font-medium">Pilih 1 Foto untuk semua item terpilih</span>
+                    <div className="flex items-center gap-3">
+                      <ProductPhotoThumb src={bulkPhotoData?.preview} alt="Pratinjau" size={56} />
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="text-xs"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const original = await readImageFile(f);
+                          const preview = await compressImageFile(f, 400);
+                          setBulkPhotoData({ original, preview });
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 mt-1">
+                  <button type="button" className="btn-primary text-xs" onClick={() => setBulkStep(2)}>
+                    Pratinjau Perubahan
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid gap-3">
+                <p className="text-xs text-[var(--text-secondary)] m-0">
+                  Menerapkan aksi <strong>{bulkAction === "price" ? "Ubah Harga" : bulkAction === "archive" ? "Arsipkan" : bulkAction === "restore" ? "Pulihkan" : "Foto Massal"}</strong> pada <strong>{selectedIds.length}</strong> produk/jasa terpilih:
                 </p>
+                {bulkAction === "price" && selectedBulkItems.length > 0 && (
+                  <div className="max-h-52 overflow-y-auto border border-[var(--border)] rounded-xl">
+                    <table className="w-full text-xs ms-ledger">
+                      <thead>
+                        <tr>
+                          <th>Produk</th>
+                          <th className="num">Saat Ini</th>
+                          <th className="num">Harga Baru</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedBulkItems.map((item) => {
+                          const nextP = computeBulkNextPrice(item.unit_price_idr, bulkPriceMode, bulkPriceVal);
+                          return (
+                            <tr key={item.offering_id}>
+                              <td className="font-medium truncate max-w-[160px]">{item.name}</td>
+                              <td className="num tabular-nums text-[var(--text-muted)]">{idr(item.unit_price_idr)}</td>
+                              <td className="num tabular-nums font-bold text-[var(--primary)]">{idr(nextP)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {bulkAction !== "price" && selectedBulkItems.length > 0 && (
+                  <div className="max-h-40 overflow-y-auto border border-[var(--border)] rounded-xl p-2.5 text-xs text-[var(--text-secondary)] grid gap-1">
+                    {selectedBulkItems.map((item) => (
+                      <div key={item.offering_id} className="truncate">
+                        • {item.name}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {bulkBusy && (
+                  <div className="grid gap-1">
+                    <div className="text-xs text-[var(--text-muted)]">
+                      Memproses {bulkProgress.done} / {bulkProgress.total}…
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--primary)] transition-all"
+                        style={{ width: `${bulkProgress.total ? (bulkProgress.done / bulkProgress.total) * 100 : 0}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {bulkResultMsg && <p role="status" className="text-xs font-medium text-[var(--success-text)] m-0">{bulkResultMsg}</p>}
+                <div className="flex items-center justify-between gap-2">
+                  <button type="button" className="btn-secondary text-xs" disabled={bulkBusy} onClick={() => setBulkStep(1)}>
+                    Kembali
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary text-xs"
+                    disabled={bulkBusy}
+                    onClick={async () => {
+                      setBulkBusy(true);
+                      setBulkResultMsg("");
+                      let ok = 0;
+                      let fail = 0;
+                      if (bulkAction === "photo") {
+                        if (workspaceId && bulkPhotoData) {
+                          await setBulkOfferingPhotos(token, workspaceId, selectedIds, bulkPhotoData);
+                          const updated = await listOfferingPhotos(token, workspaceId);
+                          setPhotos(updated);
+                          ok = selectedIds.length;
+                        }
+                      } else {
+                        const allItems = [...offerings, ...archivedOfferings];
+                        for (let i = 0; i < selectedIds.length; i++) {
+                          const id = selectedIds[i];
+                          const item = allItems.find((x) => x.offering_id === id);
+                          try {
+                            if (bulkAction === "price" && item) {
+                              const nextPrice = computeBulkNextPrice(item.unit_price_idr, bulkPriceMode, bulkPriceVal);
+                              await save(`offerings/${id}/pricing`, {
+                                new_price_idr: nextPrice,
+                                strategy_notes: "Bulk Edit harga katalog",
+                              });
+                            } else if (bulkAction === "archive") {
+                              await save(`offerings/${id}/archive`, { reason: bulkReason.trim() || "Arsip massal" });
+                            } else if (bulkAction === "restore") {
+                              await save(`offerings/${id}/unarchive`, { reason: bulkReason.trim() || "Pulihkan massal" });
+                            }
+                            ok++;
+                          } catch {
+                            fail++;
+                          }
+                          setBulkProgress({ done: i + 1, total: selectedIds.length });
+                        }
+                        onReload();
+                      }
+                      setBulkBusy(false);
+                      const msg = `Selesai: ${ok} berhasil${fail ? `, ${fail} gagal` : ""}.`;
+                      setBulkResultMsg(msg);
+                      pushToast(msg, fail ? "warning" : "success");
+                      if (fail === 0) {
+                        setSelectedIds([]);
+                      }
+                    }}
+                  >
+                    {bulkBusy ? "Menerapkan…" : "Terapkan Perubahan"}
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center justify-between py-1 border-b border-[var(--border)]">
-                <span className="text-[var(--text-muted)]">Tipe</span>
-                <span className="font-semibold">
-                  {detailOffering.offering_type === "goods" ? "Barang" : detailOffering.offering_type === "service" ? "Jasa" : "Kombinasi"}
-                </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {importOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[var(--overlay)] backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !importBusy && setImportOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Impor Katalog Produk & Jasa"
+            className="modal-card max-w-2xl w-full max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="m-0 text-base font-bold">Impor Data Produk &amp; Jasa</h2>
+              <Button variant="ghost" size="sm" label="Tutup" onClick={() => !importBusy && setImportOpen(false)} />
+            </div>
+
+            <div className="grid gap-1.5 mb-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
+                <span>Langkah {importStep} dari 3</span>
+                <span>{importStep === 1 ? "Pilih File" : importStep === 2 ? "Pratinjau & Validasi" : "Proses Impor"}</span>
               </div>
-              <div className="flex items-center justify-between py-1 border-b border-[var(--border)]">
-                <span className="text-[var(--text-muted)]">Harga Jual</span>
-                <span className="font-semibold tabular-nums">{idr(detailOffering.unit_price_idr)}/{detailOffering.unit}</span>
-              </div>
-              <div className="flex items-center justify-between py-1 border-b border-[var(--border)]">
-                <span className="text-[var(--text-muted)]">Biaya Satuan (WA)</span>
-                <span className="font-semibold tabular-nums">
-                  {detailOffering.cost_status === "restricted" ? "Akses dibatasi" : detailOffering.unit_cost_idr != null ? `${idr(detailOffering.unit_cost_idr)}/${detailOffering.unit}` : "Belum dinilai"}
-                </span>
-              </div>
-              <div className="flex items-center justify-between py-1">
-                <span className="text-[var(--text-muted)]">Stok</span>
-                <span className="font-semibold tabular-nums">
-                  {detailOffering.requires_stock_movement
-                    ? detailOffering.qty_on_hand == null ? "Akses dibatasi" : `${Number(detailOffering.qty_on_hand).toLocaleString("id-ID")} ${detailOffering.unit}`
-                    : "Non-stok"}
-                </span>
+              <div className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                <div className="h-full rounded-full bg-[var(--primary)] transition-all" style={{ width: `${(importStep / 3) * 100}%` }} />
               </div>
             </div>
+
+            {importStep === 1 && (
+              <div className="grid gap-3">
+                <p className="text-xs text-[var(--text-secondary)] m-0">
+                  Unggah file <strong>.xlsx</strong> atau <strong>.csv</strong> dengan kolom: Nama, Tipe (Barang/Jasa/Kombinasi), Satuan, Harga Jual (Rp), Biaya Jasa (Rp), Deskripsi.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn-secondary text-xs" onClick={() => void downloadImportTemplateXlsx()}>
+                    <Download size={13} aria-hidden /> Unduh Template .xlsx
+                  </button>
+                  <button type="button" className="btn-secondary text-xs" onClick={() => downloadImportTemplateCsv()}>
+                    <Download size={13} aria-hidden /> Unduh Template .csv
+                  </button>
+                </div>
+                <input
+                  type="file"
+                  accept=".xlsx,.csv"
+                  className="text-xs"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setImportParseErr("");
+                    try {
+                      const rows = await parseCatalogFile(f);
+                      setImportRows(rows);
+                      setImportStep(2);
+                    } catch (err) {
+                      setImportParseErr(err instanceof Error ? err.message : "Gagal membaca file.");
+                    }
+                  }}
+                />
+                {importParseErr && <p role="alert" className="auth-alert error text-xs">{importParseErr}</p>}
+              </div>
+            )}
+
+            {importStep === 2 && (
+              <div className="grid gap-3">
+                <div className="text-xs text-[var(--text-secondary)]">
+                  Total baris: <strong>{importRows.length}</strong> · Valid:{" "}
+                  <strong className="text-[var(--success-text)]">{importRows.filter((r) => r.valid).length}</strong> · Perlu perbaikan:{" "}
+                  <strong className="text-[var(--danger-text)]">{importRows.filter((r) => !r.valid).length}</strong>
+                </div>
+                <div className="max-h-64 overflow-y-auto border border-[var(--border)] rounded-xl">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr>
+                        <th>Baris</th>
+                        <th>Nama</th>
+                        <th>Tipe</th>
+                        <th>Harga</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {importRows.map((r) => (
+                        <tr key={r.rowNumber}>
+                          <td>{r.rowNumber}</td>
+                          <td>{r.rawName || "—"}</td>
+                          <td>{r.rawType || "—"}</td>
+                          <td className="tabular-nums">{r.rawPrice || "—"}</td>
+                          <td>
+                            {r.valid ? (
+                              <span className="status-pill ok">Valid</span>
+                            ) : (
+                              <span className="text-[var(--danger-text)]">{r.errors.join(" ")}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <button type="button" className="btn-secondary text-xs" onClick={() => setImportStep(1)}>
+                    Kembali
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary text-xs"
+                    disabled={importRows.filter((r) => r.valid).length === 0}
+                    onClick={async () => {
+                      const validRows = importRows.filter((r) => r.valid && r.payload);
+                      setImportStep(3);
+                      setImportBusy(true);
+                      setImportProgress({ done: 0, total: validRows.length, ok: 0, fail: 0 });
+                      try {
+                        const job = await enqueueBulkImport(
+                          token,
+                          workspaceId,
+                          validRows.map((r) => r.payload!),
+                          crypto.randomUUID(),
+                        );
+                        setLastImportJobId(job.job_id);
+                        const done = await waitForJob(token, workspaceId, job.job_id, (update) => {
+                          setImportProgress({
+                            done: Math.round((update.progress / 100) * validRows.length),
+                            total: validRows.length,
+                            ok: 0,
+                            fail: 0,
+                          });
+                        });
+                        const result = (done.result ?? {}) as { created?: number; failed?: Array<{ index: number }> };
+                        const ok = done.status === "succeeded" ? result.created ?? 0 : 0;
+                        const fail = done.status === "succeeded" ? (result.failed?.length ?? 0) : validRows.length;
+                        setImportProgress({ done: validRows.length, total: validRows.length, ok, fail });
+                        onReload();
+                        pushToast(`Impor selesai: ${ok} berhasil${fail ? `, ${fail} gagal` : ""}.`, fail ? "warning" : "success");
+                      } catch (err) {
+                        pushToast(formatUserError(err, "Impor gagal dijalankan."), "warning");
+                      } finally {
+                        setImportBusy(false);
+                      }
+                    }}
+                  >
+                    Impor {importRows.filter((r) => r.valid).length} Baris Valid
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {importStep === 3 && (
+              <div className="grid gap-3">
+                <div className="text-xs text-[var(--text-secondary)]">
+                  {importBusy
+                    ? `Mengimpor ${importProgress.done} dari ${importProgress.total}…`
+                    : `Impor selesai: ${importProgress.ok} berhasil${importProgress.fail ? `, ${importProgress.fail} gagal` : ""}.`}
+                </div>
+                <div className="h-2 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[var(--primary)] transition-all"
+                    style={{ width: `${importProgress.total ? (importProgress.done / importProgress.total) * 100 : 0}%` }}
+                  />
+                </div>
+                {!importBusy && (
+                  <div className="flex justify-end gap-2">
+                    {importProgress.fail > 0 && lastImportJobId && (
+                      <button
+                        type="button"
+                        className="btn-secondary text-xs"
+                        onClick={async () => {
+                          setImportBusy(true);
+                          try {
+                            const retry = await retryFailedImport(token, workspaceId, lastImportJobId);
+                            const done = await waitForJob(token, workspaceId, retry.job_id, (update) => {
+                              setImportProgress((prev) => ({
+                                ...prev,
+                                done: Math.round((update.progress / 100) * prev.fail),
+                              }));
+                            });
+                            const result = (done.result ?? {}) as { created?: number; failed?: unknown[] };
+                            const ok = done.status === "succeeded" ? result.created ?? 0 : 0;
+                            const fail = done.status === "succeeded" ? (result.failed?.length ?? 0) : importProgress.fail;
+                            setImportProgress((prev) => ({ ...prev, ok: prev.ok + ok, fail, done: prev.total }));
+                            onReload();
+                            pushToast(`Ulang impor: ${ok} berhasil${fail ? `, ${fail} gagal` : ""}.`, fail ? "warning" : "success");
+                          } catch (err) {
+                            pushToast(formatUserError(err, "Ulang impor gagal dijalankan."), "warning");
+                          } finally {
+                            setImportBusy(false);
+                          }
+                        }}
+                      >
+                        Ulangi {importProgress.fail} Baris Gagal
+                      </button>
+                    )}
+                    <button type="button" className="btn-primary text-xs" onClick={() => setImportOpen(false)}>
+                      Selesai
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1442,9 +2124,10 @@ export function PembelianSubmenuView({
   loadingReport?: boolean;
   reportError?: string;
   onRetryReport?: () => void;
-  save: (endpoint: string, body: object) => Promise<void>;
+  save: (endpoint: string, body: object) => Promise<unknown>;
   canCreate?: boolean;
 }) {
+  const { pushToast } = useToast();
   const inventoryOfferings = offerings.filter((o) => o.requires_stock_movement);
   const purchases = report?.drill_down.purchases ?? [];
   const tracksRaw = Boolean(profile?.has_raw_materials);
@@ -1455,6 +2138,7 @@ export function PembelianSubmenuView({
   const [purSort, setPurSort] = useState<"newest" | "oldest" | "highest">("newest");
   const [purPage, setPurPage] = useState(1);
   const [showAddPurchase, setShowAddPurchase] = useState(false);
+  const [selectedPurchaseId, setSelectedPurchaseId] = useState<string | null>(null);
   const purPageSize = 8;
 
   const filteredPurchases = purchases
@@ -1470,52 +2154,84 @@ export function PembelianSubmenuView({
       return b.occurred_at.localeCompare(a.occurred_at);
     });
   const pagedPurchases = filteredPurchases.slice((purPage - 1) * purPageSize, purPage * purPageSize);
+  const selectedPurchase =
+    purchases.find((p) => p.purchase_id === selectedPurchaseId) ?? null;
+
+  useEffect(() => {
+    if (!selectedPurchase) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedPurchaseId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedPurchase]);
 
   return (
-    <div className="grid gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="m-0">{tracksRaw ? "Pembelian Stok & Bahan Baku" : "Pembelian Stok"}</h1>
-            {tracksRaw && <span className="status-pill info">Bahan Baku Aktif</span>}
-            {tracksProd && <span className="status-pill info">Produksi Aktif</span>}
-          </div>
-          <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-            Pembelian menambah aset persediaan dan mencatat kas keluar, belum dihitung sebagai HPP sampai terjual.
-          </p>
-        </div>
-        {canCreate && canPurchase && inventoryOfferings.length > 0 && (
-          <Button
-            variant="primary"
-            size="md"
-            icon={<Plus size={16} aria-hidden />}
-            label={tracksRaw ? "Catat Pembelian Bahan" : "Catat Pembelian"}
-            onClick={() => setShowAddPurchase(true)}
-          />
-        )}
-      </div>
-
-      <Panel title={`Riwayat Pembelian (${report?.period.date ?? "Hari ini"})`}>
-            {!report ? (
-              <ReportStatusBox
-                loading={loadingReport}
-                error={reportError}
-                onRetry={onRetryReport}
-                unavailableMessage="Riwayat pembelian belum tersedia karena laporan harian gagal dimuat."
-              />
-            ) : !purchases.length ? (
-              <div className="state-box empty">
-                <p className="text-sm font-medium">Belum ada pembelian tercatat pada tanggal ini.</p>
+    <div className="grid gap-4">
+      <header className="ms-header-band">
+        <div className="ms-header-inner">
+          <div className="ms-title-row pb-4">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="m-0">{tracksRaw ? "Pembelian Stok & Bahan Baku" : "Pembelian Stok"}</h1>
+                {tracksRaw && <span className="status-pill info">Bahan Baku Aktif</span>}
+                {tracksProd && <span className="status-pill info">Produksi Aktif</span>}
               </div>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center gap-2 mb-3">
+              <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
+                Pembelian menambah aset persediaan dan mencatat kas keluar, belum dihitung sebagai HPP sampai terjual.
+              </p>
+            </div>
+            {canCreate && canPurchase && inventoryOfferings.length > 0 && (
+              <Button
+                variant="primary"
+                size="md"
+                icon={<Plus size={16} aria-hidden />}
+                label={tracksRaw ? "Catat Pembelian Bahan" : "Catat Pembelian"}
+                onClick={() => setShowAddPurchase(true)}
+              />
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className={`ms-split-layout${selectedPurchase ? " has-inspector" : ""}`}>
+        <div className="ms-list-column grid gap-3">
+          {!report ? (
+            <ReportStatusBox
+              loading={loadingReport}
+              error={reportError}
+              onRetry={onRetryReport}
+              unavailableMessage="Riwayat pembelian belum tersedia karena laporan harian gagal dimuat."
+            />
+          ) : !purchases.length ? (
+            <div className="ms-sheet p-8 text-center grid gap-2 justify-items-center">
+              <p className="text-sm font-semibold m-0">
+                Belum ada pembelian tercatat pada tanggal {report.period.date}.
+              </p>
+              <p className="text-xs text-[var(--text-muted)] m-0 max-w-md">
+                Catat pembelian stok atau bahan baku saat kulakan agar biaya satuan rata-rata (WA) dan batch stok otomatis diperbarui.
+              </p>
+              {canCreate && canPurchase && inventoryOfferings.length > 0 && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<Plus size={14} aria-hidden />}
+                  label={tracksRaw ? "Catat Pembelian Bahan" : "Catat Pembelian"}
+                  onClick={() => setShowAddPurchase(true)}
+                />
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="search"
                     placeholder="Cari produk/bahan..."
+                    aria-label="Cari riwayat pembelian"
                     value={purQuery}
                     onChange={(e) => { setPurQuery(e.target.value); setPurPage(1); }}
-                    className="max-w-[200px] text-xs"
+                    className="max-w-[220px] text-xs"
                   />
                   <select
                     value={purProduct}
@@ -1528,43 +2244,106 @@ export function PembelianSubmenuView({
                       <option key={o.offering_id} value={o.name}>{o.name}</option>
                     ))}
                   </select>
-                  <select
-                    value={purSort}
-                    onChange={(e) => { setPurSort(e.target.value as typeof purSort); setPurPage(1); }}
-                    className="text-xs !w-auto"
-                    aria-label="Urutkan pembelian"
-                  >
-                    <option value="newest">Terbaru</option>
-                    <option value="oldest">Terlama</option>
-                    <option value="highest">Biaya Tertinggi</option>
-                  </select>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full">
-                    <thead>
-                      <tr>
-                        <th>Waktu</th>
-                        <th>Produk / Bahan</th>
-                        <th>Jumlah</th>
-                        <th className="text-right">Total Biaya</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {pagedPurchases.map((p) => (
-                        <tr key={p.purchase_id}>
-                          <td className="tabular-nums text-xs">{formatDateTimeShort(p.occurred_at)}</td>
-                          <td className="font-medium">{p.offering_name ?? p.offering_id}</td>
-                          <td className="tabular-nums">{p.qty} {p.unit ?? ""}</td>
-                          <td className="tabular-nums text-right font-semibold">{idr(p.total_cost_idr)}</td>
+                <select
+                  value={purSort}
+                  onChange={(e) => { setPurSort(e.target.value as typeof purSort); setPurPage(1); }}
+                  className="text-xs !w-auto"
+                  aria-label="Urutkan pembelian"
+                >
+                  <option value="newest">Terbaru</option>
+                  <option value="oldest">Terlama</option>
+                  <option value="highest">Biaya Tertinggi</option>
+                </select>
+              </div>
+
+              <div className="ms-sheet overflow-x-auto">
+                <table className="ms-ledger">
+                  <thead>
+                    <tr>
+                      <th className="w-36">Waktu</th>
+                      <th>Produk / Bahan</th>
+                      <th className="num w-28">Jumlah</th>
+                      <th className="num w-36">Total Biaya</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedPurchases.map((p) => {
+                      const isSel = p.purchase_id === selectedPurchaseId;
+                      return (
+                        <tr
+                          key={p.purchase_id}
+                          className={`cursor-pointer${isSel ? " is-inspected" : ""}`}
+                          onClick={() => setSelectedPurchaseId(isSel ? null : p.purchase_id)}
+                        >
+                          <td className="tabular-nums text-xs text-[var(--text-muted)] whitespace-nowrap">
+                            {formatDateTimeShort(p.occurred_at)}
+                          </td>
+                          <td className="font-semibold text-[var(--text-primary)]">
+                            {p.offering_name ?? p.offering_id}
+                          </td>
+                          <td className="num tabular-nums whitespace-nowrap">
+                            {p.qty} {p.unit ?? ""}
+                          </td>
+                          <td className="num tabular-nums font-semibold whitespace-nowrap">
+                            {idr(p.total_cost_idr)}
+                          </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  <PaginationBar page={purPage} totalItems={filteredPurchases.length} pageSize={purPageSize} onPageChange={setPurPage} />
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <PaginationBar page={purPage} totalItems={filteredPurchases.length} pageSize={purPageSize} onPageChange={setPurPage} />
+            </>
+          )}
+        </div>
+
+        {selectedPurchase && (
+          <>
+            <div className="ms-inspector-backdrop" onClick={() => setSelectedPurchaseId(null)} aria-hidden />
+            <aside className="ms-inspector" aria-label="Detail pembelian">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="m-0 text-sm font-bold text-[var(--text-primary)]">Detail Pembelian</h2>
+                  <p className="m-0 mt-0.5 text-xs text-[var(--text-muted)] tabular-nums">
+                    {formatDateTimeShort(selectedPurchase.occurred_at)}
+                  </p>
                 </div>
-              </>
-            )}
-      </Panel>
+                <button type="button" className="ms-row-more-btn" aria-label="Tutup detail" onClick={() => setSelectedPurchaseId(null)}>
+                  <X size={16} aria-hidden />
+                </button>
+              </div>
+              <div className="grid gap-2 text-xs border-t border-[var(--border)] pt-3">
+                <div className="flex justify-between py-1 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-muted)]">Item</span>
+                  <span className="font-semibold text-right">{selectedPurchase.offering_name ?? selectedPurchase.offering_id}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-muted)]">Kuantitas</span>
+                  <span className="font-semibold tabular-nums">{selectedPurchase.qty} {selectedPurchase.unit ?? ""}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-muted)]">Estimasi Harga/Unit</span>
+                  <span className="font-semibold tabular-nums">
+                    {Number(selectedPurchase.qty) > 0
+                      ? idr(Math.round(selectedPurchase.total_cost_idr / Number(selectedPurchase.qty)))
+                      : "—"}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-muted)]">Total Biaya</span>
+                  <span className="font-bold tabular-nums">{idr(selectedPurchase.total_cost_idr)}</span>
+                </div>
+                <div className="flex justify-between py-1">
+                  <span className="text-[var(--text-muted)]">ID Transaksi</span>
+                  <code className="text-[11px]">{selectedPurchase.purchase_id}</code>
+                </div>
+              </div>
+            </aside>
+          </>
+        )}
+      </div>
 
       {showAddPurchase && (
         <div
@@ -1591,6 +2370,7 @@ export function PembelianSubmenuView({
               save={async (endpoint, body) => {
                 await save(endpoint, body);
                 setShowAddPurchase(false);
+                pushToast("Pembelian berhasil dicatat.", "success");
               }}
             />
           </div>
@@ -1614,15 +2394,17 @@ export function PenjualanSubmenuView({
   loadingReport?: boolean;
   reportError?: string;
   onRetryReport?: () => void;
-  save: (endpoint: string, body: object) => Promise<void>;
+  save: (endpoint: string, body: object) => Promise<unknown>;
   canCreate?: boolean;
 }) {
+  const { pushToast } = useToast();
   const sales = report?.drill_down.sales ?? [];
   const [saleQuery, setSaleQuery] = useState("");
   const [saleProduct, setSaleProduct] = useState("all");
   const [saleSort, setSaleSort] = useState<"newest" | "oldest" | "highest">("newest");
   const [salePage, setSalePage] = useState(1);
   const [showAddSale, setShowAddSale] = useState(false);
+  const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
   const salePageSize = 8;
 
   const filteredSales = sales
@@ -1638,48 +2420,79 @@ export function PenjualanSubmenuView({
       return b.occurred_at.localeCompare(a.occurred_at);
     });
   const pagedSales = filteredSales.slice((salePage - 1) * salePageSize, salePage * salePageSize);
+  const selectedSale = sales.find((s) => s.sale_id === selectedSaleId) ?? null;
+
+  useEffect(() => {
+    if (!selectedSale) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedSaleId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedSale]);
 
   return (
-    <div className="grid gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="m-0">Penjualan</h1>
-          <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-            Mencatat omzet penjualan, kas masuk, dan otomatis menghitung HPP (Weighted Average) untuk barang berstok.
-          </p>
-        </div>
-        {canCreate && offerings.length > 0 && (
-          <Button
-            variant="primary"
-            size="md"
-            icon={<Plus size={16} aria-hidden />}
-            label="Catat Penjualan"
-            onClick={() => setShowAddSale(true)}
-          />
-        )}
-      </div>
-
-      <Panel title={`Riwayat Penjualan (${report?.period.date ?? "Hari ini"})`}>
-            {!report ? (
-              <ReportStatusBox
-                loading={loadingReport}
-                error={reportError}
-                onRetry={onRetryReport}
-                unavailableMessage="Riwayat penjualan belum tersedia karena laporan harian gagal dimuat."
+    <div className="grid gap-4">
+      <header className="ms-header-band">
+        <div className="ms-header-inner">
+          <div className="ms-title-row pb-4">
+            <div className="min-w-0">
+              <h1 className="m-0">Penjualan</h1>
+              <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
+                Mencatat omzet penjualan, kas masuk, dan otomatis menghitung HPP (Weighted Average) untuk barang berstok.
+              </p>
+            </div>
+            {canCreate && offerings.length > 0 && (
+              <Button
+                variant="primary"
+                size="md"
+                icon={<Plus size={16} aria-hidden />}
+                label="Catat Penjualan"
+                onClick={() => setShowAddSale(true)}
               />
-            ) : !sales.length ? (
-              <div className="state-box empty">
-                <p className="text-sm font-medium">Belum ada penjualan tercatat pada tanggal ini.</p>
-              </div>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center gap-2 mb-3">
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className={`ms-split-layout${selectedSale ? " has-inspector" : ""}`}>
+        <div className="ms-list-column grid gap-3">
+          {!report ? (
+            <ReportStatusBox
+              loading={loadingReport}
+              error={reportError}
+              onRetry={onRetryReport}
+              unavailableMessage="Riwayat penjualan belum tersedia karena laporan harian gagal dimuat."
+            />
+          ) : !sales.length ? (
+            <div className="ms-sheet p-8 text-center grid gap-2 justify-items-center">
+              <p className="text-sm font-semibold m-0">
+                Belum ada penjualan tercatat pada tanggal {report.period.date}.
+              </p>
+              <p className="text-xs text-[var(--text-muted)] m-0 max-w-md">
+                Catat setiap transaksi penjualan tunai agar omzet, kas masuk, pengurangan stok FEFO, dan laba kotor terhitung otomatis.
+              </p>
+              {canCreate && offerings.length > 0 && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<Plus size={14} aria-hidden />}
+                  label="Catat Penjualan"
+                  onClick={() => setShowAddSale(true)}
+                />
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="search"
                     placeholder="Cari item penjualan..."
+                    aria-label="Cari riwayat penjualan"
                     value={saleQuery}
                     onChange={(e) => { setSaleQuery(e.target.value); setSalePage(1); }}
-                    className="max-w-[200px] text-xs"
+                    className="max-w-[220px] text-xs"
                   />
                   <select
                     value={saleProduct}
@@ -1692,48 +2505,122 @@ export function PenjualanSubmenuView({
                       <option key={o.offering_id} value={o.name}>{o.name}</option>
                     ))}
                   </select>
-                  <select
-                    value={saleSort}
-                    onChange={(e) => { setSaleSort(e.target.value as typeof saleSort); setSalePage(1); }}
-                    className="text-xs !w-auto"
-                    aria-label="Urutkan penjualan"
-                  >
-                    <option value="newest">Terbaru</option>
-                    <option value="oldest">Terlama</option>
-                    <option value="highest">Omzet Tertinggi</option>
-                  </select>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full">
-                    <thead>
-                      <tr>
-                        <th>Waktu</th>
-                        <th>Rincian Item</th>
-                        <th className="text-right">Omzet</th>
-                        <th className="text-right">HPP</th>
-                        <th>Pajak</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {pagedSales.map((s) => (
-                      <tr key={s.sale_id}>
-                        <td className="tabular-nums text-xs">{formatDateTimeShort(s.occurred_at)}</td>
-                        <td className="text-xs">
-                          {s.lines?.map((l) => `${l.offering_name ?? l.offering_id} (${l.qty} ${l.unit ?? ""})`).join(", ") ||
-                            s.sale_id}
-                        </td>
-                        <td className="tabular-nums text-right font-semibold">{idr(s.total_revenue_idr)}</td>
-                        <td className="tabular-nums text-right">{idr(s.total_cogs_idr)}</td>
-                        <td><span className="status-pill neutral">Belum dinilai</span></td>
-                      </tr>
+                <select
+                  value={saleSort}
+                  onChange={(e) => { setSaleSort(e.target.value as typeof saleSort); setSalePage(1); }}
+                  className="text-xs !w-auto"
+                  aria-label="Urutkan penjualan"
+                >
+                  <option value="newest">Terbaru</option>
+                  <option value="oldest">Terlama</option>
+                  <option value="highest">Omzet Tertinggi</option>
+                </select>
+              </div>
+
+              <div className="ms-sheet overflow-x-auto">
+                <table className="ms-ledger">
+                  <thead>
+                    <tr>
+                      <th className="w-36">Waktu</th>
+                      <th>Rincian Item</th>
+                      <th className="num w-32">Omzet</th>
+                      <th className="num w-32">HPP</th>
+                      <th className="w-28">Pajak</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedSales.map((s) => {
+                      const isSel = s.sale_id === selectedSaleId;
+                      return (
+                        <tr
+                          key={s.sale_id}
+                          className={`cursor-pointer${isSel ? " is-inspected" : ""}`}
+                          onClick={() => setSelectedSaleId(isSel ? null : s.sale_id)}
+                        >
+                          <td className="tabular-nums text-xs text-[var(--text-muted)] whitespace-nowrap">
+                            {formatDateTimeShort(s.occurred_at)}
+                          </td>
+                          <td className="text-xs font-medium text-[var(--text-primary)]">
+                            {s.lines?.map((l) => `${l.offering_name ?? l.offering_id} (${l.qty} ${l.unit ?? ""})`).join(", ") ||
+                              s.sale_id}
+                          </td>
+                          <td className="num tabular-nums font-semibold whitespace-nowrap">
+                            {idr(s.total_revenue_idr)}
+                          </td>
+                          <td className="num tabular-nums whitespace-nowrap text-[var(--text-secondary)]">
+                            {idr(s.total_cogs_idr)}
+                          </td>
+                          <td><span className="status-pill neutral">Belum dinilai</span></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <PaginationBar page={salePage} totalItems={filteredSales.length} pageSize={salePageSize} onPageChange={setSalePage} />
+            </>
+          )}
+        </div>
+
+        {selectedSale && (
+          <>
+            <div className="ms-inspector-backdrop" onClick={() => setSelectedSaleId(null)} aria-hidden />
+            <aside className="ms-inspector" aria-label="Detail penjualan">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="m-0 text-sm font-bold text-[var(--text-primary)]">Detail Penjualan</h2>
+                  <p className="m-0 mt-0.5 text-xs text-[var(--text-muted)] tabular-nums">
+                    {formatDateTimeShort(selectedSale.occurred_at)}
+                  </p>
+                </div>
+                <button type="button" className="ms-row-more-btn" aria-label="Tutup detail penjualan" onClick={() => setSelectedSaleId(null)}>
+                  <X size={16} aria-hidden />
+                </button>
+              </div>
+              <div className="grid gap-2 text-xs border-t border-[var(--border)] pt-3">
+                <div className="flex justify-between py-1 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-muted)]">Total Omzet</span>
+                  <span className="font-bold tabular-nums">{idr(selectedSale.total_revenue_idr)}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-muted)]">Total HPP</span>
+                  <span className="font-semibold tabular-nums">{idr(selectedSale.total_cogs_idr)}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-muted)]">Laba Kotor</span>
+                  <span className="font-semibold tabular-nums">
+                    {selectedSale.total_cogs_idr !== null
+                      ? idr(selectedSale.total_revenue_idr - selectedSale.total_cogs_idr)
+                      : "Belum dinilai"}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-muted)]">Status Pajak</span>
+                  <span className="status-pill neutral">Belum dinilai</span>
+                </div>
+                {selectedSale.lines && selectedSale.lines.length > 0 && (
+                  <div className="grid gap-1.5 pt-1">
+                    <span className="text-[11px] font-semibold text-[var(--text-muted)]">Daftar Item</span>
+                    {selectedSale.lines.map((line, i) => (
+                      <div key={`${line.offering_id}-${i}`} className="p-2 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border)] flex justify-between gap-2">
+                        <span className="truncate font-medium">
+                          {line.offering_name ?? line.offering_id} ({line.qty} {line.unit ?? ""})
+                        </span>
+                        <span className="tabular-nums font-semibold shrink-0">{idr(line.revenue_idr)}</span>
+                      </div>
                     ))}
-                    </tbody>
-                  </table>
-                  <PaginationBar page={salePage} totalItems={filteredSales.length} pageSize={salePageSize} onPageChange={setSalePage} />
+                  </div>
+                )}
+                <div className="flex justify-between pt-1">
+                  <span className="text-[var(--text-muted)]">ID Transaksi</span>
+                  <code className="text-[11px]">{selectedSale.sale_id}</code>
                 </div>
-              </>
-            )}
-      </Panel>
+              </div>
+            </aside>
+          </>
+        )}
+      </div>
 
       {showAddSale && (
         <div
@@ -1757,6 +2644,7 @@ export function PenjualanSubmenuView({
               save={async (endpoint, body) => {
                 await save(endpoint, body);
                 setShowAddSale(false);
+                pushToast("Penjualan berhasil dicatat.", "success");
               }}
             />
           </div>
@@ -1791,24 +2679,56 @@ export function PersediaanFefoSubmenuView({
       ).length
     : 0;
   const movements = report?.drill_down.stock_movements ?? [];
+  const [invTab, setInvTab] = useState<"batches" | "movements">("batches");
   const [batchPage, setBatchPage] = useState(1);
   const batchPageSize = 10;
   const pagedBatches = batches.slice((batchPage - 1) * batchPageSize, batchPage * batchPageSize);
 
   return (
-    <div className="grid gap-5 min-w-0">
-      <div>
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="m-0">{tracksExpiry ? "Persediaan (FEFO)" : "Persediaan Stok"}</h1>
-          {profile?.has_raw_materials && <span className="status-pill info">Termasuk Bahan Baku</span>}
+    <div className="grid gap-4 min-w-0">
+      <header className="ms-header-band">
+        <div className="ms-header-inner">
+          <div className="ms-title-row">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="m-0">{tracksExpiry ? "Persediaan (FEFO)" : "Persediaan Stok"}</h1>
+                {profile?.has_raw_materials && <span className="status-pill info">Termasuk Bahan Baku</span>}
+              </div>
+              <p className="text-sm text-[var(--text-muted)] m-0 mt-1 flex flex-wrap items-center gap-1.5">
+                {tracksExpiry
+                  ? "Pemantauan batch fisik berdasarkan tanggal kedaluwarsa terdekat (FEFO) dan valuasi persediaan WA."
+                  : "Pemantauan jumlah stok batch masuk dan valuasi persediaan WA."}{" "}
+                <HelpTip term="Persediaan" />
+              </p>
+            </div>
+          </div>
+
+          <div className="ms-tabs-row">
+            <div className="ms-tabs" role="tablist" aria-label="Tampilan persediaan">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={invTab === "batches"}
+                className={`ms-tab${invTab === "batches" ? " active" : ""}`}
+                onClick={() => setInvTab("batches")}
+              >
+                <span>{tracksExpiry ? "Urutan Batch FEFO" : "Batch Persediaan"}</span>
+                <span className="ms-tab-count">{batches.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={invTab === "movements"}
+                className={`ms-tab${invTab === "movements" ? " active" : ""}`}
+                onClick={() => setInvTab("movements")}
+              >
+                <span>Mutasi Stok</span>
+                <span className="ms-tab-count">{movements.length}</span>
+              </button>
+            </div>
+          </div>
         </div>
-        <p className="text-sm text-[var(--text-muted)] m-0 mt-1 flex flex-wrap items-center gap-1.5">
-          {tracksExpiry
-            ? "Pemantauan batch fisik berdasarkan tanggal kedaluwarsa terdekat (FEFO) dan valuasi persediaan WA."
-            : "Pemantauan jumlah stok batch masuk dan valuasi persediaan WA."}{" "}
-          <HelpTip term="Persediaan" />
-        </p>
-      </div>
+      </header>
 
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="kpi-card">
@@ -1831,97 +2751,114 @@ export function PersediaanFefoSubmenuView({
         </div>
       </div>
 
-      <Panel title={tracksExpiry ? "Urutan Batch FEFO (Kedaluwarsa Terdekat)" : "Daftar Batch Persediaan"}>
-        {!batches.length ? (
-          <div className="state-box empty">
-            <p className="text-sm font-medium">Belum ada batch persediaan masuk.</p>
-            <p className="text-xs text-[var(--text-muted)]">Catat pembelian barang untuk membuat batch stok dan memantau tanggal kedaluwarsa.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr>
-                  <th>Produk</th>
-                  <th>Tgl Masuk</th>
-                  <th>Kedaluwarsa</th>
-                  <th>Status FEFO</th>
-                  <th className="text-right">Sisa / Awal</th>
-                  <th className="text-right">Nilai Batch</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pagedBatches.map((b) => {
-                  let pillClass = "neutral";
-                  let pillText = "Tanpa tanggal";
-                  if (b.expiry_status === "expired") {
-                    pillClass = "danger";
-                    pillText = "Kedaluwarsa";
-                  } else if (b.expiry_status === "expiring_soon") {
-                    pillClass = "warn";
-                    pillText = `H-${b.days_to_expiry} hari`;
-                  } else if (b.expiry_status === "ok") {
-                    pillClass = "ok";
-                    pillText = "Aman";
-                  }
-                  return (
-                    <tr key={b.batch_id}>
-                      <td className="font-medium">{b.offering_name}</td>
-                      <td className="text-xs tabular-nums">{b.occurred_at.slice(0, 10)}</td>
-                      <td className="text-xs tabular-nums">{b.expires_at ?? "—"}</td>
-                      <td><span className={`status-pill ${pillClass}`}>{pillText}</span></td>
-                      <td className="text-right tabular-nums">
-                        {b.qty_remaining} / {b.qty_initial} {b.unit}
-                      </td>
-                      <td className="text-right tabular-nums font-semibold">{idr(b.total_cost_idr)}</td>
+      {invTab === "batches" ? (
+        <div className="grid gap-2">
+          {!batches.length ? (
+            <div className="ms-sheet p-8 text-center grid gap-1.5 justify-items-center">
+              <p className="text-sm font-semibold m-0">Belum ada batch persediaan masuk.</p>
+              <p className="text-xs text-[var(--text-muted)] m-0">
+                Catat pembelian barang untuk membuat batch stok dan memantau tanggal kedaluwarsa.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="ms-sheet overflow-x-auto">
+                <table className="ms-ledger">
+                  <thead>
+                    <tr>
+                      <th>Produk</th>
+                      <th className="w-28">Tgl Masuk</th>
+                      <th className="w-28">Kedaluwarsa</th>
+                      <th className="w-36">Status FEFO</th>
+                      <th className="num w-32">Sisa / Awal</th>
+                      <th className="num w-32">Nilai Batch</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <PaginationBar page={batchPage} totalItems={batches.length} pageSize={batchPageSize} onPageChange={setBatchPage} />
-          </div>
-        )}
-      </Panel>
-
-      <Panel title="Mutasi Stok Periode Ini">
-        {loadingReport || reportError || !report ? (
-          <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
-        ) : !movements.length ? (
-          <p className="text-xs text-[var(--text-muted)]">Belum ada mutasi stok pada tanggal laporan ini.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
+                  </thead>
+                  <tbody>
+                    {pagedBatches.map((b) => {
+                      let pillClass = "neutral";
+                      let pillText = "Tanpa tanggal";
+                      let IconEl = Tag;
+                      if (b.expiry_status === "expired") {
+                        pillClass = "danger";
+                        pillText = "Kedaluwarsa";
+                        IconEl = ShieldAlert;
+                      } else if (b.expiry_status === "expiring_soon") {
+                        pillClass = "warn";
+                        pillText = `H-${b.days_to_expiry} hari`;
+                        IconEl = Clock;
+                      } else if (b.expiry_status === "ok") {
+                        pillClass = "ok";
+                        pillText = "Aman";
+                        IconEl = CheckCircle2;
+                      }
+                      return (
+                        <tr key={b.batch_id}>
+                          <td className="font-semibold text-[var(--text-primary)]">{b.offering_name}</td>
+                          <td className="text-xs tabular-nums text-[var(--text-muted)]">{b.occurred_at.slice(0, 10)}</td>
+                          <td className="text-xs tabular-nums text-[var(--text-muted)]">{b.expires_at ?? "—"}</td>
+                          <td>
+                            <span className={`status-pill ${pillClass} inline-flex items-center gap-1`}>
+                              <IconEl size={12} aria-hidden />
+                              <span>{pillText}</span>
+                            </span>
+                          </td>
+                          <td className="num tabular-nums">
+                            {b.qty_remaining} / {b.qty_initial} {b.unit}
+                          </td>
+                          <td className="num tabular-nums font-semibold">{idr(b.total_cost_idr)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <PaginationBar page={batchPage} totalItems={batches.length} pageSize={batchPageSize} onPageChange={setBatchPage} />
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="ms-sheet overflow-x-auto">
+          {loadingReport || reportError || !report ? (
+            <div className="p-4">
+              <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
+            </div>
+          ) : !movements.length ? (
+            <div className="p-8 text-center">
+              <p className="text-xs text-[var(--text-muted)] m-0">Belum ada mutasi stok pada tanggal laporan ini.</p>
+            </div>
+          ) : (
+            <table className="ms-ledger">
               <thead>
                 <tr>
-                  <th>Waktu</th>
+                  <th className="w-36">Waktu</th>
                   <th>Produk</th>
-                  <th>Jenis Mutasi</th>
-                  <th className="text-right">Perubahan Qty</th>
-                  <th className="text-right">Nilai Biaya</th>
+                  <th className="w-32">Jenis Mutasi</th>
+                  <th className="num w-32">Perubahan Qty</th>
+                  <th className="num w-32">Nilai Biaya</th>
                 </tr>
               </thead>
               <tbody>
                 {movements.map((m) => (
                   <tr key={m.movement_id}>
-                    <td className="text-xs tabular-nums">{formatDateTimeShort(m.occurred_at)}</td>
-                    <td>{m.offering_name ?? m.offering_id}</td>
+                    <td className="text-xs tabular-nums text-[var(--text-muted)]">{formatDateTimeShort(m.occurred_at)}</td>
+                    <td className="font-medium">{m.offering_name ?? m.offering_id}</td>
                     <td>
                       <span className={`status-pill ${m.movement_type === "purchase_in" ? "info" : "ok"}`}>
                         {m.movement_type === "purchase_in" ? "Stok Masuk" : "Stok Keluar"}
                       </span>
                     </td>
-                    <td className="text-right tabular-nums">
+                    <td className="num tabular-nums">
                       {m.movement_type === "purchase_in" ? `+${m.qty_delta}` : `-${m.qty_delta}`} {m.unit ?? ""}
                     </td>
-                    <td className="text-right tabular-nums">{idr(m.total_cost_idr)}</td>
+                    <td className="num tabular-nums font-semibold">{idr(m.total_cost_idr)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-        )}
-      </Panel>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1931,14 +2868,27 @@ export function KeuanganSubmenuView({
   loadingReport,
   reportError,
   onRetryReport,
+  rangeReport,
+  loadingRange,
+  rangeError,
+  onRetryRange,
+  rangeDays = 30,
+  onRangeDaysChange,
 }: {
   report?: DailyReport;
   loadingReport?: boolean;
   reportError?: string;
   onRetryReport?: () => void;
+  rangeReport?: RangeReport;
+  loadingRange?: boolean;
+  rangeError?: string;
+  onRetryRange?: () => void;
+  rangeDays?: number;
+  onRangeDaysChange?: (days: number) => void;
 }) {
   const cashRows = report?.drill_down.cash_movements ?? [];
   const audits = report?.drill_down.audit_events ?? [];
+  const [finTab, setFinTab] = useState<"ringkasan" | "ledger" | "laporan">("ringkasan");
   const [cashFilter, setCashFilter] = useState<"all" | "in" | "out">("all");
   const [cashQuery, setCashQuery] = useState("");
   const [cashSort, setCashSort] = useState<"newest" | "oldest" | "highest">("newest");
@@ -1962,25 +2912,79 @@ export function KeuanganSubmenuView({
     });
   const pagedCash = filteredCash.slice((cashPage - 1) * cashPageSize, cashPage * cashPageSize);
 
+  const periodOptions = [
+    { label: "Harian", days: 1 },
+    { label: "Mingguan", days: 7 },
+    { label: "Bulanan", days: 30 },
+    { label: "Tahunan", days: 365 },
+  ];
+
   return (
-    <div className="grid gap-5 min-w-0">
-      <div>
-        <h1 className="m-0">Keuangan &amp; Arus Kas</h1>
-        <p className="text-sm text-[var(--text-muted)] m-0 mt-1">
-          Rekonsiliasi terpisah antara Omzet, Laba Kotor, dan Arus Kas Bersih.{" "}
-          <HelpTip term="Arus kas" /> <HelpTip term="Laba" />
-        </p>
-      </div>
+    <div className="grid gap-4 min-w-0">
+      <header className="ms-header-band">
+        <div className="ms-header-inner">
+          <div className="ms-title-row">
+            <div>
+              <h1 className="m-0">Keuangan &amp; Laporan Usaha</h1>
+              <p className="text-sm text-[var(--text-muted)] m-0 mt-1 flex flex-wrap items-center gap-1.5">
+                <span>Rekonsiliasi terpisah antara Omzet, Laba Kotor, Buku Besar Kas, dan Tren Usaha.</span>
+                <HelpTip term="Arus kas" />
+                <HelpTip term="Laba" />
+              </p>
+            </div>
+            {onRangeDaysChange && finTab === "laporan" && (
+              <div className="ms-seg" role="group" aria-label="Rentang grafik laporan">
+                {periodOptions.map((opt) => (
+                  <button
+                    key={opt.days}
+                    type="button"
+                    aria-pressed={rangeDays === opt.days}
+                    className={`ms-seg-btn${rangeDays === opt.days ? " active" : ""}`}
+                    onClick={() => onRangeDaysChange(opt.days)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
-      <div className="bento-card bg-[var(--info-bg)] border-[var(--info-border)]">
-        <p className="text-xs text-[var(--info-text)] m-0 leading-relaxed">
-          <strong>Catatan Integritas Keuangan:</strong> Pembelian stok bernilai besar menghasilkan arus kas keluar negatif,
-          tetapi belum menjadi rugi sampai barang tersebut terjual. Status pajak pada laporan saat ini adalah{" "}
-          <strong>Belum dinilai</strong> ({report?.tax_reason ?? "Perhitungan pajak belum dikonfigurasi"}).
-        </p>
-      </div>
+          <div className="ms-tabs-row">
+            <div className="ms-tabs" role="tablist" aria-label="Bagian keuangan">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={finTab === "ringkasan"}
+                className={`ms-tab${finTab === "ringkasan" ? " active" : ""}`}
+                onClick={() => setFinTab("ringkasan")}
+              >
+                Ringkasan Keuangan
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={finTab === "ledger"}
+                className={`ms-tab${finTab === "ledger" ? " active" : ""}`}
+                onClick={() => setFinTab("ledger")}
+              >
+                <span>Buku Besar</span>
+                <span className="ms-tab-count">{cashRows.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={finTab === "laporan"}
+                className={`ms-tab${finTab === "laporan" ? " active" : ""}`}
+                onClick={() => setFinTab("laporan")}
+              >
+                Laporan Usaha
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
 
-      <div className="grid gap-4 sm:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="kpi-card">
           <span className="text-xs text-[var(--text-muted)]">Omzet <HelpTip term="Omzet" /></span>
           <span className="kpi-value tabular-nums">
@@ -2007,121 +3011,208 @@ export function KeuanganSubmenuView({
         </div>
       </div>
 
-      <Panel title="Buku Kas Operasional (Cash Movements)">
-        {!report ? (
-          <ReportStatusBox
-            loading={loadingReport}
-            error={reportError}
-            onRetry={onRetryReport}
-            unavailableMessage="Data buku kas belum tersedia karena laporan harian gagal dimuat."
-          />
-        ) : !cashRows.length ? (
-          <div className="state-box empty">
-            <p className="text-sm font-medium">Belum ada pergerakan kas pada tanggal ini.</p>
+      {finTab === "ringkasan" && (
+        <div className="grid gap-4">
+          <div className="bento-card bg-[var(--info-bg)] border-[var(--info-border)]">
+            <p className="text-xs text-[var(--info-text)] m-0 leading-relaxed">
+              <strong>Catatan Integritas Keuangan:</strong> Pembelian stok bernilai besar menghasilkan arus kas keluar negatif,
+              tetapi belum menjadi rugi sampai barang tersebut terjual. Status pajak saat ini adalah{" "}
+              <strong>Belum dinilai</strong> ({report?.tax_reason ?? "Perhitungan pajak belum dikonfigurasi"}).
+            </p>
           </div>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-2 mb-3">
-              <div className="segmented-toggle" role="tablist" aria-label="Filter arah kas">
-                {[
-                  ["all", "Semua"],
-                  ["in", "Kas Masuk"],
-                  ["out", "Kas Keluar"],
-                ].map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    role="tab"
-                    aria-selected={cashFilter === k}
-                    className={`seg-btn ${cashFilter === k ? "active" : ""}`}
-                    onClick={() => { setCashFilter(k as typeof cashFilter); setCashPage(1); }}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-              <input
-                type="search"
-                placeholder="Cari sumber/referensi..."
-                value={cashQuery}
-                onChange={(e) => { setCashQuery(e.target.value); setCashPage(1); }}
-                className="max-w-[200px] text-xs"
-              />
-              <select
-                value={cashSort}
-                onChange={(e) => { setCashSort(e.target.value as typeof cashSort); setCashPage(1); }}
-                className="text-xs !w-auto"
-                aria-label="Urutkan kas"
-              >
-                <option value="newest">Terbaru</option>
-                <option value="oldest">Terlama</option>
-                <option value="highest">Nominal Tertinggi</option>
-              </select>
+
+          <section className="ms-sheet p-5 grid gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="m-0 text-sm font-bold">Rekonsiliasi Harian {report ? `(${report.period.date})` : ""}</h2>
+              {onRetryReport && (
+                <button type="button" className="ms-row-action-link" onClick={onRetryReport}>
+                  Muat ulang
+                </button>
+              )}
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full">
+            {!report ? (
+              <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
+            ) : (
+              <div className="grid gap-1.5 text-xs max-w-2xl">
+                <div className="flex justify-between py-1.5 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-secondary)]">Pendapatan (Omzet)</span>
+                  <span className="font-semibold tabular-nums">{idr(report.revenue_idr)}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-secondary)]">Harga Pokok Penjualan (HPP)</span>
+                  <span className="font-semibold tabular-nums">{idr(report.cogs_idr)}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-[var(--border)]">
+                  <span className="font-bold text-[var(--text-primary)]">Laba Kotor</span>
+                  <span className="font-bold tabular-nums text-[var(--text-primary)]">{idr(report.gross_profit_idr)}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-secondary)]">Penerimaan Kas</span>
+                  <span className="font-semibold tabular-nums">{idr(report.cash_in_idr)}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-[var(--border)]">
+                  <span className="text-[var(--text-secondary)]">Pengeluaran Kas</span>
+                  <span className="font-semibold tabular-nums">{idr(report.cash_out_idr)}</span>
+                </div>
+                <div className="flex justify-between py-1.5">
+                  <span className="font-bold text-[var(--text-primary)]">Arus Kas Bersih</span>
+                  <span className="font-bold tabular-nums text-[var(--text-primary)]">{idr(report.net_cash_flow_idr)}</span>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {finTab === "ledger" && (
+        <div className="grid gap-4">
+          <div className="grid gap-3">
+            {!report ? (
+              <ReportStatusBox
+                loading={loadingReport}
+                error={reportError}
+                onRetry={onRetryReport}
+                unavailableMessage="Data buku besar belum tersedia karena laporan harian gagal dimuat."
+              />
+            ) : !cashRows.length ? (
+              <div className="ms-sheet p-8 text-center">
+                <p className="text-sm font-semibold m-0">Belum ada pergerakan kas pada tanggal ini.</p>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="ms-seg" role="tablist" aria-label="Filter arah kas">
+                      {[
+                        ["all", "Semua"],
+                        ["in", "Kas Masuk"],
+                        ["out", "Kas Keluar"],
+                      ].map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          role="tab"
+                          aria-selected={cashFilter === k}
+                          className={`ms-seg-btn${cashFilter === k ? " active" : ""}`}
+                          onClick={() => { setCashFilter(k as typeof cashFilter); setCashPage(1); }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="search"
+                      placeholder="Cari sumber/referensi..."
+                      aria-label="Cari pergerakan kas"
+                      value={cashQuery}
+                      onChange={(e) => { setCashQuery(e.target.value); setCashPage(1); }}
+                      className="max-w-[200px] text-xs"
+                    />
+                  </div>
+                  <select
+                    value={cashSort}
+                    onChange={(e) => { setCashSort(e.target.value as typeof cashSort); setCashPage(1); }}
+                    className="text-xs !w-auto"
+                    aria-label="Urutkan kas"
+                  >
+                    <option value="newest">Terbaru</option>
+                    <option value="oldest">Terlama</option>
+                    <option value="highest">Nominal Tertinggi</option>
+                  </select>
+                </div>
+
+                <div className="ms-sheet overflow-x-auto">
+                  <table className="ms-ledger">
+                    <thead>
+                      <tr>
+                        <th className="w-36">Waktu</th>
+                        <th className="w-28">Arah</th>
+                        <th>Sumber &amp; Referensi</th>
+                        <th className="num w-36">Nominal</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pagedCash.map((c) => (
+                        <tr key={c.cash_id}>
+                          <td className="text-xs tabular-nums text-[var(--text-muted)]">{formatDateTimeShort(c.occurred_at)}</td>
+                          <td>
+                            <span className={`status-pill ${c.direction === "in" ? "ok" : "warn"}`}>
+                              {c.direction === "in" ? "Kas Masuk" : "Kas Keluar"}
+                            </span>
+                          </td>
+                          <td className="text-xs">
+                            {c.reference_type === "sale" ? "Penjualan" : c.reference_type === "transaction_reversal" ? "Pembalikan transaksi" : "Pembelian"} · <code>{c.reference_id}</code>
+                          </td>
+                          <td className="num font-semibold tabular-nums">
+                            {c.direction === "in" ? "+" : "-"}
+                            {idr(c.amount_idr)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <PaginationBar page={cashPage} totalItems={filteredCash.length} pageSize={cashPageSize} onPageChange={setCashPage} />
+              </>
+            )}
+          </div>
+
+          <section className="ms-sheet overflow-x-auto">
+            <div className="px-4 py-3 border-b border-[var(--border)]">
+              <h2 className="m-0 text-sm font-bold">Jejak Audit Terbaru</h2>
+            </div>
+            {loadingReport || reportError || !report ? (
+              <div className="p-4">
+                <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
+              </div>
+            ) : !audits.length ? (
+              <p className="p-4 m-0 text-xs text-[var(--text-muted)]">Belum ada jejak audit pada tanggal laporan ini.</p>
+            ) : (
+              <table className="ms-ledger">
                 <thead>
                   <tr>
-                    <th>Waktu</th>
-                    <th>Arah</th>
-                    <th>Sumber</th>
-                    <th className="text-right">Nominal</th>
+                    <th>Aksi</th>
+                    <th>Entitas</th>
+                    <th className="w-36">Waktu</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedCash.map((c) => (
-                    <tr key={c.cash_id}>
-                      <td className="text-xs tabular-nums">{formatDateTimeShort(c.occurred_at)}</td>
-                      <td>
-                        <span className={`status-pill ${c.direction === "in" ? "ok" : "warn"}`}>
-                          {c.direction === "in" ? "Kas Masuk" : "Kas Keluar"}
-                        </span>
-                      </td>
-                      <td className="text-xs">
-                        {c.reference_type === "sale" ? "Penjualan" : "Pembelian"} · <code>{c.reference_id}</code>
-                      </td>
-                      <td className="text-right font-semibold tabular-nums">
-                        {c.direction === "in" ? "+" : "-"}
-                        {idr(c.amount_idr)}
+                  {audits.slice(0, 8).map((a, idx) => (
+                    <tr key={a.audit_id ?? idx}>
+                      <td className="text-xs font-medium">{a.action}</td>
+                      <td className="text-xs"><code>{a.entity_id}</code></td>
+                      <td className="text-xs tabular-nums text-[var(--text-muted)]">
+                        {a.created_at ? formatDateTimeShort(a.created_at) : "—"}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              <PaginationBar page={cashPage} totalItems={filteredCash.length} pageSize={cashPageSize} onPageChange={setCashPage} />
-            </div>
-          </>
-        )}
-      </Panel>
+            )}
+          </section>
+        </div>
+      )}
 
-      <Panel title="Jejak Audit Terbaru">
-        {loadingReport || reportError || !report ? (
-          <ReportStatusBox loading={loadingReport} error={reportError} onRetry={onRetryReport} />
-        ) : !audits.length ? (
-          <p className="text-xs text-[var(--text-muted)]">Belum ada jejak audit pada tanggal laporan ini.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr>
-                  <th>Aksi</th>
-                  <th>Entitas</th>
-                  <th>Waktu</th>
-                </tr>
-              </thead>
-              <tbody>
-                {audits.slice(0, 8).map((a, idx) => (
-                  <tr key={a.audit_id ?? idx}>
-                    <td className="text-xs font-medium">{a.action}</td>
-                    <td className="text-xs"><code>{a.entity_id}</code></td>
-                    <td className="text-xs tabular-nums">{a.created_at ? formatDateTimeShort(a.created_at) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {finTab === "laporan" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+          <div className="min-w-0 lg:h-[300px]">
+            <SalesTrendChart
+              series={rangeReport?.series ?? []}
+              loading={Boolean(loadingRange)}
+              error={rangeError ?? ""}
+              onRetry={onRetryRange ?? (() => onRetryReport?.())}
+            />
           </div>
-        )}
-      </Panel>
+          <div className="min-w-0 lg:h-[300px]">
+            <CashflowBarChart
+              series={rangeReport?.series ?? []}
+              loading={Boolean(loadingRange)}
+              error={rangeError ?? ""}
+              onRetry={onRetryRange ?? (() => onRetryReport?.())}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

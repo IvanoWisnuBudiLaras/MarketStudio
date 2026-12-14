@@ -89,6 +89,16 @@ CREATE TABLE IF NOT EXISTS offerings (
 
 CREATE INDEX IF NOT EXISTS idx_offerings_workspace
     ON offerings (workspace_id, created_at);
+CREATE TABLE IF NOT EXISTS offering_photos (
+    workspace_id TEXT NOT NULL,
+    offering_id TEXT NOT NULL,
+    original_data_url TEXT NOT NULL,
+    preview_data_url TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, offering_id),
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    FOREIGN KEY (offering_id) REFERENCES offerings(offering_id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS purchases (
     purchase_id TEXT PRIMARY KEY,
@@ -102,6 +112,9 @@ CREATE TABLE IF NOT EXISTS purchases (
     FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
     FOREIGN KEY (offering_id) REFERENCES offerings(offering_id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_purchases_ws_occurred
+    ON purchases (workspace_id, occurred_at);
 
 CREATE TABLE IF NOT EXISTS inventory_batches (
     batch_id TEXT PRIMARY KEY,
@@ -145,6 +158,9 @@ CREATE TABLE IF NOT EXISTS stock_movements (
     FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_stock_movements_ws_offering
+    ON stock_movements (workspace_id, offering_id, occurred_at);
+
 CREATE TABLE IF NOT EXISTS sales (
     sale_id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -159,6 +175,9 @@ CREATE TABLE IF NOT EXISTS sales (
     FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_sales_ws_occurred
+    ON sales (workspace_id, occurred_at);
+
 CREATE TABLE IF NOT EXISTS sale_lines (
     line_id TEXT PRIMARY KEY,
     sale_id TEXT NOT NULL,
@@ -172,6 +191,9 @@ CREATE TABLE IF NOT EXISTS sale_lines (
     FOREIGN KEY (sale_id) REFERENCES sales(sale_id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_sale_lines_ws_sale
+    ON sale_lines (workspace_id, sale_id);
+
 CREATE TABLE IF NOT EXISTS cash_movements (
     cash_id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -183,6 +205,21 @@ CREATE TABLE IF NOT EXISTS cash_movements (
     recorded_at TEXT NOT NULL,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_cash_movements_ws_occurred
+    ON cash_movements (workspace_id, occurred_at);
+
+CREATE TABLE IF NOT EXISTS transaction_reversals (
+    reversal_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    original_kind TEXT NOT NULL CHECK (original_kind IN ('sale', 'purchase')),
+    original_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    UNIQUE (workspace_id, original_kind, original_id)
+);
+CREATE INDEX IF NOT EXISTS idx_transaction_reversals_workspace_date ON transaction_reversals (workspace_id, occurred_at);
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     workspace_id TEXT NOT NULL,
@@ -201,6 +238,7 @@ CREATE TABLE IF NOT EXISTS creative_assets (
     title TEXT NOT NULL,
     mime_type TEXT NOT NULL,
     file_path TEXT NOT NULL,
+    photo_png BLOB,
     asset_source TEXT NOT NULL,
     asset_license TEXT NOT NULL,
     license_status TEXT NOT NULL CHECK (license_status IN ('verified', 'unverified', 'revoked')),
@@ -305,6 +343,12 @@ CREATE TABLE IF NOT EXISTS audit_events (
     created_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_audit_events_action
+    ON audit_events (action, entity_type, entity_id);
+
+CREATE INDEX IF NOT EXISTS idx_audit_events_created
+    ON audit_events (created_at);
+
 CREATE TABLE IF NOT EXISTS users (
     user_id TEXT PRIMARY KEY,
     full_name TEXT NOT NULL,
@@ -378,6 +422,107 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
 );
 
+CREATE TABLE IF NOT EXISTS ai_provider_configs (
+    service TEXT PRIMARY KEY CHECK (service IN ('message', 'generative', 'chat_fallback')),
+    provider TEXT NOT NULL DEFAULT 'openai_compatible',
+    base_url TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    api_key TEXT NOT NULL DEFAULT '',
+    timeout_seconds REAL NOT NULL DEFAULT 30.0,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    updated_by TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_capability_models (
+    capability TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_daily_usage (
+    workspace_id TEXT NOT NULL,
+    principal TEXT NOT NULL,
+    day TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('chat', 'image')),
+    reserved INTEGER NOT NULL DEFAULT 0 CHECK (reserved >= 0),
+    committed INTEGER NOT NULL DEFAULT 0 CHECK (committed >= 0),
+    tokens INTEGER NOT NULL DEFAULT 0 CHECK (tokens >= 0),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, principal, day, operation)
+);
+
+CREATE TABLE IF NOT EXISTS ai_quota_reservations (
+    reservation_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    principal TEXT NOT NULL,
+    day TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('chat', 'image')),
+    status TEXT NOT NULL CHECK (status IN ('reserved', 'committed', 'refunded')),
+    tokens INTEGER NOT NULL DEFAULT 0 CHECK (tokens >= 0),
+    created_at TEXT NOT NULL,
+    settled_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_quota_reservations_principal ON ai_quota_reservations (principal, day, operation);
+
+CREATE TABLE IF NOT EXISTS ai_quota_overrides (
+    principal TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('chat', 'image')),
+    daily_limit INTEGER NOT NULL CHECK (daily_limit > 0),
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (principal, operation)
+);
+
+CREATE TABLE IF NOT EXISTS poster_dispatches (
+    job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
+    workspace_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    reservation_id TEXT NOT NULL UNIQUE REFERENCES ai_quota_reservations(reservation_id),
+    UNIQUE (workspace_id, asset_id)
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    job_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'canceled')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts > 0),
+    available_at TEXT NOT NULL,
+    lease_owner TEXT,
+    lease_expires_at TEXT,
+    heartbeat_at TEXT,
+    progress INTEGER NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND 100),
+    progress_message TEXT NOT NULL DEFAULT '',
+    result_json TEXT,
+    error_json TEXT,
+    idempotency_key TEXT,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotency ON jobs (workspace_id, kind, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_jobs_claim ON jobs (status, available_at, created_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_workspace ON jobs (workspace_id, created_at);
+
+CREATE TABLE IF NOT EXISTS job_schedules (
+    name TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    interval_seconds INTEGER NOT NULL CHECK (interval_seconds > 0),
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    next_run_at TEXT NOT NULL,
+    last_run_at TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    lease_owner TEXT,
+    lease_expires_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS auth_rate_limits (
     key TEXT NOT NULL,
     attempt_count INTEGER NOT NULL DEFAULT 1,
@@ -393,10 +538,14 @@ CREATE TABLE IF NOT EXISTS v3_worksheets (
 );
 
 CREATE TABLE IF NOT EXISTS v3_workbooks (
-    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    workbook_id TEXT NOT NULL DEFAULT 'default',
+    display_name TEXT NOT NULL DEFAULT 'Data Usaha',
+    workbook_kind TEXT NOT NULL DEFAULT 'template' CHECK (workbook_kind IN ('template', 'custom')),
     workbook_json TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, workbook_id)
 );
 
 CREATE TABLE IF NOT EXISTS v3_workspace_profiles (
@@ -966,6 +1115,26 @@ def _init_sqlite_db(db_path: str) -> str:
             )
         if "admin_mfa_verified_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}:
             conn.execute("ALTER TABLE sessions ADD COLUMN admin_mfa_verified_at TEXT")
+        ai_config_schema = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ai_provider_configs'"
+        ).fetchone()["sql"]
+        if "'chat_fallback'" not in ai_config_schema:
+            conn.execute("ALTER TABLE ai_provider_configs RENAME TO ai_provider_configs_legacy")
+            conn.execute("""CREATE TABLE ai_provider_configs (
+    service TEXT PRIMARY KEY CHECK (service IN ('message', 'generative', 'chat_fallback')),
+    provider TEXT NOT NULL DEFAULT 'openai_compatible',
+    base_url TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    api_key TEXT NOT NULL DEFAULT '',
+    timeout_seconds REAL NOT NULL DEFAULT 30.0,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    updated_by TEXT,
+    updated_at TEXT NOT NULL
+)""")
+            conn.execute("INSERT INTO ai_provider_configs SELECT * FROM ai_provider_configs_legacy")
+            conn.execute("DROP TABLE ai_provider_configs_legacy")
+        if "photo_png" not in {row["name"] for row in conn.execute("PRAGMA table_info(creative_assets)")}:
+            conn.execute("ALTER TABLE creative_assets ADD COLUMN photo_png BLOB")
         if "archived_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(poster_drafts)")}:
             conn.execute("ALTER TABLE poster_drafts ADD COLUMN archived_at TEXT")
         offering_cols = {r["name"] for r in conn.execute("PRAGMA table_info(offerings)")}
@@ -983,7 +1152,14 @@ def _init_sqlite_db(db_path: str) -> str:
         if "demo_slug" not in ws_cols:
             conn.execute("ALTER TABLE workspaces ADD COLUMN demo_slug TEXT")
         rows = conn.execute(
-            "SELECT workspace_id, offering_id, movement_type, qty_delta, total_cost_idr FROM stock_movements"
+            """
+            SELECT m.workspace_id, m.offering_id, m.movement_type, m.qty_delta, m.total_cost_idr
+            FROM stock_movements m
+            WHERE NOT EXISTS (
+                SELECT 1 FROM inventory_pools p
+                WHERE p.workspace_id = m.workspace_id AND p.offering_id = m.offering_id
+            )
+            """
         ).fetchall()
         pools: dict[tuple[str, str], list[Any]] = {}
         for r in rows:

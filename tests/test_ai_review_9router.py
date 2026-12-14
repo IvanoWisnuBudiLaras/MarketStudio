@@ -13,8 +13,6 @@ from pathlib import Path
 from unittest import mock
 
 from app.ai_review import (
-    DEFAULT_9ROUTER_MODEL,
-    DEFAULT_9ROUTER_URL,
     call_9router_json,
     execute_ai_review,
     get_ai_provider_config_status,
@@ -229,6 +227,7 @@ class NineRouterContractTest(unittest.TestCase):
         cls.server.server_close()
 
     def setUp(self) -> None:
+        self.enterContext(mock.patch.dict(os.environ, {"MARKETSTUDIO_9ROUTER_MODEL": "fixture/review-model"}))
         _Mock9RouterHandler.mode = "valid"
         _Mock9RouterHandler.received_requests.clear()
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -426,7 +425,7 @@ class NineRouterContractTest(unittest.TestCase):
 
     def test_explicit_provider_url_cannot_bypass_loopback_validation(self) -> None:
         with mock.patch.dict(os.environ, {"MARKETSTUDIO_PUBLIC_MODE": "0", "MARKETSTUDIO_ENV": "test"}):
-            with mock.patch("urllib.request.build_opener") as opener:
+            with mock.patch("app.ai_review.egress.urllib.request.build_opener") as opener:
                 for target in ("http://192.168.1.1/path", "file:///etc/passwd", "http://127.0.0.1@evil.test/"):
                     self.assertEqual(call_9router_json("test", "model", url=target), (None, "provider_error"))
                 opener.assert_not_called()

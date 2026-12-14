@@ -29,7 +29,7 @@ TABLES = (
     "sales", "sale_lines", "stock_movements", "cash_movements", "idempotency_keys",
     "pricing_decisions", "audit_events", "v3_pending_business_names",
     "v3_workspace_profiles", "v3_worksheets", "v3_workbooks", "v3_batch_expiry",
-    "creative_assets", "creative_image_attempts", "poster_drafts", "catalog_versions",
+    "creative_assets", "creative_image_attempts", "poster_drafts", "catalog_versions", "transaction_reversals",
 )
 LOCAL_ONLY = {"local_migration_markers", "sessions"}
 ISOLATED_DATABASES = {"marketstudio_sqlite_transfer_test", "marketstudio_sqlite_fixture_test"}

@@ -5,9 +5,12 @@ import math
 import logging
 import os
 import queue
+import re
 import threading
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+from heapq import nlargest
+from itertools import chain
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -17,11 +20,12 @@ from zoneinfo import ZoneInfo
 
 import anyio
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException
 
+from app.ai_config import maybe_refresh_ai_config_cache
 from app.ai_review import is_public_mode
 from app.chat_9router import (
     chat_9router_completion,
@@ -33,17 +37,22 @@ from app.db import init_db, is_postgres_dsn, is_private_or_local_pg_host
 from app.domain import DomainError, is_transaction_write_permitted
 from app.image_9router import generate_9router_image, list_image_models
 from app.mailer import SmtpConfig, resolve_registration_mode, resolve_smtp_config
-from app import private_demo
+from app import jobs, private_demo
 from app.policies import business_feature_relevance
 from app.service import BaselineService, SYNTHETIC_PRINCIPALS
 from app.workbook import (
     LINKED_SHEET_DEFS, MAX_CELL_TEXT_LEN, MAX_COLUMNS, MAX_CUSTOM_SHEETS, MAX_ROWS,
-    ensure_workbook_table, register_workbook_routes, valid_xlsx_sheet_name, validate_xlsx_formula, xlsx_text,
+    ensure_workbook_table, parse_xlsx_workbook, register_workbook_routes, valid_xlsx_sheet_name, validate_xlsx_formula, xlsx_text,
 )
 
 
 class Item(BaseModel):
     item: dict[str, Any]
+    request_id: str
+
+
+class OptionalItem(BaseModel):
+    item: dict[str, Any] | None
     request_id: str
 
 
@@ -282,6 +291,7 @@ async def lifespan(app: FastAPI):
     try:
         async with anyio.create_task_group() as workers:
             if backend == "postgres":
+                service.open_postgres_pool()
                 await anyio.to_thread.run_sync(private_demo.purge_connection_metadata, service)
                 workers.start_soon(purge_demo_metadata)
             try:
@@ -660,6 +670,8 @@ def auth_logout(request: Request):
 def admin_actor(request: Request, principal: str = Depends(actor)) -> str:
     if _is_production(request):
         request.app.state.service.require_admin_mfa(_extract_token(request)[0], principal)
+    else:
+        _assert_super_admin(request.app.state.service, principal)
     return principal
 
 
@@ -674,7 +686,7 @@ def admin_system_health(request: Request, principal: str = Depends(admin_actor))
     item["public_ai"] = "disabled" if is_public_mode() or _is_production(request) else "not_public"
     item["registration_mode"] = (
         getattr(request.app.state, "registration_mode", "open")
-        if request.app.state.service.runtime_setting("registration") else "closed"
+        if item.pop("registration_enabled") else "closed"
     )
     from app.admin_auth import admin_totp_secret
 
@@ -703,6 +715,113 @@ def admin_update_runtime_settings(request: Request, principal: str = Depends(adm
     if not _is_production(request):
         service.require_admin_mfa(_extract_token(request)[0], principal)
     return reply(request, 200, item=service.update_runtime_setting(principal, data, request.state.request_id))
+
+
+@app.get("/v1/admin/ai-quota", response_model=Item)
+def admin_get_ai_quota(request: Request, principal: str = Depends(admin_actor), target: str | None = None):
+    return reply(request, 200, item=request.app.state.service.get_ai_quota_admin(principal, target))
+
+@app.put("/v1/admin/ai-quota", response_model=Item)
+def admin_put_ai_quota(request: Request, principal: str = Depends(admin_actor), data: dict = Depends(payload)):
+    service = request.app.state.service
+    if not _is_production(request):
+        service.require_admin_mfa(_extract_token(request)[0], principal)
+    return reply(request, 200, item=service.update_ai_quota_override(principal, data, request.state.request_id))
+
+@app.get("/v1/admin/ai-config", response_model=Item)
+def admin_get_ai_config(request: Request, principal: str = Depends(admin_actor)):
+    from app.ai_config import get_admin_ai_configs
+    return reply(request, 200, item=get_admin_ai_configs(request.app.state.service))
+
+
+@app.put("/v1/admin/ai-config", response_model=Item)
+def admin_put_ai_config(request: Request, principal: str = Depends(admin_actor), data: dict = Depends(payload)):
+    from app.ai_config import save_admin_ai_config
+
+    # admin_actor already enforces MFA for admin sessions in production.
+    return reply(request, 200, item=save_admin_ai_config(
+        request.app.state.service, principal, data, request.state.request_id,
+        mfa_verified=True,
+    ))
+
+
+@app.post("/v1/admin/ai-config/test", response_model=Item)
+def admin_test_ai_config(request: Request, principal: str = Depends(admin_actor), data: dict = Depends(payload)):
+    from app.ai_config import test_ai_config_connection
+    return reply(request, 200, item=test_ai_config_connection(request.app.state.service, str(data.get("service") or "")))
+
+
+@app.get("/v1/admin/ai-capabilities", response_model=Item)
+def admin_get_ai_capabilities(request: Request, principal: str = Depends(admin_actor)):
+    from app.ai_config import get_admin_capability_models
+    maybe_refresh_ai_config_cache(request.app.state.service)
+    return reply(request, 200, item=get_admin_capability_models())
+
+
+@app.put("/v1/admin/ai-capabilities", response_model=Item)
+def admin_put_ai_capability(request: Request, principal: str = Depends(admin_actor), data: dict = Depends(payload)):
+    from app.ai_config import save_capability_model
+    return reply(request, 200, item=save_capability_model(
+        request.app.state.service, principal, data, request.state.request_id,
+    ))
+
+
+def _assert_super_admin(service: BaselineService, principal: str) -> None:
+    with service._tx() as conn:
+        service._assert_super_admin_tx(conn, principal)
+
+
+@app.get("/v1/admin/jobs", response_model=Item)
+def admin_list_jobs(request: Request, principal: str = Depends(admin_actor), status: str = "",
+                    kind: str = "", workspace_id: str = "", limit: int = 50, offset: int = 0):
+    service = request.app.state.service
+    _assert_super_admin(service, principal)
+    rows = service.list_jobs(
+        workspace_id=workspace_id or None, status=status or None, kind=kind or None,
+        limit=limit, offset=offset,
+    )
+    return reply(request, 200, item={"items": [_job_summary(row) for row in rows]})
+
+
+@app.post("/v1/admin/jobs/{job_id}/retry", response_model=Item)
+def admin_retry_job(request: Request, job_id: str, principal: str = Depends(admin_actor)):
+    service = request.app.state.service
+    _assert_super_admin(service, principal)
+    return reply(request, 200, item=_job_summary(service.retry_job(job_id)))
+
+
+@app.post("/v1/admin/jobs/{job_id}/cancel", response_model=Item)
+def admin_cancel_job(request: Request, job_id: str, principal: str = Depends(admin_actor)):
+    service = request.app.state.service
+    _assert_super_admin(service, principal)
+    return reply(request, 200, item=_job_summary(service.cancel_job(job_id)))
+
+
+@app.post("/v1/admin/backup", response_model=Item)
+def admin_trigger_backup(request: Request, principal: str = Depends(admin_actor)):
+    service = request.app.state.service
+    _assert_super_admin(service, principal)
+    if not _is_production(request):
+        service.require_admin_mfa(_extract_token(request)[0], principal)
+    job = service.enqueue_job("backup.create", payload={}, created_by=principal)
+    return reply(request, 200, item=_job_summary(job))
+
+
+@app.get("/v1/admin/job-schedules", response_model=Items)
+def admin_job_schedules(request: Request, principal: str = Depends(admin_actor)):
+    service = request.app.state.service
+    _assert_super_admin(service, principal)
+    return reply(request, 200, items=service.list_job_schedules(principal))
+
+
+@app.put("/v1/admin/job-schedules/{name}", response_model=Item)
+def admin_update_job_schedule(request: Request, name: str, principal: str = Depends(admin_actor), data: dict = Depends(payload)):
+    service = request.app.state.service
+    _assert_super_admin(service, principal)
+    enabled = data.get("enabled")
+    if not isinstance(enabled, bool):
+        raise DomainError(422, "invalid_schedule", "Field enabled wajib boolean.")
+    return reply(request, 200, item=service.set_job_schedule_enabled(principal, name, enabled))
 
 
 @app.get("/v1/admin/users", response_model=Item)
@@ -1029,6 +1148,15 @@ def create_sale(request: Request, workspace_id: str, principal: str = Depends(ac
     return write(request, "create_sale", workspace_id, principal, data)
 
 
+@app.post("/v1/workspaces/{workspace_id}/transactions/{kind}/{transaction_id}/reverse", response_model=Item, status_code=201)
+def reverse_transaction(request: Request, workspace_id: str, kind: str, transaction_id: str,
+                        principal: str = Depends(actor), data: dict = Depends(payload)):
+    status, item = request.app.state.service.reverse_transaction(
+        workspace_id, principal, kind, transaction_id, data.get("reason"), request.headers.get("idempotency-key"),
+    )
+    return reply(request, status, item=item)
+
+
 @app.post("/v1/workspaces/{workspace_id}/offerings/{offering_id}/pricing", response_model=Item, status_code=200)
 def save_offering_pricing(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     _require_write_role(request.app.state.service, workspace_id, principal)
@@ -1062,6 +1190,27 @@ def unarchive_offering(request: Request, workspace_id: str, offering_id: str, pr
     result = request.app.state.service.unarchive_offering(workspace_id, offering_id, principal, actor=principal, reason=data.get("reason"))
     return reply(request, 200, item=result)
 
+
+@app.get("/v1/workspaces/{workspace_id}/offerings/photos", response_model=Items)
+def offering_photos(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    return reply(request, 200, items=request.app.state.service.list_offering_photos(workspace_id, principal))
+
+@app.get("/v1/workspaces/{workspace_id}/offerings/{offering_id}/photo", response_model=Item)
+def offering_photo(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+    return reply(request, 200, item=request.app.state.service.get_offering_photo(workspace_id, offering_id, principal))
+
+@app.put("/v1/workspaces/{workspace_id}/offerings/{offering_id}/photo", response_model=Item, status_code=200,
+         openapi_extra=body_schema("original_data_url", "preview_data_url"))
+def save_offering_photo(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
+    result = request.app.state.service.set_offering_photo(workspace_id, offering_id, principal, data, actor=principal)
+    return reply(request, 200, item=result)
+
+@app.delete("/v1/workspaces/{workspace_id}/offerings/{offering_id}/photo", response_model=Item)
+def remove_offering_photo(request: Request, workspace_id: str, offering_id: str, principal: str = Depends(actor)):
+    _require_write_role(request.app.state.service, workspace_id, principal)
+    result = request.app.state.service.delete_offering_photo(workspace_id, offering_id, principal, actor=principal)
+    return reply(request, 200, item=result)
 
 @app.get("/v1/workspaces/{workspace_id}/inventory/batches", response_model=Items)
 def inventory_batches(request: Request, workspace_id: str, principal: str = Depends(actor)):
@@ -1152,6 +1301,8 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
         end_d = None
 
     with service._tx() as conn:
+        if conn.dialect == "postgres":
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         for capability in ("finance.read", "inventory.read", "products.read"):
             service._assert_workspace_capability_tx(conn, workspace_id, principal, capability)
         ws_row = conn.execute("SELECT timezone FROM workspaces WHERE workspace_id = ?", (workspace_id,)).fetchone()
@@ -1166,7 +1317,8 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
 
         sales_rows = conn.execute(
             """
-            SELECT * FROM sales
+            SELECT sale_id, occurred_at, total_revenue_idr, total_cogs_idr, cogs_status
+            FROM sales
             WHERE workspace_id = ? AND occurred_at >= ? AND occurred_at < ?
             ORDER BY occurred_at ASC
             """,
@@ -1174,7 +1326,8 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
         ).fetchall()
         line_rows = conn.execute(
             """
-            SELECT l.*, s.occurred_at AS sale_occurred_at, o.name AS offering_name, o.unit AS unit
+            SELECT l.sale_id, l.offering_id, l.qty, l.revenue_idr, l.cogs_idr, l.cost_status,
+                   s.occurred_at AS sale_occurred_at, o.name AS offering_name, o.unit
             FROM sale_lines l
             JOIN sales s ON s.sale_id = l.sale_id
             LEFT JOIN offerings o ON o.offering_id = l.offering_id
@@ -1185,7 +1338,8 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
         ).fetchall()
         purchase_rows = conn.execute(
             """
-            SELECT p.*, o.name AS offering_name, o.unit AS unit
+            SELECT p.purchase_id, p.occurred_at, p.offering_id, p.qty, p.total_cost_idr,
+                   o.name AS offering_name, o.unit
             FROM purchases p
             LEFT JOIN offerings o ON o.offering_id = p.offering_id
             WHERE p.workspace_id = ? AND p.occurred_at >= ? AND p.occurred_at < ?
@@ -1193,14 +1347,48 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
             """,
             (workspace_id, start_utc, end_utc),
         ).fetchall()
-        cash_rows = conn.execute(
-            """
-            SELECT * FROM cash_movements
-            WHERE workspace_id = ? AND occurred_at >= ? AND occurred_at < ?
-            ORDER BY occurred_at ASC
-            """,
+        reversal_lines = conn.execute(
+            """SELECT r.occurred_at, l.offering_id, l.qty, l.revenue_idr, l.cogs_idr, l.cost_status,
+                      o.name AS offering_name, o.unit
+               FROM transaction_reversals r JOIN sale_lines l
+                 ON l.workspace_id = r.workspace_id AND l.sale_id = r.original_id
+               LEFT JOIN offerings o ON o.workspace_id = l.workspace_id AND o.offering_id = l.offering_id
+               WHERE r.workspace_id = ? AND r.original_kind = 'sale' AND r.occurred_at >= ? AND r.occurred_at < ?""",
             (workspace_id, start_utc, end_utc),
         ).fetchall()
+        cash_totals = []
+        cash_rows = []
+        cash_boundaries = []
+        if conn.dialect == "postgres":
+            for offset in range(days + 1):
+                midnight = start_local + timedelta(days=offset)
+                # A repeated or skipped midnight cannot define an entire local day.
+                if midnight.utcoffset() != midnight.replace(fold=1).utcoffset():
+                    cash_boundaries.clear()
+                    break
+                cash_boundaries.append(midnight.astimezone(timezone.utc))
+
+        if cash_boundaries:
+            cash_boundaries.pop()
+            cash_totals = conn.execute(
+                """
+                SELECT width_bucket(occurred_at, ?::timestamptz[]) AS day_bucket,
+                       SUM(amount_idr) FILTER (WHERE direction = 'in') AS cash_in,
+                       SUM(amount_idr) FILTER (WHERE direction = 'out') AS cash_out
+                FROM cash_movements
+                WHERE workspace_id = ? AND occurred_at >= ? AND occurred_at < ?
+                GROUP BY 1
+                """,
+                (cash_boundaries, workspace_id, start_utc, end_utc),
+            ).fetchall()
+        else:
+            cash_rows = conn.execute(
+                """
+                SELECT occurred_at, direction, amount_idr FROM cash_movements
+                WHERE workspace_id = ? AND occurred_at >= ? AND occurred_at < ?
+                """,
+                (workspace_id, start_utc, end_utc),
+            ).fetchall()
 
     def local_day(ts: str) -> str:
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(ws_tz).date().isoformat()
@@ -1219,39 +1407,44 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
             "purchases_count": 0,
         }
 
-    lines_by_sale: dict[str, list[dict[str, Any]]] = {}
+    recent_rows = nlargest(
+        10,
+        chain((("sale", row) for row in sales_rows), (("purchase", row) for row in purchase_rows)),
+        key=lambda entry: entry[1]["occurred_at"],
+    )
+    lines_by_sale: dict[str, list[str]] = {row["sale_id"]: [] for kind, row in recent_rows if kind == "sale"}
     top_map: dict[str, dict[str, Any]] = {}
-    for lr in line_rows:
-        ld = dict(lr)
-        lines_by_sale.setdefault(ld["sale_id"], []).append(ld)
-        oid = ld["offering_id"]
+    for line in line_rows:
+        oid = line["offering_id"]
+        name = line["offering_name"] or oid
+        unit = line["unit"]
         if oid not in top_map:
             top_map[oid] = {
                 "offering_id": oid,
-                "name": ld.get("offering_name") or oid,
-                "unit": ld.get("unit") or "pcs",
+                "name": name,
+                "unit": unit or "pcs",
                 "qty_sold": 0.0,
                 "revenue_idr": 0,
             }
-        top_map[oid]["qty_sold"] += float(ld.get("qty") or 0)
-        top_map[oid]["revenue_idr"] += int(ld.get("revenue_idr") or 0)
+        revenue = int(line["revenue_idr"] or 0)
+        top_map[oid]["qty_sold"] += float(line["qty"] or 0)
+        top_map[oid]["revenue_idr"] += revenue
 
-    recent_tx: list[dict[str, Any]] = []
-    if offering_id_param:
-        for lr in line_rows:
-            ld = dict(lr)
-            if ld["offering_id"] != offering_id_param:
-                continue
-            d = local_day(ld["sale_occurred_at"])
-            if d in buckets:
-                b = buckets[d]
-                b["revenue_idr"] += int(ld.get("revenue_idr") or 0)
-                b["sales_count"] += 1
-                if ld.get("cost_status") == "open":
-                    b["has_open_cogs"] = True
+        descriptions = lines_by_sale.get(line["sale_id"])
+        if descriptions is not None:
+            descriptions.append(f"{name} ({line['qty']} {unit or ''})".strip())
+
+        if oid == offering_id_param:
+            bucket = buckets.get(local_day(line["sale_occurred_at"]))
+            if bucket is not None:
+                bucket["revenue_idr"] += revenue
+                bucket["sales_count"] += 1
+                if line["cost_status"] == "open":
+                    bucket["has_open_cogs"] = True
                 else:
-                    b["cogs_sum"] += int(ld.get("cogs_idr") or 0)
-    else:
+                    bucket["cogs_sum"] += int(line["cogs_idr"] or 0)
+
+    if not offering_id_param:
         for s in sales_rows:
             d = local_day(s["occurred_at"])
             if d in buckets:
@@ -1263,31 +1456,46 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
                 else:
                     b["cogs_sum"] += int(s["total_cogs_idr"] or 0)
 
-    for s in sales_rows:
-        s_lines = lines_by_sale.get(s["sale_id"], [])
-        lines_desc = ", ".join(
-            f"{ln.get('offering_name') or ln.get('offering_id')} ({ln.get('qty')} {ln.get('unit') or ''})".strip()
-            for ln in s_lines
-        )
-        recent_tx.append({
-            "id": s["sale_id"],
-            "kind": "sale",
-            "occurred_at": s["occurred_at"],
-            "description": lines_desc or "Penjualan",
-            "amount_idr": s["total_revenue_idr"],
-        })
-
-    for p in purchase_rows:
-        d = local_day(p["occurred_at"])
+    for purchase in purchase_rows:
+        d = local_day(purchase["occurred_at"])
         if d in buckets:
             buckets[d]["purchases_count"] += 1
+
+    for line in reversal_lines:
+        oid = line["offering_id"]
+        entry = top_map.setdefault(oid, {"offering_id": oid, "name": line["offering_name"] or oid,
+                                        "unit": line["unit"] or "pcs", "qty_sold": 0.0, "revenue_idr": 0})
+        entry["qty_sold"] -= float(line["qty"])
+        entry["revenue_idr"] -= line["revenue_idr"]
+        if not offering_id_param or oid == offering_id_param:
+            bucket = buckets.get(local_day(line["occurred_at"]))
+            if bucket is not None:
+                bucket["revenue_idr"] -= line["revenue_idr"]
+                bucket["has_open_cogs"] |= line["cost_status"] == "open"
+                bucket["cogs_sum"] -= line["cogs_idr"] or 0
+
+    recent_tx = []
+    for kind, row in recent_rows:
+        if kind == "sale":
+            transaction_id = row["sale_id"]
+            description = ", ".join(lines_by_sale[transaction_id]) or "Penjualan"
+            amount = row["total_revenue_idr"]
+        else:
+            transaction_id = row["purchase_id"]
+            description = f"{row['offering_name'] or row['offering_id']} ({row['qty']} {row['unit'] or ''})".strip()
+            amount = row["total_cost_idr"]
         recent_tx.append({
-            "id": p["purchase_id"],
-            "kind": "purchase",
-            "occurred_at": p["occurred_at"],
-            "description": f"{p['offering_name'] or p['offering_id']} ({p['qty']} {p['unit'] or ''})".strip(),
-            "amount_idr": p["total_cost_idr"],
+            "id": transaction_id,
+            "kind": kind,
+            "occurred_at": row["occurred_at"],
+            "description": description,
+            "amount_idr": amount,
         })
+
+    for total in cash_totals:
+        d = (start_d + timedelta(days=total["day_bucket"] - 1)).isoformat()
+        buckets[d]["cash_in_idr"] = int(total["cash_in"] or 0)
+        buckets[d]["cash_out_idr"] = int(total["cash_out"] or 0)
 
     for c in cash_rows:
         d = local_day(c["occurred_at"])
@@ -1313,14 +1521,13 @@ def range_report(request: Request, workspace_id: str, principal: str = Depends(a
             "purchases_count": b["purchases_count"],
         })
 
-    top_offerings = sorted(top_map.values(), key=lambda x: x["revenue_idr"], reverse=True)[:5]
-    recent_tx.sort(key=lambda x: x["occurred_at"], reverse=True)
+    top_offerings = nlargest(5, top_map.values(), key=lambda item: item["revenue_idr"])
     return reply(request, 200, item={
         "end_date": end_d.isoformat(),
         "days": days,
         "series": daily_points,
         "top_offerings": top_offerings,
-        "recent_transactions": recent_tx[:10],
+        "recent_transactions": recent_tx,
     })
 
 
@@ -1427,6 +1634,7 @@ def _require_ai_access(
 
 @app.post("/v1/workspaces/{workspace_id}/creative-drafts/caption", response_model=Item, status_code=201)
 def create_caption_draft(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    maybe_refresh_ai_config_cache(request.app.state.service)
     private = False
     if data.get("mode", "ai") != "manual":
         private = _require_ai_access(request, principal, workspace_id, "creative.generate", "caption")
@@ -1449,6 +1657,16 @@ def preview_creative_draft(request: Request, workspace_id: str, draft_id: str, p
 @app.put("/v1/workspaces/{workspace_id}/creative-drafts/{draft_id}", response_model=Item)
 def update_creative_draft(request: Request, workspace_id: str, draft_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     return reply(request, 200, item=request.app.state.service.update_poster_draft(workspace_id, draft_id, principal, data))
+
+
+@app.post("/v1/workspaces/{workspace_id}/creative-drafts/{draft_id}/export", response_class=Response)
+def export_creative_draft(request: Request, workspace_id: str, draft_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    result = request.app.state.service.export_poster_draft(workspace_id, draft_id, principal, data)
+    return Response(
+        result["content_bytes"], media_type=result["content_type"],
+        headers={"Content-Disposition": f'attachment; filename="{result["filename"]}"',
+                 "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @app.post("/v1/workspaces/{workspace_id}/creative-drafts/{draft_id}/{action}", response_model=Item)
@@ -1486,6 +1704,7 @@ def unpublish_catalog(request: Request, workspace_id: str, principal: str = Depe
 @app.post("/v1/workspaces/{workspace_id}/reports/daily/ai-review", response_model=Item, status_code=200,
           openapi_extra=body_schema("date", "stub_mode", "timeout_seconds"))
 def daily_ai_review(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    maybe_refresh_ai_config_cache(request.app.state.service)
     private = _require_ai_access(request, principal, workspace_id, "ai.review", "review")
     result = request.app.state.service.run_daily_ai_review(
         workspace_id, actor_id=principal, payload=data, private_access=private,
@@ -1497,6 +1716,7 @@ def daily_ai_review(request: Request, workspace_id: str, principal: str = Depend
 
 @app.get("/v1/workspaces/{workspace_id}/ai-review/config", response_model=Item)
 def ai_review_config(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    maybe_refresh_ai_config_cache(request.app.state.service)
     private = _require_ai_access(request, principal, workspace_id, "ai.review")
     result = request.app.state.service.get_ai_review_config(
         workspace_id, actor_id=principal, private_access=private,
@@ -1507,6 +1727,7 @@ def ai_review_config(request: Request, workspace_id: str, principal: str = Depen
 @app.get("/v1/models/image")
 def image_models(request: Request, principal: str = Depends(actor), workspace_id: str | None = None):
     private = _require_ai_access(request, principal, workspace_id, "creative.generate")
+    maybe_refresh_ai_config_cache(request.app.state.service)
     return reply(request, 200, **list_image_models(private_access=private))
 
 
@@ -1523,23 +1744,165 @@ def generate_workspace_image(
     data: dict = Depends(payload),
 ):
     private = _require_ai_access(request, principal, workspace_id, "creative.generate", "image")
+    maybe_refresh_ai_config_cache(request.app.state.service)
     _require_write_role(request.app.state.service, workspace_id, principal)
     request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.read")
     request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.write")
     request.app.state.service.require_workspace_capability(workspace_id, principal, "creative.generate")
-    result = generate_9router_image(data, private_access=private)
+    service = request.app.state.service
+    quota_reservation = service.reserve_ai_quota(workspace_id, principal, "image")
+    try:
+        result = generate_9router_image(data, private_access=private)
+    except BaseException:
+        service.settle_ai_quota(quota_reservation, "refunded")
+        raise
+    service.settle_ai_quota(quota_reservation, "committed")
     if private:
         _record_ai_outcome(request, "completed", result.get("model"))
     return reply(request, 200, item=result)
+
+
+def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
+    keys = ("job_id", "kind", "status", "progress", "progress_message", "attempts", "max_attempts",
+            "result", "error", "created_at", "updated_at")
+    return {key: job.get(key) for key in keys}
+
+
+def _assert_workspace_member(service: BaselineService, workspace_id: str, principal: str) -> None:
+    with service._tx() as conn:
+        service._assert_workspace_access(conn, workspace_id, principal)
+
+
+@app.get("/v1/workspaces/{workspace_id}/jobs/{job_id}", response_model=Item)
+def workspace_job_status(request: Request, workspace_id: str, job_id: str, principal: str = Depends(actor)):
+    service = request.app.state.service
+    _assert_workspace_member(service, workspace_id, principal)
+    job = service.get_job(job_id)
+    if job.get("workspace_id") != workspace_id:
+        raise DomainError(404, "job_not_found", "Pekerjaan tidak ditemukan pada workspace ini.")
+    return reply(request, 200, item=_job_summary(job))
+
+
+@app.get("/v1/workspaces/{workspace_id}/offerings/import-jobs/active", response_model=OptionalItem)
+def active_catalog_import(request: Request, workspace_id: str, principal: str = Depends(actor)):
+    job = request.app.state.service.active_catalog_import(workspace_id, principal)
+    return reply(request, 200, item=_job_summary(job) if job else None)
+
+
+@app.post("/v1/workspaces/{workspace_id}/offerings/import-jobs", response_model=Item, status_code=202,
+          openapi_extra=body_schema("rows"))
+def enqueue_catalog_import(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    service = request.app.state.service
+    _require_write_role(service, workspace_id, principal)
+    service.require_workspace_capability(workspace_id, principal, "products.write")
+    rows = data.get("rows")
+    if not isinstance(rows, list) or not rows or len(rows) > jobs.MAX_BULK_IMPORT_ROWS:
+        raise DomainError(422, "invalid_import", f"rows wajib berisi 1..{jobs.MAX_BULK_IMPORT_ROWS} baris.")
+    job = service.enqueue_job(
+        "catalog.bulk_import",
+        {"workspace_id": workspace_id, "actor_id": principal, "rows": rows},
+        workspace_id=workspace_id, created_by=principal,
+        idempotency_key=request.headers.get("idempotency-key"),
+        single_active_import=True,
+    )
+    return reply(request, 202, item=_job_summary(job))
+
+
+@app.post("/v1/workspaces/{workspace_id}/offerings/import-jobs/{job_id}/retry-failed", response_model=Item,
+          status_code=202)
+def retry_failed_catalog_import(request: Request, workspace_id: str, job_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    service = request.app.state.service
+    _require_write_role(service, workspace_id, principal)
+    service.require_workspace_capability(workspace_id, principal, "products.write")
+    retry_job = service.retry_failed_import(
+        workspace_id, principal, job_id, idempotency_key=request.headers.get("idempotency-key"),
+        corrected_rows=data.get("rows"),
+    )
+    return reply(request, 202, item=_job_summary(retry_job))
+
+
+@app.post("/v1/workspaces/{workspace_id}/creative-image-jobs", response_model=Item, status_code=202,
+          openapi_extra=body_schema("asset_id", "offering_id", "style"))
+def enqueue_creative_image_job(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    service = request.app.state.service
+    _require_ai_access(request, principal, workspace_id, "creative.generate", "image")
+    _require_write_role(service, workspace_id, principal)
+    asset_id, offering_id, style = data.get("asset_id"), data.get("offering_id"), data.get("style")
+    if not all(isinstance(value, str) and value for value in (asset_id, offering_id, style)):
+        raise DomainError(422, "invalid_image_brief", "Pilih aset, produk atau jasa, dan gaya gambar.")
+    options = {}
+    automatic = "automatic_draft" in data
+    if automatic or "background_effects" in data or "background_instructions" in data:
+        from app.ai_image import validate_background_effects, validate_background_instructions
+        if not re.fullmatch(r"img_[a-f0-9]{32}", asset_id):
+            raise DomainError(422, "invalid_image_brief", "Identitas latar poster tidak valid.")
+        if request.headers.get("x-marketstudio-ai-consent") != "1":
+            raise DomainError(403, "ai_consent_required", "Setujui pengiriman brief efek ke provider AI.")
+        options["background_effects"] = validate_background_effects(data.get("background_effects", []))
+        if "background_instructions" in data:
+            options["background_instructions"] = validate_background_instructions(data["background_instructions"])
+    if automatic:
+        reference = data["automatic_draft"]
+        if (not isinstance(reference, dict) or set(reference) != {"draft_id", "version"}
+                or not isinstance(reference["draft_id"], str) or not re.fullmatch(r"drf_[a-f0-9]{12}", reference["draft_id"])
+                or type(reference["version"]) is not int or reference["version"] < 1
+                or options.get("background_effects") or options.get("background_instructions")):
+            raise DomainError(422, "invalid_image_brief", "Gunakan revisi draft yang valid untuk mengatur latar otomatis.")
+        options["automatic_draft"] = reference
+    job = service.enqueue_job(
+        "creative.poster_image",
+        {"workspace_id": workspace_id, "actor_id": principal, "asset_id": asset_id,
+         "offering_id": offering_id, "style": style, **options},
+        workspace_id=workspace_id, created_by=principal,
+        idempotency_key=request.headers.get("idempotency-key"),
+    )
+    return reply(request, 202, item=_job_summary(job))
 
 
 def _queue_get_poll(event_queue: queue.Queue[tuple[str, Any]]) -> tuple[str, Any]:
     return event_queue.get(timeout=0.25)
 
 
+def _queue_put_until_closed(event_queue: queue.Queue[tuple[str, Any]], item: tuple[str, Any], closed: threading.Event) -> bool:
+    while not closed.is_set():
+        try:
+            event_queue.put(item, timeout=0.25)
+            return True
+        except queue.Full:
+            continue
+    return False
+
+
+@app.post("/v1/workspaces/{workspace_id}/vision/catalog-photo", response_model=Item)
+def analyze_catalog_photo(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    from app.chat_9router import check_chat_rate_limit, describe_catalog_photo
+
+    private_access = _require_ai_access(request, principal, workspace_id, "ai.chat", "chat")
+    if request.headers.get("x-marketstudio-ai-consent") != "1":
+        raise DomainError(403, "ai_consent_required", "Setujui pengiriman foto ke provider vision.")
+    offering_id = data.get("offering_id")
+    if not isinstance(offering_id, str) or not re.fullmatch(r"off_[a-zA-Z0-9_-]+", offering_id):
+        raise DomainError(422, "invalid_offering_id", "Pilih produk dengan foto katalog.")
+    service = request.app.state.service
+    maybe_refresh_ai_config_cache(service)
+    if not private_access:
+        check_chat_rate_limit(principal)
+    reservation = service.reserve_ai_quota(workspace_id, principal, "chat")
+    try:
+        item = describe_catalog_photo(service, workspace_id, principal, offering_id, data.get("prompt"), private_access=private_access)
+    except BaseException:
+        service.settle_ai_quota(reservation, "refunded")
+        raise
+    service.settle_ai_quota(reservation, "committed", int(item["reported_tokens"] or 0))
+    if private_access:
+        _record_ai_outcome(request, "completed", item["model"], item["reported_tokens"])
+    return reply(request, 200, item=item)
+
+
 @app.get("/v1/models/chat")
 def chat_models(request: Request, principal: str = Depends(actor), workspace_id: str | None = None):
     private = _require_ai_access(request, principal, workspace_id, "ai.chat")
+    maybe_refresh_ai_config_cache(request.app.state.service)
     return reply(request, 200, **list_chat_models(private_access=private))
 
 
@@ -1570,6 +1933,7 @@ async def workspace_chat_completions(
 ):
     request.state.ai_suspected = _suspected_chat_signals(data)
     private = _require_ai_access(request, principal, workspace_id, "ai.chat", "chat")
+    maybe_refresh_ai_config_cache(request.app.state.service)
     from app.chat_9router import check_chat_rate_limit
 
     request.app.state.service.require_workspace_capability(workspace_id, principal, "ai.chat")
@@ -1578,9 +1942,37 @@ async def workspace_chat_completions(
     request_id = request.state.request_id
     service = request.app.state.service
     cancel_event = threading.Event()
+    quota_reservation = await anyio.to_thread.run_sync(
+        lambda: service.reserve_ai_quota(workspace_id, principal, "chat")
+    )
     if data.get("stream") is False:
-        result = await anyio.to_thread.run_sync(
-            lambda: chat_9router_completion(
+        try:
+            result = await anyio.to_thread.run_sync(
+                lambda: chat_9router_completion(
+                    service,
+                    workspace_id,
+                    principal,
+                    data,
+                    cancel_event=cancel_event,
+                    request_id=request_id,
+                    private_access=private,
+                )
+            )
+        except BaseException:
+            await anyio.to_thread.run_sync(lambda: service.settle_ai_quota(quota_reservation, "refunded"))
+            raise
+        await anyio.to_thread.run_sync(
+            lambda: service.settle_ai_quota(quota_reservation, "committed", int(result.get("reported_tokens") or 0))
+        )
+        if private:
+            rejected = sum(tool["status"] != "completed" for tool in result["tool_calls_executed"])
+            await anyio.to_thread.run_sync(_record_ai_outcome, request, "completed", result.get("model"),
+                                           result.get("reported_tokens"), rejected)
+        return reply(request, 200, item=result)
+
+    try:
+        session = await anyio.to_thread.run_sync(
+            lambda: open_9router_chat_stream(
                 service,
                 workspace_id,
                 principal,
@@ -1590,26 +1982,13 @@ async def workspace_chat_completions(
                 private_access=private,
             )
         )
-        if private:
-            rejected = sum(tool["status"] != "completed" for tool in result["tool_calls_executed"])
-            await anyio.to_thread.run_sync(_record_ai_outcome, request, "completed", result.get("model"),
-                                           result.get("reported_tokens"), rejected)
-        return reply(request, 200, item=result)
-
-    session = await anyio.to_thread.run_sync(
-        lambda: open_9router_chat_stream(
-            service,
-            workspace_id,
-            principal,
-            data,
-            cancel_event=cancel_event,
-            request_id=request_id,
-            private_access=private,
-        )
-    )
+    except BaseException:
+        await anyio.to_thread.run_sync(lambda: service.settle_ai_quota(quota_reservation, "refunded"))
+        raise
 
     async def event_stream():
-        event_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        event_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=32)
+        consumer_closed = threading.Event()
         terminal_recorded = threading.Event()
         model: str | None = None
 
@@ -1622,11 +2001,22 @@ async def workspace_chat_completions(
                         model = ev_data.get("model")
                     if ev_name == "tool_call" and ev_data.get("status") != "completed":
                         rejected_tools += 1
+                    if ev_name == "done":
+                        try:
+                            service.settle_ai_quota(quota_reservation, "committed", int(ev_data.get("reported_tokens") or 0))
+                        except Exception:
+                            _LOGGER.error("AI quota settle failed for %s", request_id)
+                    elif ev_name == "error":
+                        try:
+                            service.settle_ai_quota(quota_reservation, "refunded")
+                        except Exception:
+                            _LOGGER.error("AI quota refund failed for %s", request_id)
                     if private and ev_name in {"done", "error"}:
                         _record_ai_outcome(request, "completed" if ev_name == "done" else ev_data.get("code", "failed"),
                                            model, ev_data.get("reported_tokens"), rejected_tools)
                         terminal_recorded.set()
-                    event_queue.put(("event", format_sse_event(ev_name, ev_data)))
+                    if not _queue_put_until_closed(event_queue, ("event", format_sse_event(ev_name, ev_data)), consumer_closed):
+                        break
             except Exception:  # pragma: no cover - defensive guard
                 if private and not terminal_recorded.is_set():
                     try:
@@ -1634,7 +2024,7 @@ async def workspace_chat_completions(
                     except Exception:
                         _LOGGER.error("AI audit unavailable for %s", request_id)
                     terminal_recorded.set()
-                event_queue.put(
+                _queue_put_until_closed(event_queue,
                     (
                         "event",
                         format_sse_event(
@@ -1646,10 +2036,14 @@ async def workspace_chat_completions(
                                 "request_id": request_id,
                             },
                         ),
-                    )
+                    ), consumer_closed
                 )
             finally:
-                event_queue.put(("end", None))
+                try:
+                    service.settle_ai_quota(quota_reservation, "refunded")
+                except Exception:
+                    _LOGGER.error("AI quota cleanup failed for %s", request_id)
+                _queue_put_until_closed(event_queue, ("end", None), consumer_closed)
 
         worker = threading.Thread(target=_producer, daemon=True)
         worker.start()
@@ -1667,6 +2061,7 @@ async def workspace_chat_completions(
                 else:
                     break
         finally:
+            consumer_closed.set()
             session.close()
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(worker.join, 2.0)
@@ -1773,7 +2168,6 @@ register_workbook_routes(app, actor, payload, reply, body_schema, Item)
 async def export_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
     import io, zipfile
     from xml.sax.saxutils import escape as xml_escape
-    from fastapi.responses import Response
 
     service = request.app.state.service
     with service._tx() as conn:
@@ -1890,3 +2284,21 @@ async def export_worksheet(request: Request, workspace_id: str, principal: str =
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="marketstudio-workbook.xlsx"'},
     )
+
+
+@app.post("/v1/workspaces/{workspace_id}/worksheet/import", response_model=Item)
+def import_worksheet(request: Request, workspace_id: str, principal: str = Depends(actor), data: dict = Depends(payload)):
+    import base64, binascii
+
+    service = request.app.state.service
+    with service._tx() as conn:
+        service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
+
+    raw = data.get("file") if isinstance(data, dict) else None
+    if not isinstance(raw, str) or not raw or len(raw) > 4 * 1024 * 1024:
+        raise DomainError(422, "invalid_worksheet", "File XLSX tidak valid.")
+    try:
+        content = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        raise DomainError(422, "invalid_worksheet", "File XLSX tidak valid.") from None
+    return reply(request, 200, item=parse_xlsx_workbook(content))

@@ -1,0 +1,21 @@
+{
+  "method": "FastAPI TestClient and JobWorker in one application container; PostgreSQL 17 in separate container; synthetic image provider",
+  "cpu_set": [
+    0,
+    1
+  ],
+  "application_memory_limit_bytes": 1610612736,
+  "postgres_memory_limit_bytes": 536870912,
+  "concurrent_readers": 8,
+  "requests": 120,
+  "http_statuses": {
+    "200": 120
+  },
+  "p50_ms": 64.46,
+  "p95_ms": 92.4,
+  "bulk_import_rows": 500,
+  "import_status": "succeeded",
+  "poster_status": "succeeded",
+  "application_oom_killed": false,
+  "limitations": "Synthetic local provider and in-process HTTP transport. Peak memory and production workload not measured."
+}

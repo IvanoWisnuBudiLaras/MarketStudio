@@ -1,0 +1,33 @@
+desktop landing {"title":"Kelola usaha dalam satu ruang kerja.","overflow":false,"theme":"light"}
+desktop business-empty {"title":"Ruang kerja","overflow":false,"theme":"light"}
+desktop business {"title":"Ringkasan Usaha","overflow":false,"theme":"light"}
+desktop AXE []
+desktop products {"title":"Produk & Jasa","overflow":false,"theme":"light"}
+desktop product-dialog {"title":"Produk & Jasa","overflow":false,"theme":"light"}
+desktop DIALOG_ESCAPE true
+desktop purchase {"title":"Pembelian Stok","overflow":false,"theme":"light"}
+desktop sale {"title":"Penjualan","overflow":false,"theme":"light"}
+desktop stock {"title":"Persediaan Stok","overflow":false,"theme":"light"}
+desktop ledger {"title":"Keuangan & Laporan Usaha","overflow":false,"theme":"light"}
+desktop cost {"title":"HPP & BEP","overflow":false,"theme":"light"}
+desktop intelligence {"title":"Mari pahami usahamu.","overflow":false,"theme":"light"}
+desktop worksheet {"title":"Spreadsheet","overflow":false,"theme":"light"}
+desktop settings {"title":"Pengaturan","overflow":false,"theme":"light"}
+laptop-dark landing {"title":"Kelola usaha dalam satu ruang kerja.","overflow":false,"theme":"light"}
+laptop-dark business {"title":"Ringkasan Usaha","overflow":false,"theme":"dark"}
+tablet landing {"title":"Kelola usaha dalam satu ruang kerja.","overflow":false,"theme":"light"}
+tablet business {"title":"Ringkasan Usaha","overflow":false,"theme":"light"}
+mobile-dark landing {"title":"Kelola usaha dalam satu ruang kerja.","overflow":false,"theme":"light"}
+mobile-dark business {"title":"Ringkasan Usaha","overflow":false,"theme":"dark"}
+mobile-dark AXE []
+mobile-dark products {"title":"Produk & Jasa","overflow":false,"theme":"dark"}
+mobile-dark product-dialog {"title":"Produk & Jasa","overflow":false,"theme":"dark"}
+mobile-dark DIALOG_ESCAPE true
+mobile-dark purchase {"title":"Pembelian Stok","overflow":false,"theme":"dark"}
+mobile-dark sale {"title":"Penjualan","overflow":false,"theme":"dark"}
+mobile-dark stock {"title":"Persediaan Stok","overflow":false,"theme":"dark"}
+mobile-dark ledger {"title":"Keuangan & Laporan Usaha","overflow":false,"theme":"dark"}
+mobile-dark cost {"title":"HPP & BEP","overflow":false,"theme":"dark"}
+mobile-dark intelligence {"title":"Mari pahami usahamu.","overflow":false,"theme":"dark"}
+mobile-dark worksheet {"title":"Spreadsheet","overflow":false,"theme":"dark"}
+mobile-dark settings {"title":"Pengaturan","overflow":false,"theme":"dark"}

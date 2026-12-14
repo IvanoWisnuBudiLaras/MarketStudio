@@ -2,10 +2,14 @@
 
 export type ImageSize = "512x512" | "1024x1024" | "1024x1536" | "1536x1024" | "1200x800";
 
+export type PosterStyle = "studio" | "illustration";
+
 export type StoredCreativeImage = {
   id: string;
   accountId: string;
   workspaceId: string;
+  offeringId?: string;
+  posterStyle?: PosterStyle;
   prompt: string;
   size: ImageSize;
   model: string;

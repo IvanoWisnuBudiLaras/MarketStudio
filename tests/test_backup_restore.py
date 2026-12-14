@@ -431,6 +431,63 @@ class BackupRestoreCLITest(unittest.TestCase):
 class PostgresBackupRestoreSupportTest(unittest.TestCase):
     """Test PostgreSQL backup/restore tool validation and graceful degradation."""
 
+    def test_backup_permissions_and_metadata_redact_keyword_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "fixture.dump"
+            dsn = "host=localhost dbname=fixture user=worker password=fixture-secret options='-c token=fixture-token'"
+
+            def run(command, **kwargs):
+                if command[0] == "pg_dump":
+                    target = Path(command[command.index("--file") + 1])
+                    self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                    target.write_bytes(b"fixture")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            with patch("shutil.which", return_value="tool"), patch("subprocess.run", side_effect=run):
+                backup = backup_postgres(dsn, dump)
+                restored = restore_postgres(dump, dsn)
+            self.assertEqual(dump.stat().st_mode & 0o777, 0o600)
+            for value in (backup.source, restored.target):
+                self.assertNotIn("fixture-secret", value)
+                self.assertNotIn("fixture-token", value)
+
+    def test_service_with_sensitive_options_never_reaches_process_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "fixture.dump"
+            dump.write_bytes(b"fixture")
+            with patch("shutil.which", return_value="pg_restore"), patch("subprocess.run") as run:
+                with self.assertRaises(BackupRestoreError):
+                    restore_postgres(dump, "postgresql:///?service=fixture&options=-c%20token%3Dfixture-secret")
+            run.assert_not_called()
+
+    def test_connection_secret_is_not_in_arguments_and_service_file_is_private(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "fixture.dump"
+            dump.write_bytes(b"fixture")
+            service_files = []
+
+            def run(command, **kwargs):
+                self.assertNotIn("p@ss secret", " ".join(command))
+                service = Path(kwargs["env"]["PGSERVICEFILE"])
+                self.assertEqual(service.stat().st_mode & 0o777, 0o600)
+                self.assertIn("password=p@ss secret", service.read_text())
+                service_files.append(service)
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            with patch("shutil.which", return_value="pg_restore"), patch("subprocess.run", side_effect=run):
+                restore_postgres(dump, "postgresql://user:p%40ss%20secret@localhost/db")
+            self.assertFalse(service_files[0].exists())
+
+    def test_restore_failure_is_not_reported_as_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "fixture.dump"
+            dump.write_bytes(b"fixture")
+            failed = subprocess.CompletedProcess([], 1, stdout="", stderr="fixture error")
+            with patch("shutil.which", return_value="pg_restore"), patch("subprocess.run", return_value=failed) as run:
+                with self.assertRaises(BackupRestoreError):
+                    restore_postgres(dump, "postgresql://localhost/fixture")
+            self.assertIn("--single-transaction", run.call_args.args[0])
+
     def test_postgres_tools_missing_raises_informative_error(self) -> None:
         with patch("shutil.which", return_value=None):
             with self.assertRaises(BackupRestoreError) as ctx_b:

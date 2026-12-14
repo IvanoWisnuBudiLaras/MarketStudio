@@ -1852,6 +1852,13 @@ button.help-tip-btn:hover { color: var(--brand) !important; background: var(--su
   display: none;
 }
 
+.worksheet-editor [data-u-comp="slide-tab-bar"] {
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline-start: 6px;
+  padding-inline-end: 140px !important;
+}
+.worksheet-editor [data-u-comp="slide-tab-item"] { scroll-snap-align: start; }
+
 
 /* ==========================================================================
    MarketStudio Unified System Styles (Grouped Nav, Topbar, Catalog D,

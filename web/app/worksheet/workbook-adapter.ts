@@ -1,3 +1,4 @@
+import { getOriginCellValue } from "@univerjs/presets";
 import type { ICellData, IWorkbookData, IWorksheetData } from "@univerjs/presets";
 
 export const MAX_CUSTOM_SHEETS = 20;
@@ -6,6 +7,11 @@ export const MAX_COLUMNS = 52;
 export const MAX_TOTAL_CELLS = 10_000;
 export const MAX_CELL_TEXT_LEN = 4096;
 export const MAX_STYLES = 256;
+
+// Text that Univer / Excel would auto-cast into numbers or dates if saved
+// without an explicit text type: leading zero or plus, very long digit runs
+// (NIK, phone numbers, SKU), or a bare scientific-notation lookalike.
+export const AUTO_CAST_SENSITIVE_TEXT = /^(?:0\d+|\+\d+|\d{12,}|\d+(?:[.,]\d+)?e[+-]?\d+)$/i;
 
 export const DEFAULT_WORKBOOK_ID = "marketstudio-spreadsheet";
 export const DEFAULT_WORKBOOK_NAME = "Data Usaha";
@@ -45,8 +51,12 @@ export type WorkbookSheetData = {
   columnCount?: number;
   tabColor?: string;
   hidden?: IWorksheetData["hidden"];
+  rowData?: IWorksheetData["rowData"];
+  columnData?: IWorksheetData["columnData"];
   cellData?: Record<string, Record<string, WorkbookCellData>>;
 };
+
+export type WorkbookResource = { name: string; data: string };
 
 export type WorkbookCustomData = {
   id: string;
@@ -54,7 +64,12 @@ export type WorkbookCustomData = {
   sheetOrder: string[];
   sheets: Record<string, WorkbookSheetData>;
   styles?: Record<string, Record<string, unknown>>;
+  resources?: WorkbookResource[];
 };
+
+export const DRAWING_RESOURCE_NAME = "SHEET_DRAWING_PLUGIN";
+// Server workbook JSON cap is 512 KiB; leave room for sheets/styles.
+export const MAX_WORKBOOK_RESOURCE_BYTES = 384_000;
 
 export type LinkedSheetDescriptor = {
   id: string;
@@ -64,6 +79,10 @@ export type LinkedSheetDescriptor = {
   server_owned: boolean;
   materialized: boolean;
   columns: string[];
+  source_label?: string;
+  snapshot_at?: string;
+  column_methods?: string[];
+  value_methods?: string[];
   rowCount?: number;
   columnCount?: number;
   cellData?: Record<string, Record<string, WorkbookCellData>>;
@@ -174,6 +193,26 @@ export function toWorkbookApiPath(path: string): string {
 }
 
 /** Normalize `/workbook` wiring path to legacy `/worksheet` path for explicit opt-in legacy access. */
+export function pickExportSheets(
+  snapshot: { sheetOrder?: string[]; sheets?: Record<string, { name?: string }> } | undefined,
+  selectedNames: string[],
+): { sheetOrder: string[]; sheets: Record<string, { name?: string }> } | null {
+  if (!snapshot?.sheets) return null;
+  const wanted = new Set(selectedNames.map((name) => name.trim()).filter(Boolean));
+  if (wanted.size === 0) return null;
+  const sheets: Record<string, { name?: string }> = {};
+  const sheetOrder: string[] = [];
+  for (const sheetId of snapshot.sheetOrder ?? Object.keys(snapshot.sheets)) {
+    const sheet = snapshot.sheets[sheetId];
+    if (sheet && wanted.has(String(sheet.name ?? ""))) {
+      sheets[sheetId] = sheet;
+      sheetOrder.push(sheetId);
+      wanted.delete(String(sheet.name));
+    }
+  }
+  return wanted.size > 0 || sheetOrder.length === 0 ? null : { sheetOrder, sheets };
+}
+
 export function toLegacyWorksheetApiPath(path: string): string {
   return path.replace(/\/workbook(?=$|\?)/, "/worksheet");
 }
@@ -342,6 +381,8 @@ export function buildUniverWorkbookFromResponse(
       rowCount: raw.rowCount ?? 100,
       columnCount: raw.columnCount ?? 26,
       hidden: raw.hidden,
+      rowData: raw.rowData,
+      columnData: raw.columnData,
       ...(raw.tabColor
         ? { tabColor: raw.tabColor }
         : options?.tabColors?.customTab
@@ -357,6 +398,9 @@ export function buildUniverWorkbookFromResponse(
     sheetOrder,
     sheets,
     styles: (customWb?.styles ?? {}) as IWorkbookData["styles"],
+    ...(customWb?.resources?.length
+      ? { resources: customWb.resources as unknown as IWorkbookData["resources"] }
+      : {}),
   };
 }
 
@@ -388,6 +432,7 @@ export function extractCustomWorkbookForSave(
 
   const customSheetOrder: string[] = [];
   const customSheets: Record<string, WorkbookSheetData> = {};
+  const rawToSavedId = new Map<string, string>();
   const usedIds = new Set<string>();
   const seenNames = new Set<string>();
   let totalCells = 0;
@@ -404,6 +449,7 @@ export function extractCustomWorkbookForSave(
     const sid = ID_RE.test(rawSid) && !usedIds.has(rawSid)
       ? (usedIds.add(rawSid), rawSid)
       : normalizeCustomSheetId(rawSid, usedIds);
+    rawToSavedId.set(rawSid, sid);
 
     const trimmedName = String(rawSheet.name ?? "").trim();
     if (!trimmedName || trimmedName.length > 80 || /[\r\n\0]/.test(trimmedName)) {
@@ -437,29 +483,43 @@ export function extractCustomWorkbookForSave(
         if (!cell || typeof cell !== "object") continue;
 
         const nextCell: WorkbookCellData = {};
+        // Univer can move edited text to its rich-text document when wrapping.
+        const value = cell.p?.body ? getOriginCellValue(cell) : cell.v;
         if (typeof cell.f === "string" && cell.f.startsWith("=")) {
           if (cell.f.length > MAX_CELL_TEXT_LEN) {
             throw new Error("Rumus sel melebihi batas panjang.");
           }
           nextCell.f = cell.f;
-        } else if (cell.v != null) {
-          if (typeof cell.v === "string") {
-            if (cell.v.length > MAX_CELL_TEXT_LEN) {
+        } else if (value != null) {
+          if (typeof value === "string") {
+            if (value.length > MAX_CELL_TEXT_LEN) {
               throw new Error("Teks sel melebihi batas panjang.");
             }
-            nextCell.v = cell.v;
-          } else if (typeof cell.v === "number") {
-            if (!Number.isFinite(cell.v)) continue;
-            nextCell.v = cell.v;
-          } else if (typeof cell.v === "boolean") {
-            nextCell.v = cell.v;
+            nextCell.v = value;
+          } else if (typeof value === "number") {
+            if (!Number.isFinite(value)) continue;
+            nextCell.v = value;
+          } else if (typeof value === "boolean") {
+            nextCell.v = value;
           }
           if (cell.t === 1 || cell.t === 2 || cell.t === 3 || cell.t === 4) {
             nextCell.t = cell.t;
           }
         }
 
-        if (typeof cell.s === "string" && ID_RE.test(cell.s)) {
+                // Force a text-format cell when the user typed a value Univer would
+        // otherwise auto-cast (leading zero / plus, long digit runs such as NIK
+        // or phone numbers), so product IDs and codes survive the round trip.
+        if (
+          nextCell.v !== undefined &&
+          typeof nextCell.v === "string" &&
+          nextCell.t === undefined &&
+          AUTO_CAST_SENSITIVE_TEXT.test(nextCell.v)
+        ) {
+          nextCell.t = 1;
+        }
+
+if (typeof cell.s === "string" && ID_RE.test(cell.s)) {
           nextCell.s = cell.s;
         } else if (cell.s && typeof cell.s === "object" && !Array.isArray(cell.s)) {
           nextCell.s = cell.s as Record<string, unknown>;
@@ -485,6 +545,17 @@ export function extractCustomWorkbookForSave(
       columnCount,
       cellData,
     };
+    const rowData = Object.fromEntries(Object.entries(rawSheet.rowData ?? {}).flatMap(([index, row]) => {
+      if (!row || !/^(0|[1-9]\d*)$/.test(index) || Number(index) >= rowCount) return [];
+      const { h, ah, ia } = row;
+      return h === undefined && ah === undefined && ia === undefined ? [] : [[index, { h, ah, ia }]];
+    }));
+    const columnData = Object.fromEntries(Object.entries(rawSheet.columnData ?? {}).flatMap(([index, column]) => {
+      if (column?.w === undefined || !/^(0|[1-9]\d*)$/.test(index) || Number(index) >= columnCount) return [];
+      return [[index, { w: column.w }]];
+    }));
+    if (Object.keys(rowData).length > 0) sheetEntry.rowData = rowData;
+    if (Object.keys(columnData).length > 0) sheetEntry.columnData = columnData;
     if (rawSheet.hidden === 1 || rawSheet.hidden === 2) sheetEntry.hidden = rawSheet.hidden;
     if (typeof rawSheet.tabColor === "string" && HEX_COLOR_RE.test(rawSheet.tabColor)) {
       sheetEntry.tabColor = rawSheet.tabColor;
@@ -505,6 +576,33 @@ export function extractCustomWorkbookForSave(
     }
   }
 
+  const resources: WorkbookResource[] = [];
+  if (Array.isArray(snapshot.resources)) {
+    let totalBytes = 0;
+    for (const res of snapshot.resources) {
+      if (!res || res.name !== DRAWING_RESOURCE_NAME || typeof res.data !== "string" || !res.data) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(res.data);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      const filtered: Record<string, unknown> = {};
+      for (const [subId, val] of Object.entries(parsed as Record<string, unknown>)) {
+        const savedId = rawToSavedId.get(subId);
+        if (savedId) filtered[savedId] = val;
+      }
+      if (Object.keys(filtered).length === 0) continue;
+      const data = JSON.stringify(filtered);
+      totalBytes += data.length;
+      if (totalBytes > MAX_WORKBOOK_RESOURCE_BYTES) {
+        throw new Error("Ukuran gambar pada workbook melebihi batas. Hapus atau perkecil gambar.");
+      }
+      resources.push({ name: DRAWING_RESOURCE_NAME, data });
+    }
+  }
+
   const rawName = String(snapshot.name ?? "").trim();
   const wbName = rawName && rawName.length <= 120 && !/[\r\n\0]/.test(rawName) ? rawName : DEFAULT_WORKBOOK_NAME;
   const wbId = typeof snapshot.id === "string" && ID_RE.test(snapshot.id) ? snapshot.id : DEFAULT_WORKBOOK_ID;
@@ -516,6 +614,7 @@ export function extractCustomWorkbookForSave(
       sheetOrder: customSheetOrder,
       sheets: customSheets,
       styles,
+      ...(resources.length > 0 ? { resources } : {}),
     },
     revision,
   };
@@ -537,4 +636,49 @@ export function isProtectedLinkedCommand(
   if (!targetSheetId) return false;
   if (!isLinkedSheetId(targetSheetId, linkedIds)) return false;
   return SHEET_MUTATION_COMMANDS.has(commandId);
+}
+
+export type OfficialCellDetail = {
+  sheetName: string;
+  source?: string;
+  method?: string;
+  column: string;
+  row: number;
+  period: string;
+  timezone: string;
+  value: string;
+  formula: string;
+  readOnly: boolean;
+};
+
+/** Panel metadata for a cell on a server-owned linked sheet. */
+export function describeOfficialCell(
+  descriptor: LinkedSheetDescriptor,
+  row: number,
+  column: number,
+  rawValue: unknown,
+  rangeFormula: string,
+): OfficialCellDetail {
+  const cell = descriptor.cellData?.[row]?.[column];
+  const serverValue = descriptor.source_label ? cell?.v : rawValue;
+  const method = row === 0 ? "Judul kolom proyeksi." :
+    (column === 2 ? descriptor.value_methods?.[row - 1] : undefined) ?? descriptor.column_methods?.[column];
+  const value =
+    serverValue === null || serverValue === undefined
+      ? ""
+      : typeof serverValue === "object"
+        ? JSON.stringify(serverValue)
+        : String(serverValue);
+  return {
+    sheetName: descriptor.name,
+    ...(descriptor.source_label ? { source: descriptor.source_label } : {}),
+    ...(descriptor.column_methods && method ? { method } : {}),
+    column: descriptor.columns[column] ?? `Kolom ${column + 1}`,
+    row: row + 1,
+    period: descriptor.period?.date ?? descriptor.snapshot_at ?? "",
+    timezone: descriptor.period?.timezone ?? "",
+    value,
+    formula: descriptor.source_label ? cell?.f ?? "" : rangeFormula || cell?.f || "",
+    readOnly: descriptor.read_only || descriptor.server_owned,
+  };
 }

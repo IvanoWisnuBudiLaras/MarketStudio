@@ -20,3 +20,8 @@ Write request membawa idempotency key jika operasi berisiko duplicate; server me
 
 ## Implementation order
 Contract tests dan schema migration terlebih dahulu, service logic, API, UI states, integration tests, independent review. Jangan menambah library tanpa spike. Acceptance criteria adalah test design, bukan hasil test. Open: exact schema, limits, retention, dependency versions dan provider access. Atlas harus menyelesaikan open question yang memblokir ticket sebelum Forge coding.
+
+## Kontrak implementasi UI (2026-12-08)
+Ikuti [Library & skills](../../design-system/LIBRARY_SKILLS.md) untuk lookup versi aktual serta [Design System](../../DESIGN_SYSTEM.md) dan [Design QA](../../design-system/DESIGN_QA.md) untuk flow/state, browser evidence dan regression; tidak mengubah kontrak API/domain atau scope ticket.
+
+Use [Document Experience](../../design-system/DOCUMENT_EXPERIENCE.md) to reason about native cell validation, editable/protected cells, XLSX/CSV capabilities and real file round-trip. API/plugin changes remain subject to approval and version checks.

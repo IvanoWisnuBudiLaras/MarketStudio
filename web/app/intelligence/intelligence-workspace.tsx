@@ -29,6 +29,8 @@ import {
 } from "./storage";
 import type { ArtifactType, SavedArtifact, WorkspaceTab } from "./types";
 import { parseArtifact } from "./artifact-schema";
+import type { WorkbookProposal } from "./workbook-proposal";
+import { WorkbookActions } from "./workbook-actions";
 
 const AI_REVIEW_TAB_ID = "__ai_review__";
 
@@ -59,6 +61,8 @@ export function IntelligenceWorkspace({
 }) {
   const partitionKey = getArtifactPartitionKey(actorId, workspace.workspace_id) ?? "";
 
+  const [pendingProposal, setPendingProposal] = useState<{ partition: string; value: WorkbookProposal }>();
+  const [workbookAnalysis, setWorkbookAnalysis] = useState<{ partition: string; summary: string }>();
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
   const [hydratedPartition, setHydratedPartition] = useState("");
   const [hydratedTabs, setHydratedTabs] = useState<WorkspaceTab[] | null>(null);
@@ -74,6 +78,7 @@ export function IntelligenceWorkspace({
   const [saveNotice, setSaveNotice] = useState("");
   const [saveError, setSaveError] = useState("");
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [chatResetSignal, setChatResetSignal] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -203,9 +208,17 @@ export function IntelligenceWorkspace({
 
   const toolbarLeading = (
     <div className="flex flex-wrap items-center gap-2">
+      <Button
+        variant="primary"
+        size="sm"
+        icon={<Plus size={14} aria-hidden />}
+        label="Chat Baru"
+        onClick={() => setChatResetSignal((n) => n + 1)}
+      />
       <div className="relative">
         <Button
           variant="secondary"
+          className="btn-secondary"
           size="sm"
           icon={<Plus size={14} aria-hidden />}
           endContent={<ChevronDown size={12} aria-hidden />}
@@ -235,6 +248,7 @@ export function IntelligenceWorkspace({
 
       <Button
         variant="secondary"
+        className="btn-secondary"
         size="sm"
         icon={<FolderOpen size={14} aria-hidden />}
         label={`Artefak (${savedArtifacts.length})`}
@@ -256,7 +270,7 @@ export function IntelligenceWorkspace({
             role="tab"
             aria-selected={activeTabId === AI_REVIEW_TAB_ID}
             className={`btn-secondary !min-h-[36px] !px-2.5 !py-1 text-xs ${
-              activeTabId === AI_REVIEW_TAB_ID ? "!border-[var(--brand)] !text-[var(--brand)]" : ""
+              activeTabId === AI_REVIEW_TAB_ID ? "!border-[var(--primary)] !text-[var(--primary)]" : ""
             }`}
             onClick={() => setActiveTabId(AI_REVIEW_TAB_ID)}
           >
@@ -271,7 +285,7 @@ export function IntelligenceWorkspace({
                 key={tab.id}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs ${
                   isSel
-                    ? "bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--text-primary)] font-semibold"
+                    ? "bg-[var(--primary-subtle)] border-[var(--primary)] text-[var(--text-primary)] font-semibold"
                     : "bg-[var(--surface-elevated)] border-[var(--border)] text-[var(--text-secondary)]"
                 }`}
               >
@@ -349,6 +363,9 @@ export function IntelligenceWorkspace({
 
   return (
     <div className="grid gap-4 min-w-0">
+      <WorkbookActions key={partitionKey} workspaceId={workspace.workspace_id} token={token}
+        proposal={pendingProposal?.partition === partitionKey ? pendingProposal.value : undefined}
+        onPrepareAnalysis={(summary) => setWorkbookAnalysis({ partition: partitionKey, summary })} />
       <IntelligenceSplitWorkspace
         accountId={actorId}
         workspaceId={workspace.workspace_id}
@@ -362,7 +379,11 @@ export function IntelligenceWorkspace({
             aiConsent={aiConsent}
             aiPreferences={aiPreferences}
             offerings={offerings}
+            resetSignal={chatResetSignal}
+            workbookSummary={workbookAnalysis?.partition === partitionKey ? workbookAnalysis.summary : undefined}
+            onDiscardWorkbookSummary={() => setWorkbookAnalysis(undefined)}
             onOpenDiagram={(source) => addArtifactTab("diagram", "Diagram dari percakapan", { source }, "assistant")}
+            onWorkbookProposal={(value) => setPendingProposal({ partition: partitionKey, value })}
             onOpenArtifact={(artifact) => {
               const { type, ...data } = artifact;
               addArtifactTab(type, "Artefak dari percakapan", data, "assistant");

@@ -55,5 +55,27 @@ class AIContractTest(unittest.TestCase):
         self.assertIn("IDR", outbound)
 
 
+    def test_ai_projection_preserves_metrics_and_citations(self) -> None:
+        _, offering = self.service.create_offering(self.ws_id, self.owner, {
+            "name": "Konsultasi", "offering_type": "service", "unit": "sesi", "unit_price_idr": 10000,
+        })
+        self.service.create_sale(self.ws_id, self.owner, {
+            "lines": [{"offering_id": offering["offering_id"], "qty": "1"}],
+            "occurred_at": "2026-11-01T01:00:00+00:00",
+        })
+        full = self.service.get_daily_report(self.ws_id, self.owner, "2026-11-01")
+        reduced = self.service.get_daily_report(
+            self.ws_id, self.owner, "2026-11-01", include_transaction_details=False,
+        )
+        self.assertTrue(full["drill_down"]["sales"][0]["lines"])
+        self.assertNotIn("lines", reduced["drill_down"]["sales"][0])
+        self.assertEqual(reduced["drill_down"]["audit_events"], [])
+        full_payload = build_metric_snapshot(full)["outbound_payload"]
+        reduced_payload = build_metric_snapshot(reduced)["outbound_payload"]
+        for payload in (full_payload, reduced_payload):
+            payload.pop("snapshot_id")
+        self.assertEqual(full_payload, reduced_payload)
+
+
 if __name__ == "__main__":
     unittest.main()

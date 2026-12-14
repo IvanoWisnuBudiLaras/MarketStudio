@@ -7,6 +7,7 @@ import {
   ChatCancelledError,
   ChatClientError,
   fetchChatModelStatus,
+  isTransientChatError,
   parseSseFrames,
   streamWorkspaceChat,
 } from "../app/intelligence-chat-sse.ts";
@@ -27,6 +28,15 @@ function makeSseResponse(chunks, status = 200, contentType = "text/event-stream"
     headers: { "Content-Type": contentType },
   });
 }
+
+test("isTransientChatError only retries network and interrupted stream failures", () => {
+  assert.equal(isTransientChatError(new ChatClientError(0, "network_error", "putus")), true);
+  assert.equal(isTransientChatError(new ChatClientError(502, "chat_stream_interrupted", "putus")), true);
+  assert.equal(isTransientChatError(new ChatClientError(502, "chat_stream_incomplete", "selesai dini")), true);
+  assert.equal(isTransientChatError(new ChatClientError(429, "quota_exceeded", "kuota")), false);
+  assert.equal(isTransientChatError(new ChatCancelledError()), false);
+  assert.equal(isTransientChatError(new Error("lain")), false);
+});
 
 test("parseSseFrames handles split TCP chunks, CRLF, comments, and multi-line data", () => {
   const part1 = ": keepalive\r\nevent: delta\r\ndata: {\"content\":\"Ha";

@@ -86,6 +86,61 @@ class WorkbookPersistenceTest(unittest.TestCase):
                 for tbl in tables
             }
 
+    def test_official_columns_have_backend_source_and_method(self):
+        from app.workbook import build_linked_sheets_metadata
+
+        sheets = build_linked_sheets_metadata()
+        self.assertEqual(len(sheets), 8)
+        for sheet in sheets:
+            self.assertTrue(sheet["source_label"])
+            self.assertEqual(len(sheet["columns"]), len(sheet["column_methods"]))
+            self.assertTrue(all(sheet["column_methods"]))
+        summary = next(sheet for sheet in sheets if sheet["id"] == "ringkasan")
+        self.assertEqual(len(summary["value_methods"]), 8)
+        self.assertIn("pembalikan", summary["value_methods"][0])
+
+    def test_named_workbooks_keep_independent_revision_data_and_projection(self) -> None:
+        owner = self._headers_for("tenant_a")
+        outsider = self._headers_for("tenant_b")
+        workspace_id = self._create_workspace(owner, "Usaha banyak workbook")
+        base = f"/v1/workspaces/{workspace_id}/workbook"
+        prior_ledger = self._ledger_counts(workspace_id)
+        custom = self.client.post(base + "s", headers=owner, json={"name": "Catatan", "kind": "custom"})
+        self.assertEqual(custom.status_code, 201, custom.text)
+        workbook_id = custom.json()["item"]["workbook_id"]
+        link = base + f"?workbook_id={workbook_id}"
+        status = self.client.get(link, headers=owner)
+        self.assertEqual(status.status_code, 200, status.text)
+        item = status.json()["item"]
+        self.assertEqual(item["linked_sheets"], [])
+        sheet = item["workbook"]["sheetOrder"][0]
+        item["workbook"]["sheets"][sheet]["cellData"] = {"0": {"0": {"v": "Khusus", "t": 1}}}
+        save = self.client.put(link, headers=owner, json={"workbook": item["workbook"], "revision": 0})
+        self.assertEqual(save.status_code, 200, save.text)
+        rename = self.client.put(base + f"s?workbook_id={workbook_id}", headers=owner, json={"name": "Catatan baru"})
+        self.assertEqual(rename.status_code, 200, rename.text)
+        reread = self.client.get(link, headers=owner).json()["item"]
+        self.assertEqual(reread["revision"], 1)
+        self.assertEqual(reread["workbook"]["sheets"][sheet]["cellData"]["0"]["0"]["v"], "Khusus")
+        default = self.client.get(base, headers=owner).json()["item"]
+        self.assertEqual(default["revision"], 0)
+        self.assertTrue(default["linked_sheets"])
+        self.assertEqual(default["workbook"]["sheets"][sheet]["cellData"], {})
+        rows = self.client.get(base + "s", headers=owner).json()["item"]["workbooks"]
+        self.assertEqual({row["display_name"] for row in rows}, {"Data Usaha", "Catatan baru"})
+        duplicate = self.client.post(base + "s", headers=owner, json={"name": "Salinan", "source_workbook_id": workbook_id})
+        self.assertEqual(duplicate.status_code, 201, duplicate.text)
+        copy = self.client.get(base, headers=owner, params={"workbook_id": duplicate.json()["item"]["workbook_id"]}).json()["item"]
+        self.assertEqual(copy["revision"], 0)
+        self.assertEqual(copy["linked_sheets"], [])
+        self.assertEqual(copy["workbook"], reread["workbook"])
+        other_workspace = self._create_workspace(outsider, "Usaha lain")
+        denied_copy = self.client.post(f"/v1/workspaces/{other_workspace}/workbooks", headers=outsider,
+                                       json={"name": "Salinan", "source_workbook_id": workbook_id})
+        self.assertEqual(denied_copy.status_code, 404)
+        self.assertEqual(self.client.get(link, headers=outsider).status_code, 404)
+        self.assertEqual(self._ledger_counts(workspace_id), prior_ledger)
+
     def test_export_escapes_sheet_name_bounds_body_and_checks_tenant(self) -> None:
         headers_a = self._headers_for("tenant_a")
         headers_b = self._headers_for("tenant_b")
@@ -105,6 +160,246 @@ class WorkbookPersistenceTest(unittest.TestCase):
             self.assertEqual(self.client.post(path, headers=headers_a, json=bad).status_code, 422)
         too_large = {"snapshot": {"sheets": {}, "padding": "x" * 1_048_577}}
         self.assertEqual(self.client.post(path, headers=headers_a, json=too_large).status_code, 400)
+
+    def test_manual_workbook_save_and_export_do_not_consume_ai_quota(self) -> None:
+        headers = self._headers_for("tenant_a")
+        workspace = self._create_workspace(headers, "Kuota Manual")
+        service = app.state.service
+        service.reserve_ai_quota(workspace, "tenant_a", "chat")
+        before = service.get_ai_quota("tenant_a")["usage"]
+
+        path = f"/v1/workspaces/{workspace}/workbook"
+        payload = {
+            "workbook": {
+                "id": "marketstudio-spreadsheet",
+                "name": "Data Usaha",
+                "sheetOrder": ["lembar-kustom"],
+                "sheets": {
+                    "lembar-kustom": {
+                        "id": "lembar-kustom",
+                        "name": "Lembar Kustom",
+                        "rowCount": 100,
+                        "columnCount": 26,
+                        "cellData": {"0": {"0": {"v": "Manual"}}},
+                    }
+                },
+            },
+            "revision": 0,
+        }
+        saved = self.client.put(path, headers=headers, json=payload)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(self.client.get(path, headers=headers).status_code, 200)
+        export_path = f"/v1/workspaces/{workspace}/worksheet/export"
+        snapshot = {
+            "sheetOrder": ["custom"],
+            "sheets": {"custom": {"name": "Lembar", "cellData": {"0": {"0": {"v": "Manual"}}}}},
+        }
+        self.assertEqual(self.client.post(export_path, headers=headers, json={"snapshot": snapshot}).status_code, 200)
+        self.assertEqual(service.get_ai_quota("tenant_a")["usage"], before)
+
+    def test_custom_workbook_dimensions_round_trip_and_validate_bounds(self) -> None:
+        headers = self._headers_for("tenant_a")
+        workspace = self._create_workspace(headers, "Ukuran kolom dan baris")
+        path = f"/v1/workspaces/{workspace}/workbook"
+        sheet = {
+            "name": "Rencana",
+            "rowCount": 4,
+            "columnCount": 3,
+            "rowData": {"1": {"h": 70, "ia": 0}, "2": {"ah": 32.5, "ia": 1}},
+            "columnData": {"0": {"w": 210}},
+        }
+        workbook = {
+            "id": "data-usaha",
+            "name": "Data Usaha",
+            "sheetOrder": ["custom"],
+            "sheets": {"custom": sheet},
+        }
+        response = self.client.put(path, headers=headers, json={"revision": 0, "workbook": workbook})
+        self.assertEqual(response.status_code, 200, response.text)
+        loaded = self.client.get(path, headers=headers).json()["item"]["workbook"]["sheets"]["custom"]
+        for field in ("rowData", "columnData"):
+            self.assertEqual(loaded[field], sheet[field])
+        for field, value in (
+            ("rowData", {"4": {"h": 50}}),
+            ("rowData", {"1": {"h": -1}}),
+            ("rowData", {"2": {"ia": True}}),
+            ("columnData", {"0": {"w": 100_000}}),
+            ("columnData", {"0": {"custom": {"ignored": "value"}}}),
+        ):
+            with self.subTest(field=field, value=value):
+                invalid = {**workbook, "sheets": {"custom": {**sheet, field: value}}}
+                response = self.client.put(path, headers=headers, json={"revision": 1, "workbook": invalid})
+                self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(self.client.get(path, headers=headers).json()["item"]["revision"], 1)
+
+    def test_workbook_drawing_resources_round_trip_and_reject_unsafe_images(self) -> None:
+        headers = self._headers_for("tenant_a")
+        workspace = self._create_workspace(headers, "Gambar")
+        path = f"/v1/workspaces/{workspace}/workbook"
+        image = "data:image/png;base64," + "A" * 64
+        drawing = {"imageSource": image, "transform": {"left": 10, "top": 20, "width": 50, "height": 40}}
+        resource = {
+            "name": "SHEET_DRAWING_PLUGIN",
+            "data": json.dumps({
+                "lembar-kustom": {"data": {"d1": drawing}, "order": ["d1"]}
+            }),
+        }
+        base_sheet = {
+            "id": "lembar-kustom",
+            "name": "Lembar Kustom",
+            "rowCount": 10,
+            "columnCount": 5,
+            "cellData": {},
+        }
+        payload = {
+            "revision": 0,
+            "workbook": {
+                "id": "marketstudio-spreadsheet",
+                "name": "Data Usaha",
+                "sheetOrder": ["lembar-kustom"],
+                "sheets": {"lembar-kustom": base_sheet},
+                "resources": [resource],
+            },
+        }
+        saved = self.client.put(path, headers=headers, json=payload)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        loaded = self.client.get(path, headers=headers)
+        self.assertEqual(loaded.status_code, 200, loaded.text)
+        self.assertEqual(loaded.json()["item"]["workbook"]["resources"], [resource])
+
+        svg = {
+            "name": "SHEET_DRAWING_PLUGIN",
+            "data": json.dumps({"lembar-kustom": {
+                "data": {"d1": {"imageSource": "data:image/svg+xml;base64,PHN2Zz4="}}
+            }}),
+        }
+        linked = {
+            "name": "SHEET_DRAWING_PLUGIN",
+            "data": json.dumps({"ringkasan": {
+                "data": {"d1": drawing}
+            }}),
+        }
+        for bad_resource in (svg, linked):
+            bad = {
+                "revision": 1,
+                "workbook": {**payload["workbook"], "resources": [bad_resource]},
+            }
+            res = self.client.put(path, headers=headers, json=bad)
+            self.assertEqual(res.status_code, 422, res.text)
+
+    def test_xlsx_import_round_trips_export_and_skips_reserved_sheets(self) -> None:
+        import base64
+        import io
+        import zipfile
+
+        headers = self._headers_for("tenant_a")
+        workspace = self._create_workspace(headers, "Impor XLSX")
+        export_path = f"/v1/workspaces/{workspace}/worksheet/export"
+        import_path = f"/v1/workspaces/{workspace}/worksheet/import"
+        snapshot = {"sheetOrder": ["custom"], "sheets": {"custom": {"name": "Lembar", "cellData": {
+            "0": {"0": {"v": "Produk A"}, "1": {"v": 12500}, "2": {"v": True}, "3": {"f": "=1+1", "v": 2}},
+        }}}}
+        exported = self.client.post(export_path, headers=headers, json={"snapshot": snapshot})
+        self.assertEqual(exported.status_code, 200, exported.text)
+        imported = self.client.post(
+            import_path, headers=headers, json={"file": base64.b64encode(exported.content).decode()}
+        )
+        self.assertEqual(imported.status_code, 200, imported.text)
+        result = imported.json()["item"]
+        sheet = result["snapshot"]["sheets"][result["snapshot"]["sheetOrder"][0]]
+        self.assertEqual(sheet["name"], "Lembar")
+        self.assertEqual(sheet["cellData"]["0"]["0"], {"v": "Produk A"})
+        self.assertEqual(sheet["cellData"]["0"]["1"], {"v": 12500})
+        self.assertEqual(sheet["cellData"]["0"]["2"], {"v": True})
+        self.assertEqual(sheet["cellData"]["0"]["3"], {"f": "=1+1", "v": 2})
+
+        main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr(
+                "xl/workbook.xml",
+                f'<workbook xmlns="{main}" xmlns:r="{relationships}"><sheets>'
+                '<sheet name="Ringkasan" sheetId="1" r:id="rId1"/>'
+                '<sheet name="Data" sheetId="2" r:id="rId2"/></sheets></workbook>',
+            )
+            archive.writestr(
+                "xl/_rels/workbook.xml.rels",
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>'
+                '<Relationship Id="rId2" Type="worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+            )
+            archive.writestr(
+                "xl/worksheets/sheet1.xml",
+                f'<worksheet xmlns="{main}"><sheetData><row r="1">'
+                '<c r="A1" t="inlineStr"><is><t>rahasia</t></is></c></row></sheetData></worksheet>',
+            )
+            archive.writestr(
+                "xl/worksheets/sheet2.xml",
+                f'<worksheet xmlns="{main}"><sheetData><row r="1">'
+                '<c r="A1"><v>42</v></c>'
+                '<c r="B1" t="inlineStr"><is><t>_x0001_awal</t></is></c>'
+                '</row></sheetData></worksheet>',
+            )
+        manual = self.client.post(
+            import_path, headers=headers, json={"file": base64.b64encode(buf.getvalue()).decode()}
+        )
+        self.assertEqual(manual.status_code, 200, manual.text)
+        manual_result = manual.json()["item"]
+        self.assertEqual(manual_result["snapshot"]["sheetOrder"], ["data"])
+        self.assertEqual(manual_result["snapshot"]["sheets"]["data"]["cellData"]["0"]["0"], {"v": 42})
+        self.assertEqual(manual_result["snapshot"]["sheets"]["data"]["cellData"]["0"]["1"], {"v": "\x01awal"})
+        self.assertTrue(any("Ringkasan" in note for note in manual_result["limitations"]))
+
+        self.assertEqual(self.client.post(import_path, headers=headers, json={"file": "bukan-base64!"}).status_code, 422)
+        self.assertEqual(
+            self.client.post(
+                import_path, headers=headers, json={"file": base64.b64encode(b"bukan zip").decode()}
+            ).status_code,
+            422,
+        )
+
+    def test_xlsx_import_keeps_long_identifiers_as_text(self) -> None:
+        import base64
+        import io
+        import zipfile
+
+        headers = self._headers_for("tenant_a")
+        workspace = self._create_workspace(headers, "Impor XLSX identitas")
+        import_path = f"/v1/workspaces/{workspace}/worksheet/import"
+        main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr(
+                "xl/workbook.xml",
+                f'<workbook xmlns="{main}" xmlns:r="{relationships}"><sheets>'
+                '<sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>',
+            )
+            archive.writestr(
+                "xl/_rels/workbook.xml.rels",
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+            )
+            archive.writestr(
+                "xl/worksheets/sheet1.xml",
+                f'<worksheet xmlns="{main}"><sheetData><row r="1">'
+                '<c r="A1"><v>0012345</v></c>'
+                '<c r="B1"><v>1234567890123456</v></c>'
+                '<c r="C1"><v>12500</v></c>'
+                '<c r="D1"><v>12.5</v></c>'
+                '</row></sheetData></worksheet>',
+            )
+        imported = self.client.post(
+            import_path, headers=headers, json={"file": base64.b64encode(buf.getvalue()).decode()}
+        )
+        self.assertEqual(imported.status_code, 200, imported.text)
+        result = imported.json()["item"]["snapshot"]
+        cells = result["sheets"][result["sheetOrder"][0]]["cellData"]["0"]
+        self.assertEqual(cells["0"], {"v": "0012345"})
+        self.assertEqual(cells["1"], {"v": "1234567890123456"})
+        self.assertEqual(cells["2"], {"v": 12500})
+        self.assertEqual(cells["3"], {"v": 12.5})
 
     def test_xlsx_exports_local_formulas_and_literal_text(self) -> None:
         headers = self._headers_for("tenant_a")

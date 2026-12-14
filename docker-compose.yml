@@ -26,17 +26,17 @@ services:
     environment:
       - MARKETSTUDIO_ENV=development
       - MARKETSTUDIO_DB_BACKEND=postgres
+      - MARKETSTUDIO_AI_CONFIG_KEYS=${MARKETSTUDIO_AI_CONFIG_KEYS:-}
+      - MARKETSTUDIO_AI_EGRESS_ALLOW=${MARKETSTUDIO_AI_EGRESS_ALLOW:-}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-marketstudio}:${POSTGRES_PASSWORD:-marketstudio_dev_pw}@postgres:5432/${POSTGRES_DB:-marketstudio}
       - DIRECT_DATABASE_URL=postgresql://${POSTGRES_USER:-marketstudio}:${POSTGRES_PASSWORD:-marketstudio_dev_pw}@postgres:5432/${POSTGRES_DB:-marketstudio}
       - MARKETSTUDIO_PG_SSLMODE=${MARKETSTUDIO_PG_SSLMODE:-disable}
       - MARKETSTUDIO_AUTO_MIGRATE=1
       - MARKETSTUDIO_V3_IDENTITIES=/data/identities.json
       - PYTHONPATH=/app
-      - NINE_ROUTER_BASE_URL=${NINE_ROUTER_BASE_URL:-http://host.docker.internal:20128/v1}
+      - NINE_ROUTER_BASE_URL=${NINE_ROUTER_BASE_URL:-}
       - NINE_ROUTER_API_KEY=${NINE_ROUTER_API_KEY:-}
-      - NINE_ROUTER_CHAT_MODEL=${NINE_ROUTER_CHAT_MODEL:-ag/gemini-4-hydrogen-low}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - NINE_ROUTER_CHAT_MODEL=${NINE_ROUTER_CHAT_MODEL:-}
     volumes:
       - .:/app:ro
       - marketstudio-v3-data:/data
@@ -46,6 +46,34 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+
+  worker:
+    container_name: ${MARKETSTUDIO_WORKER_CONTAINER:-marketstudio-worker}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    image: marketstudio-backend:v3-pg
+    command: ["python", "-m", "app.worker"]
+    environment:
+      - MARKETSTUDIO_ENV=${MARKETSTUDIO_ENV:-development}
+      - MARKETSTUDIO_DB_BACKEND=postgres
+      - MARKETSTUDIO_AI_CONFIG_KEYS=${MARKETSTUDIO_AI_CONFIG_KEYS:-}
+      - MARKETSTUDIO_AI_EGRESS_ALLOW=${MARKETSTUDIO_AI_EGRESS_ALLOW:-}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://${POSTGRES_USER:-marketstudio}:${POSTGRES_PASSWORD:-marketstudio_dev_pw}@postgres:5432/${POSTGRES_DB:-marketstudio}}
+      - DIRECT_DATABASE_URL=${DIRECT_DATABASE_URL:-}
+      - MARKETSTUDIO_PG_SSLMODE=${MARKETSTUDIO_PG_SSLMODE:-disable}
+      - MARKETSTUDIO_AUTO_MIGRATE=0
+      - MARKETSTUDIO_WORKER_CONCURRENCY=${MARKETSTUDIO_WORKER_CONCURRENCY:-2}
+      - MARKETSTUDIO_WORKER_SCHEDULER=${MARKETSTUDIO_WORKER_SCHEDULER:-1}
+      - MARKETSTUDIO_WORKER_DRAIN_TIMEOUT=${MARKETSTUDIO_WORKER_DRAIN_TIMEOUT:-20}
+      - PYTHONPATH=/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    restart: unless-stopped
+    stop_grace_period: 25s
 
   frontend:
     container_name: ${MARKETSTUDIO_FRONTEND_CONTAINER:-marketstudio-frontend}

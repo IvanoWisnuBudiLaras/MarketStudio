@@ -312,6 +312,7 @@ class PostgresTenantIsolationIntegrationTest(unittest.TestCase):
         "inventory_pools",
         "inventory_batches",
         "purchases",
+        "offering_photos",
         "offerings",
         "workspace_memberships",
         "workspaces",

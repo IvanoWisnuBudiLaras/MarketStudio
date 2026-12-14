@@ -1,3 +1,4 @@
+import { createWorkspace, accountSwitcher, activeWorkspaceId, businessNavigation } from "./dashboard-ui";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -43,16 +44,17 @@ async function login(page: Page, actor: string, secret: string) {
   const devLoginLink = page.getByRole("button", { name: "Masuk dengan identitas pengembang →" });
   await devLoginLink.waitFor({ state: "visible" });
   await devLoginLink.click();
-  await page.getByLabel("Identitas").fill(actor);
+  await page.getByRole("textbox", { name: "Identitas", exact: true }).fill(actor);
   await page.getByLabel("Kode akses").fill(secret);
   await page.getByRole("button", { name: "Masuk", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Keluar" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Akun dan pengalih usaha" })).toBeVisible();
 }
 
 test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS, live business refresh, 409 conflict & retry, tenant isolation", async ({
   page,
   browser,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const dir = mkdtempSync(join(tmpdir(), "ms-workbook-e2e-"));
   const db = join(dir, "workbook.sqlite3");
   const identities = join(dir, "identities.json");
@@ -94,7 +96,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     // Report a failure after the real Univer command has changed its cells.
     // Instrument only the workbook chunk served to this test browser.
-    const chunks = join(process.cwd(), ".next", "static", "chunks");
+    const chunks = join(process.cwd(), process.env.NEXT_DIST_DIR || ".next", "static", "chunks");
     const workbookChunks = readdirSync(chunks).filter((file) =>
       file.endsWith(".js") && readFileSync(join(chunks, file), "utf8").includes("Proyeksi lembar terhubung gagal diperbarui."),
     );
@@ -103,7 +105,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       const response = await route.fetch();
       const source = await response.text();
       const command = /([\w$]+)\.syncExecuteCommand\(("sheet\.mutation\.set-range-values"),/g;
-      expect([...source.matchAll(command)]).toHaveLength(1);
+      expect([...source.matchAll(command)]).toHaveLength(2);
       const instrumented = source.replace(command,
         '((id, params) => { const result = $1.syncExecuteCommand(id, params); return globalThis.__testLinkedMutation?.(params.subUnitId, result, () => $1.getActiveWorkbook().getSheetBySheetId(params.subUnitId).getMaxRows()) ?? result; })($2,',
       );
@@ -119,25 +121,26 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
 
     await page.getByLabel("Nama usaha").fill("Toko Workbook");
     await page.getByRole("button", { name: "Buat ruang kerja" }).click();
-    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
+    await expect(accountSwitcher(page)).toContainText(
       "Toko Workbook",
     );
 
-    const workspaceId = await page.getByRole("combobox", { name: "Ruang kerja", exact: true }).inputValue();
+    const workspaceId = await activeWorkspaceId(page);
 
     // Record product, purchase, and first sale via Antigravity Business Studio submenus
-    const bizSub = page.getByRole("group", { name: "Submenu Business Studio" });
+    const bizSub = businessNavigation(page);
     await bizSub.getByRole("button", { name: "Produk & Jasa" }).click();
-    await page.getByRole("button", { name: "Tambah Produk / Jasa" }).click();
+    await page.getByRole("button", { name: "Tambah Produk / Jasa", exact: true }).first().click();
     const productDialog = page.getByRole("dialog", { name: "Tambah Produk / Jasa Baru" });
     await productDialog.getByLabel("Nama produk / layanan").fill("Beras Medium");
     await productDialog.getByLabel("Satuan", { exact: true }).fill("kg");
-    await productDialog.getByLabel("Harga jual per satuan (Rp)").fill("14500");
-    await productDialog.getByRole("button", { name: "Simpan produk" }).click();
+    await productDialog.getByLabel("Harga jual (Rp)", { exact: true }).fill("14500");
+    await productDialog.getByRole("button", { name: "Selanjutnya", exact: true }).click();
+    await productDialog.getByRole("button", { name: "Simpan Produk", exact: true }).click();
     await expect(page.getByText("Beras Medium").first()).toBeVisible();
 
     await bizSub.getByRole("button", { name: "Pembelian" }).click();
-    await page.getByRole("button", { name: /^Catat Pembelian/ }).click();
+    await page.getByRole("button", { name: /^Catat Pembelian/ }).first().click();
     const purchaseDialog = page.getByRole("dialog", { name: /^Catat Pembelian/ });
     await purchaseDialog.getByLabel("Jumlah").fill("10");
     await purchaseDialog.getByLabel("Total biaya (Rp)").fill("120000");
@@ -145,7 +148,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect(purchaseDialog).toHaveCount(0);
 
     await bizSub.getByRole("button", { name: "Penjualan" }).click();
-    await page.getByRole("button", { name: "Catat Penjualan", exact: true }).click();
+    await page.getByRole("button", { name: /^Catat Penjualan/ }).first().click();
     const saleDialog = page.getByRole("dialog", { name: "Catat Penjualan Tunai" });
     await saleDialog.getByLabel("Jumlah").fill("2");
     await saleDialog.getByLabel("Total penjualan (Rp)").fill("29000");
@@ -172,7 +175,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       }
       await route.continue();
     });
-    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
+    await page.getByRole("link", { name: "Spreadsheet", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/worksheet`);
     await expect(page.locator('p[role="alert"]')).toContainText("Gagal memuat sementara.");
     await page.getByRole("button", { name: "Muat ulang lembar kerja" }).click();
@@ -278,6 +281,18 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await rename.fill("Lembar Uji Akses");
     await rename.press("Enter");
     await expect(addedTab).toHaveText("Lembar Uji Akses");
+    const reordered = page.waitForResponse((response) =>
+      response.url().endsWith("/workbook") && response.request().method() === "PUT"
+      && response.ok()
+      && response.request().postDataJSON().workbook?.sheetOrder?.[0] === added!.id);
+    await page.getByRole("button", { name: "Geser lembar ke kiri" }).click();
+    await page.getByRole("button", { name: "Simpan lembar kerja" }).click();
+    await reordered;
+    await page.reload();
+    await expect(addedTab).toHaveText("Lembar Uji Akses");
+    await expect.poll(async () => (await tabs.allTextContents()).indexOf("Lembar Uji Akses"))
+      .toBeLessThan((await tabs.allTextContents()).indexOf("Lembar Kustom"));
+    await expect(page.getByRole("button", { name: "Geser lembar ke kiri" })).toBeDisabled();
     await addedTab.click({ button: "right" });
     await page.getByText("Hide", { exact: true }).click();
     await expect(addedTab).toHaveCount(0);
@@ -324,13 +339,13 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     expect(csv.suggestedFilename()).toBe("Ringkasan.csv");
     expect(readFileSync((await csv.path())!, "utf8").length).toBeGreaterThan(1);
 
-    // Resizing the sidebar must resize the existing editor without remounting it.
+    // Fullscreen must resize the existing editor without remounting it.
     await worksheetCanvas.evaluate((canvas) => canvas.setAttribute("data-resize-probe", "same-canvas"));
     const initialWidth = await worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width);
-    await page.getByRole("button", { name: "Ringkas sidebar" }).click();
+    await page.getByRole("button", { name: "Layar penuh", exact: true }).click();
     await expect.poll(() => worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width)).toBeGreaterThan(initialWidth);
     await expect(worksheetCanvas).toHaveAttribute("data-resize-probe", "same-canvas");
-    await page.getByRole("button", { name: "Perluas sidebar" }).click();
+    await page.getByRole("button", { name: "Keluar layar penuh", exact: true }).click();
     await expect.poll(() => worksheetCanvas.evaluate((canvas) => canvas.getBoundingClientRect().width)).toBe(initialWidth);
     await expect(worksheetCanvas).toHaveAttribute("data-resize-probe", "same-canvas");
 
@@ -342,11 +357,33 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await expect(editorRegion.getByText("Lembar Kustom", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);
 
-    // Switch to Ringkasan tab, inspect live Omzet (29000 in C2), verify read-only
-    await editorRegion.getByText("Ringkasan", { exact: true }).click();
+    // Ringkasan is already active after export and fullscreen toggles.
+    await expect(editorRegion.getByRole("tab", { name: "Ringkasan" })).toHaveAttribute("aria-selected", "true");
     await worksheetCanvas.click({ position: { x: 245, y: 52 } }); // C2 (Row 1, Col 2)
     await page.keyboard.press("Control+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("29000");
+
+    const officialDetails = page.getByRole("complementary", { name: "Detail sel resmi" });
+    await expect(officialDetails).toContainText("29000");
+    for (const width of [375, 1440]) {
+      await page.setViewportSize({ width, height: width === 375 ? 812 : 1080 });
+      const tabBar = editorRegion.locator('[data-u-comp="slide-tab-bar"]');
+      await tabBar.evaluate((bar) => { bar.scrollLeft = 165; });
+      await expect.poll(() => tabBar.evaluate((bar) => {
+        const bounds = bar.getBoundingClientRect();
+        const firstVisible = Array.from(bar.querySelectorAll('[data-u-comp="slide-tab-item"]'))
+          .map((item) => item.getBoundingClientRect()).find((item) => item.right > bounds.left + 2);
+        return !firstVisible || firstVisible.left >= bounds.left - 1;
+      })).toBe(true);
+      await expect.poll(async () => {
+        const canvas = await worksheetCanvas.boundingBox();
+        const detail = await officialDetails.boundingBox();
+        return !!(canvas && detail && canvas.y + canvas.height <= detail.y
+          && detail.x >= 0 && detail.x + detail.width <= width + 1);
+      }).toBe(true);
+      await worksheetCanvas.click({ position: { x: 245, y: 52 } });
+      await expect(officialDetails).toContainText("29000");
+    }
 
     // Attempt to overwrite Ringkasan C2 -> must stay read-only (Univer blocks with protected alert)
     await worksheetCanvas.dblclick({ position: { x: 245, y: 52 } });
@@ -422,7 +459,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
       { encoding: "utf8" },
     ).trim();
     const parsedSaved = JSON.parse(savedRow);
-    expect(parsedSaved.rev).toBe(1);
+    expect(parsedSaved.rev).toBe(2);
     expect(parsedSaved.wb.sheetOrder).toEqual(["lembar-kustom"]);
     expect(parsedSaved.wb.sheets["lembar-kustom"].cellData["0"]["0"].f).toBe("=Ringkasan!C2+'Produk & Jasa'!F2");
     expect(parsedSaved.wb.sheets.ringkasan).toBeUndefined();
@@ -534,7 +571,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
         credentials: "same-origin",
         headers,
         body: JSON.stringify({
-          revision: 1,
+          revision: 2,
           workbook: {
             id: "marketstudio-spreadsheet",
             name: "Data Usaha",
@@ -559,7 +596,7 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.getByRole("button", { name: "Simpan lembar kerja" }).click();
     await expect(page.locator('p[role="alert"]')).toContainText("Workbook telah berubah");
     expect(sql(db, "SELECT workbook_json, revision FROM v3_workbooks")).toContain("Versi Server Baru");
-    expect(sql(db, "SELECT workbook_json, revision FROM v3_workbooks")).toContain(", 2)");
+    expect(sql(db, "SELECT workbook_json, revision FROM v3_workbooks")).toContain(", 3)");
 
     // Reload from conflict recovery button
     await page.getByRole("button", { name: "Muat ulang lembar kerja" }).click();
@@ -795,17 +832,67 @@ test("persisted Univer workbook: linked read-only tabs, cross-sheet formula CAS,
     await page.keyboard.press("Delete");
     await page.unroute(remoteFormulaUrl);
 
+    await page.setViewportSize({ width: 375, height: 812 });
+    const longCellText = "Deskripsi panjang untuk memeriksa lebar otomatis dan teks yang dibungkus.";
+    await worksheetCanvas.click({ position: { x: 64, y: 30 } });
+    await page.keyboard.press("Delete");
+    await worksheetCanvas.dblclick({ position: { x: 64, y: 30 } });
+    await page.keyboard.insertText(longCellText);
+    await page.keyboard.press("Enter");
+    await worksheetCanvas.click({ position: { x: 64, y: 30 } });
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(longCellText);
+    await page.getByRole("button", { name: "Lebar otomatis" }).click();
+    await page.getByRole("button", { name: "Bungkus teks" }).click();
+    await page.getByRole("button", { name: "Tinggi otomatis" }).click();
+    const sized = page.waitForResponse((response) => response.url().endsWith("/workbook")
+      && response.request().method() === "PUT" && response.ok());
+    await page.getByRole("button", { name: "Simpan lembar kerja" }).click();
+    const dimensions = (await sized).request().postDataJSON().workbook.sheets["lembar-kustom"];
+    expect(dimensions.columnData["0"].w).toBeGreaterThan(72);
+    expect(dimensions.cellData["0"]["0"]).toMatchObject({ v: longCellText, s: expect.anything() });
+    expect(dimensions.cellData["0"]["5"]).toBeUndefined();
+    await expect(page.getByText("Tersimpan", { exact: true })).toBeVisible();
+
+    const catalogSummary = "Kelola katalog dari Spreadsheet";
+    await page.getByText(catalogSummary, { exact: true }).click();
+    await page.getByRole("textbox", { name: "Nama baris 1", exact: true }).fill("Kopi penguncian grid");
+    await page.getByRole("textbox", { name: "Satuan baris 1", exact: true }).fill("pcs");
+    await page.getByRole("textbox", { name: "Harga jual baris 1", exact: true }).fill("18000");
+    const queuedImport = page.waitForResponse((response) => response.url().endsWith("/offerings/import-jobs")
+      && response.request().method() === "POST" && response.status() === 202);
+    await page.getByRole("button", { name: "Simpan baris katalog" }).click();
+    await queuedImport;
+    await expect(page.getByRole("textbox", { name: "Nama baris 1", exact: true })).toBeDisabled();
+    const peer = await page.context().newPage();
+    try {
+      await peer.goto(`${origin}/worksheet`);
+      for (let reload = 0; reload < 2; reload += 1) {
+        if (reload) await peer.reload();
+        await peer.getByText(catalogSummary, { exact: true }).click();
+        await expect(peer.getByText("Impor katalog sedang berjalan di sesi lain. Grid terkunci sampai pekerjaan selesai.")).toBeVisible();
+        await expect(peer.getByRole("textbox", { name: "Nama baris 1", exact: true })).toBeDisabled();
+        await expect(peer.getByRole("button", { name: "Simpan baris katalog" })).toBeDisabled();
+      }
+      execFileSync(python, ["-c", "import sys; from app.jobs import JobWorker; from app.service import BaselineService; service=BaselineService(sys.argv[1]); JobWorker(service).run_once(); service.close()", db], { cwd: root, env });
+      await expect(peer.getByRole("textbox", { name: "Nama baris 1", exact: true })).toBeEnabled();
+      await expect(page.getByText("1 baris tersimpan, 0 baris perlu dikoreksi.")).toBeVisible();
+    } finally {
+      await peer.close();
+    }
+    await page.getByText(catalogSummary, { exact: true }).click();
+
+    await page.getByRole("button", { name: "Ekspor", exact: true }).click();
+    const mobileCsv = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Ekspor ke .csv" }).click();
+    expect((await mobileCsv).suggestedFilename()).toMatch(/\.csv$/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    await page.setViewportSize({ width: 1440, height: 1080 });
+
     // Create a second workspace -> must NOT see first workspace's legacy sheet or button
-    await page.getByRole("link", { name: "Business Studio", exact: true }).click();
-    await page.getByRole("button", { name: "Pengaturan" }).click();
-    await page.getByText("Buat profil usaha", { exact: true }).click();
-    const createWsPanel = page.locator("details", { hasText: "Buat profil usaha" });
-    await createWsPanel.getByLabel("Nama usaha").fill("Toko Tanpa Legacy");
-    await createWsPanel.getByRole("button", { name: "Buat ruang kerja" }).click();
-    const selector = page.getByRole("combobox", { name: "Ruang kerja", exact: true });
-    await selector.selectOption({ label: "Toko Tanpa Legacy" });
-    await expect(selector.locator("option:checked")).toHaveText("Toko Tanpa Legacy");
-    await page.getByRole("link", { name: "Spreadsheet Studio", exact: true }).click();
+    await page.getByRole("link", { name: /MarketStudio/ }).last().click();
+    await createWorkspace(page, "Toko Tanpa Legacy");
+    await page.getByRole("link", { name: "Spreadsheet", exact: true }).click();
     await expect(worksheetCanvas).toBeVisible();
     await expect(page.getByRole("button", { name: "Buka lembar lama" })).toHaveCount(0);
 

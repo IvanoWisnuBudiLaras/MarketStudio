@@ -503,10 +503,14 @@ class BaselineIntegrationTest(unittest.TestCase):
         self._request("POST", f"/v1/workspaces/{ws_id}/purchases", {"offering_id": off_dec_id, "qty": "0.1", "total_cost_idr": 100}, token=self.token_a)
         self._request("POST", f"/v1/workspaces/{ws_id}/purchases", {"offering_id": off_dec_id, "qty": "0.2", "total_cost_idr": 200}, token=self.token_a)
         with closing(sqlite3.connect(self.db_path)) as conn:
-            conn.execute("DELETE FROM inventory_pools WHERE workspace_id = ?", (ws_id,))
+            conn.execute("DELETE FROM inventory_pools WHERE workspace_id = ? AND offering_id = ?", (ws_id, off_dec_id))
             conn.commit()
         init_db(self.db_path)
         with closing(sqlite3.connect(self.db_path)) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT qty_on_hand, total_value_idr FROM inventory_pools WHERE workspace_id = ? AND offering_id = ?",
+                (ws_id, off_id),
+            ).fetchone(), pool_pre)
             pool_dec = conn.execute(
                 "SELECT qty_on_hand, total_value_idr FROM inventory_pools WHERE workspace_id = ? AND offering_id = ?",
                 (ws_id, off_dec_id),

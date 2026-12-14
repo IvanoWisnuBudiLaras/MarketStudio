@@ -128,8 +128,8 @@ export default function LandingPage() {
                       ["Antar Pesanan Lokal", "Rp 15.000", "46,67%"],
                     ].map(([name, price, margin]) => (
                       <div key={name} className="grid grid-cols-[1.4fr_1fr_0.7fr] gap-2 px-3 py-2 border-t border-[var(--border)] items-center">
-                        <span className="font-medium text-[var(--text-primary)] truncate">{name}</span>
-                        <span className="text-right tabular-nums text-[var(--text-secondary)]">{price}</span>
+                        <span className="font-semibold text-[var(--text-primary)] truncate">{name}</span>
+                        <span className="text-right tabular-nums font-medium text-[var(--text-primary)]">{price}</span>
                         <span className="text-right tabular-nums font-semibold text-[var(--primary)]">{margin}</span>
                       </div>
                     ))}

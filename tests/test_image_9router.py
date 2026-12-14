@@ -22,14 +22,111 @@ from unittest import mock
 
 from app.creative import encode_png_rgb
 from app.db import db_transaction, init_db
-from app.image_9router import IMAGE_MODEL_ID, MAX_PROMPT_CHARS, generate_9router_image, list_image_models
+from app.image_9router import MAX_PROMPT_CHARS, generate_9router_image, list_image_models
 from app.server import create_server
 from app.service import SYNTHETIC_PRINCIPALS
+
+IMAGE_MODEL_ID = "fixture/image"
 
 
 def _make_valid_png(width: int = 8, height: int = 6) -> bytes:
     row = bytes((37, 99, 235)) * width
     return encode_png_rgb(width, height, row * height)
+
+
+class RemoteImageOutputTest(unittest.TestCase):
+    def test_download_uses_existing_provider_slot(self):
+        from app.image_9router import parse_9router_image_response
+
+        slot = threading.BoundedSemaphore(1)
+        self.assertTrue(slot.acquire(blocking=False))
+        opener = mock.Mock()
+        opener.open.return_value = io.BytesIO(_make_valid_png())
+        lease = [False]
+        with mock.patch("app.image_9router.egress.build_opener", return_value=opener), mock.patch("app.image_9router._IMAGE_SLOTS", slot):
+            item = parse_9router_image_response(b'{"data":[{"url":"https://example.test/image"}]}', configured_model="fixture", deadline=time.monotonic() + 5, slot_lease=lease)
+            self.assertEqual(item["mime_type"], "image/png")
+            self.assertTrue(lease[0])
+            self.assertTrue(slot.acquire(timeout=1))
+            slot.release()
+
+    def test_stalled_resolution_does_not_hold_caller_past_deadline(self):
+        from app.domain import DomainError
+        from app.image_9router import _fetch_provider_image
+
+        release = threading.Event()
+        stopped = threading.Event()
+        opener = mock.Mock()
+
+        def stalled_open(*args, **kwargs):
+            try:
+                release.wait(2)
+                raise TimeoutError
+            finally:
+                stopped.set()
+
+        opener.open.side_effect = stalled_open
+        slot = threading.BoundedSemaphore(1)
+        start = time.monotonic()
+        try:
+            with mock.patch("app.image_9router.egress.build_opener", return_value=opener), mock.patch("app.image_9router._IMAGE_SLOTS", slot):
+                with self.assertRaises(DomainError) as raised:
+                    _fetch_provider_image("https://example.test/image", start + 0.05)
+                self.assertEqual(raised.exception.code, "image_provider_timeout")
+                self.assertLess(time.monotonic() - start, 0.5)
+                with self.assertRaises(DomainError) as busy:
+                    _fetch_provider_image("https://example.test/other", time.monotonic() + 1)
+                self.assertEqual(busy.exception.code, "image_provider_rate_limited")
+                release.set()
+                self.assertTrue(stopped.wait(1))
+                self.assertTrue(slot.acquire(timeout=1))
+                slot.release()
+        finally:
+            release.set()
+            self.assertTrue(stopped.wait(1))
+
+    def test_slow_chunks_stop_at_deadline(self):
+        from app.domain import DomainError
+        from app.image_9router import _fetch_provider_image
+
+        class SlowResponse(io.BytesIO):
+            def read1(self, size=-1):
+                time.sleep(0.03)
+                return b"x"
+
+        opener = mock.Mock()
+        opener.open.return_value = SlowResponse()
+        with mock.patch("app.image_9router.egress.build_opener", return_value=opener):
+            with self.assertRaises(DomainError) as raised:
+                _fetch_provider_image("https://example.test/image", time.monotonic() + 0.05)
+        self.assertEqual(raised.exception.code, "image_provider_timeout")
+
+    def test_https_image_uses_public_only_egress_without_authentication(self):
+        from app.image_9router import parse_9router_image_response
+
+        opener = mock.Mock()
+        opener.open.return_value = io.BytesIO(_make_valid_png())
+        body = json.dumps({"data": [{"url": "https://cdn.example.test/output.png?signature=fixture"}]}).encode()
+        with mock.patch("app.image_9router.egress.build_opener", return_value=opener) as build:
+            item = parse_9router_image_response(body, configured_model="muse-web/muse-image", deadline=time.monotonic() + 5)
+        self.assertEqual(item["mime_type"], "image/png")
+        self.assertTrue(build.call_args.kwargs["public_only"])
+        request = opener.open.call_args.args[0]
+        self.assertIsNone(request.get_header("Authorization"))
+        self.assertEqual(request.get_method(), "GET")
+
+    def test_remote_output_rejects_non_https_and_oversized_data(self):
+        from app.domain import DomainError
+        from app.image_9router import parse_9router_image_response
+
+        for url in ("http://127.0.0.1/x", "https://user:pass@example.test/x", "https://example.test/x#fragment"):
+            with self.subTest(url=url), self.assertRaises(DomainError):
+                parse_9router_image_response(json.dumps({"data": [{"url": url}]}).encode(), configured_model="fixture", deadline=time.monotonic() + 5)
+        opener = mock.Mock()
+        opener.open.return_value = io.BytesIO(b"x" * 9)
+        with mock.patch("app.image_9router.MAX_IMAGE_BYTES", 8), mock.patch("app.image_9router.egress.build_opener", return_value=opener):
+            with self.assertRaises(DomainError):
+                parse_9router_image_response(b'{"data":[{"url":"https://example.test/x"}]}', configured_model="fixture", deadline=time.monotonic() + 5)
 
 
 def _make_valid_jpeg(width: int = 16, height: int = 12) -> bytes:
@@ -201,6 +298,12 @@ class Image9RouterSliceTest(unittest.TestCase):
         _Mock9RouterImageHandler.received_requests.clear()
         _MockArtifactHostHandler.requests_received.clear()
 
+        # Kuota AI diuji terpisah di tests/test_ai_quota.py; beri ruang agar beberapa
+        # generasi dalam satu hari uji tidak saling memblokir.
+        limits = mock.patch.dict("app.quota.DEFAULT_DAILY_LIMITS", {"chat": 1000, "image": 1000})
+        limits.start()
+        self.addCleanup(limits.stop)
+
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.db_path = str(Path(self.tmpdir.name) / "image_9router.sqlite3")
@@ -241,6 +344,9 @@ class Image9RouterSliceTest(unittest.TestCase):
             return exc.code, payload
 
     def _table_counts(self) -> dict[str, int]:
+        # Tabel kuota AI mencatat pemakaian, bukan artefak gambar; dikecualikan dari
+        # pemeriksaan "tidak ada penyimpanan".
+        quota_tables = {"ai_daily_usage", "ai_quota_reservations"}
         with db_transaction(self.db_path) as conn:
             tables = [
                 r["name"]
@@ -248,7 +354,7 @@ class Image9RouterSliceTest(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
                 ).fetchall()
             ]
-            return {t: conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()["c"] for t in tables}
+            return {t: conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()["c"] for t in tables if t not in quota_tables}
 
     def test_models_image_endpoint_auth_and_single_model_contract(self) -> None:
         status, err = self._http("GET", "/v1/models/image")
@@ -259,10 +365,8 @@ class Image9RouterSliceTest(unittest.TestCase):
             status, payload = self._http("GET", "/v1/models/image", headers=self.owner_headers)
         self.assertEqual(status, 200)
         self.assertEqual(payload["object"], "list")
-        self.assertEqual(
-            payload["data"],
-            [{"id": "ag/gemini-3.1-flash-image", "object": "model", "owned_by": "ag"}],
-        )
+        self.assertFalse(payload["configured"])
+        self.assertEqual(payload["data"], [])
         self.assertEqual(list_image_models()["data"], payload["data"])
 
     def test_workspace_auth_isolation_and_role_guards(self) -> None:
@@ -444,7 +548,7 @@ class Image9RouterSliceTest(unittest.TestCase):
     def test_rejects_remote_urls_redirects_svg_and_corrupt_outputs(self) -> None:
         path = f"/v1/workspaces/{self.ws_id}/images/generations"
         for mode, expected_status, expected_code in (
-            ("remote_url", 502, "image_output_unsupported"),
+            ("remote_url", 502, "image_output_invalid"),
             ("svg_data_url", 502, "image_output_unsupported"),
             ("svg_b64", 502, "image_output_unsupported"),
             ("corrupt_png", 502, "image_output_invalid"),

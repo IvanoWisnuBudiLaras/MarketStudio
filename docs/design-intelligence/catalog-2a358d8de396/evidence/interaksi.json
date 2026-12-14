@@ -1,0 +1,24 @@
+{
+  "addOpen": {
+    "focus": "Tambah Produk / Jasa",
+    "inside": false,
+    "dialogs": 1
+  },
+  "addTab": {
+    "focus": "Aktif (30)",
+    "inside": false,
+    "dialogs": 1
+  },
+  "addEscape": {
+    "focus": "Aktif (30)",
+    "inside": false,
+    "dialogs": 1
+  },
+  "importOpen": {
+    "focus": "Impor",
+    "inside": false,
+    "dialogs": 1
+  },
+  "preview": "Impor Data Produk & Jasa\nTutup\nLangkah 2 dari 3\nPratinjau & Validasi\nTotal baris: 1 · Valid: 1 · Perlu perbaikan: 0\nBARIS\tNAMA\tTIPE\tHARGA\tSTATUS\n2\tUji audit\tBarang\t25000\tValid\nKembali\nImpor 1 Baris Valid",
+  "errors": []
+}

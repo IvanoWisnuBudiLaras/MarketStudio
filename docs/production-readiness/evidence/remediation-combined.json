@@ -1,0 +1,23 @@
+{
+  "variant": "combined",
+  "n": 1387,
+  "rps": 138.7,
+  "p50": 144.8,
+  "p95": 187.1,
+  "errors": 0,
+  "cpu_set": [
+    2,
+    3
+  ],
+  "memory_api_and_worker_bytes": 1610612736,
+  "memory_postgres_bytes": 536870912,
+  "seconds": 10,
+  "http_concurrency": 20,
+  "seeded_job_history": 100000,
+  "bulk_import_jobs_enqueued": 1200,
+  "worker_concurrency": 1,
+  "postgres_snapshot_mib": 78.84,
+  "api_and_worker_memory_peak_bytes": 99237888,
+  "bulk_import_jobs_succeeded_at_snapshot": 80,
+  "bulk_import_jobs_queued_at_snapshot": 1120
+}

@@ -1,0 +1,4 @@
+{"variant": "before", "n": 1196, "rps": 119.6, "p50": 168.2, "p95": 205.2, "errors": 0}
+{"variant": "after", "n": 1761, "rps": 176.1, "p50": 114.4, "p95": 136.8, "errors": 0}
+{"variant": "after", "n": 1587, "rps": 158.7, "p50": 120.4, "p95": 175.3, "errors": 0}
+{"variant": "before", "n": 1219, "rps": 121.9, "p50": 168.9, "p95": 200.8, "errors": 0}

@@ -87,23 +87,23 @@ export function SalesTrendChart({
 
   if (loading) {
     return (
-      <div className="bento-card chart-card" aria-busy="true">
+      <div className="bento-card chart-card h-full flex flex-col" aria-busy="true">
         <div className="skeleton skeleton-title w-40 mb-3" />
-        <div className="skeleton h-44 w-full rounded-xl" />
+        <div className="skeleton flex-1 w-full rounded-xl" />
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="bento-card chart-card">
+      <div className="bento-card chart-card h-full flex flex-col">
         <div className="chart-header">
           <div>
             <h3 className="chart-title"><BarChart3 size={17} aria-hidden />Tren Penjualan</h3>
             <p className="chart-subtitle">Data aktual periode berjalan</p>
           </div>
         </div>
-        <div className="state-box error" role="alert">
+        <div className="state-box error flex-1" role="alert">
           <p>{error}</p>
           <button type="button" className="btn-secondary" onClick={onRetry}>Muat ulang grafik</button>
         </div>

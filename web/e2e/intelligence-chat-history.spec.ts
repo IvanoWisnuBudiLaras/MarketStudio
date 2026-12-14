@@ -1,3 +1,4 @@
+import { createWorkspace, accountSwitcher, activeWorkspaceId, selectWorkspace, signOut, submitRegistration } from "./dashboard-ui";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -53,15 +54,12 @@ async function registerAndOnboard(
   await page.getByLabel("NPWP (15 atau 16 Digit)").fill(opts.npwp);
   await page.getByLabel("Alamat Email").fill(opts.email);
   await page.getByLabel("Kata Sandi").fill("SandiKuat123!");
-  await page.getByRole("button", { name: "Buat Akun" }).click();
+  await submitRegistration(page);
 
   await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
   await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
 
-  await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
-  await page.getByLabel("Kategori Usaha").fill("F&B / Kuliner");
-  await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
-  await expect(page.getByRole("combobox", { name: "Ruang kerja" }).locator("option:checked")).toHaveText(
+  await expect(accountSwitcher(page)).toContainText(
     opts.businessName,
   );
 }
@@ -155,22 +153,17 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       email: "owner-a1@kopi.id",
       npwp: "01.234.567.4-901.000",
     });
-    const wsA1 = await page.getByRole("combobox", { name: "Ruang kerja" }).inputValue();
+    const wsA1 = await activeWorkspaceId(page);
 
     // Create second workspace A2 for Account A while in Business Studio (Pengaturan)
-    await page.getByRole("button", { name: "Pengaturan" }).click();
-    await page.locator("details summary", { hasText: "Buat profil usaha" }).click();
-    const createWsPanel = page.locator("details", { hasText: "Buat profil usaha" });
-    await createWsPanel.getByLabel("Nama usaha").fill("Roti A2");
-    await createWsPanel.getByRole("button", { name: "Buat ruang kerja" }).click();
-    await expect(page.getByRole("combobox", { name: "Ruang kerja" }).locator("option")).toHaveCount(2);
+    const wsA2 = await createWorkspace(page, "Roti A2");
 
     // Switch back to Workspace A1 explicitly
-    await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA1);
-    await expect(page.getByRole("combobox", { name: "Ruang kerja" }).locator("option:checked")).toHaveText("Kopi A1");
+    await selectWorkspace(page, wsA1);
+    await expect(accountSwitcher(page)).toContainText("Kopi A1");
 
     // Open Intelligence Studio
-    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await page.getByRole("button", { name: "Asisten AI", exact: true }).click();
     const chatPanel = page.getByTestId("intelligence-chat-panel");
     await expect(chatPanel).toBeVisible();
     await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
@@ -196,7 +189,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
 
     // 2. Reload page -> verify both conversations and cancelled partial response persisted
     await page.reload();
-    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await page.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(chatPanel.getByText("Riwayat lokal (2/30)")).toBeVisible();
     await expect(chatPanel.getByText("Jawaban untuk: Tanya A1 kedua")).toBeVisible();
 
@@ -210,21 +203,16 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await chatPanel.getByRole("button", { name: "Hapus percakapan Tanya A1 pertama" }).click();
     await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
     await page.reload();
-    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await page.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
     await expect(chatPanel.getByText("Jawaban untuk: Tanya A1 kedua")).toBeVisible();
 
     // 3. Different workspace (A2): isolated partition
-    const wsOptions = await page
-      .getByRole("combobox", { name: "Ruang kerja" })
-      .locator("option")
-      .evaluateAll((els) => els.map((e) => ({ value: (e as HTMLOptionElement).value, text: e.textContent })));
-    const wsA2 = wsOptions.find((o) => o.text === "Roti A2")!.value;
 
     await page.route(`**/api/workspaces/${wsA2}/capabilities`, (route) => route.fulfill({
       status: 502, json: { code: "upstream_unavailable", message: "Akses uji belum tersedia." },
     }), { times: 1 });
-    await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await selectWorkspace(page, wsA2);
     await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await expect(chatPanel.getByText("Tanya A1 kedua")).toHaveCount(0);
 
@@ -236,7 +224,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await input.fill("Race stream A2");
     await chatPanel.getByRole("button", { name: "Kirim" }).click();
     await expect(chatPanel.getByText("Awal stream")).toBeVisible();
-    await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA1);
+    await selectWorkspace(page, wsA1);
 
     // Wait briefly for any late abort/persist settlement; A1 must still only have Tanya A1 kedua
     await page.waitForTimeout(300);
@@ -248,7 +236,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await chatPanel.getByRole("button", { name: "Bersihkan riwayat" }).click();
     await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
 
-    await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
+    await selectWorkspace(page, wsA2);
     await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
     await expect(chatPanel.getByText("Jawaban untuk: Tanya A2 pertama")).toBeVisible();
     await expect(chatPanel.getByText("Race stream A2")).toBeVisible();
@@ -280,7 +268,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await page.route("**/api/auth/logout", (route) => route.fulfill({
       status: 502, json: { code: "upstream_unavailable", message: "Logout uji belum tersedia." },
     }), { times: 1 });
-    await page.getByRole("button", { name: "Keluar" }).click();
+    await signOut(page);
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
 
     await registerAndOnboard(page, {
@@ -290,7 +278,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
       npwp: "01.234.567.4-902.000",
     });
 
-    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await page.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await expect(chatPanel.getByText("Tanya A2 pertama")).toHaveCount(0);
 
@@ -299,12 +287,12 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await expect(chatPanel.getByText("Jawaban untuk: Tanya B1 rahasia")).toBeVisible();
 
     // Switch back to Account A -> A still sees A2's conversation and zero B1 data
-    await page.getByRole("button", { name: "Keluar" }).click();
+    await signOut(page);
     await page.getByLabel("Email", { exact: true }).fill("owner-a1@kopi.id");
     await page.getByLabel("Password", { exact: true }).fill("SandiKuat123!");
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
-    await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(page, wsA2);
+    await page.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
     await expect(chatPanel.getByText("Jawaban untuk: Tanya A2 pertama")).toBeVisible();
     await expect(chatPanel.getByText("Tanya B1 rahasia")).toHaveCount(0);
@@ -350,8 +338,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     });
 
     await heldPage.goto(`${origin}/app`);
-    await heldPage.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await heldPage.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(heldPage, wsA2);
+    await heldPage.getByRole("button", { name: "Asisten AI", exact: true }).click();
     const heldPanel = heldPage.getByTestId("intelligence-chat-panel");
     await expect(heldPanel.getByText("Memuat riwayat lokal…")).toBeVisible();
     await expect(heldPanel.getByText("Memuat riwayat percakapan lokal…")).toBeVisible();
@@ -361,10 +349,13 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await expect(heldPanel.getByRole("button", { name: "Kirim" })).toBeDisabled();
     await expect(heldPanel.getByRole("button", { name: "Ringkasan omzet, HPP, dan arus kas hari ini" })).toHaveCount(0);
 
+    await heldPage.getByRole("button", { name: "Chat Baru", exact: true }).click();
     await heldPage.evaluate(() => {
       (window as unknown as { __releaseHeldIdbGet?: () => void }).__releaseHeldIdbGet?.();
     });
     await expect(heldPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
+    await expect(heldPanel.getByText("Jawaban untuk: Tanya A2 pertama")).toHaveCount(0);
+    await heldPanel.getByRole("button", { name: "Tanya A2 pertama", exact: true }).click();
     await expect(heldPanel.getByText("Jawaban untuk: Tanya A2 pertama")).toBeVisible();
     await expect(heldPanel.getByRole("button", { name: "Percakapan baru" })).toBeEnabled();
     await expect(heldPanel.getByLabel("Pertanyaan asisten Intelligence Studio")).toBeEnabled();
@@ -378,8 +369,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     const tab2 = await context.newPage();
     tab2.on("pageerror", (e) => errors.push(e.message));
     await tab2.goto(`${origin}/app`);
-    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(tab2, wsA2);
+    await tab2.getByRole("button", { name: "Asisten AI", exact: true }).click();
     const tab2Panel = tab2.getByTestId("intelligence-chat-panel");
     await expect(tab2Panel.getByText("Riwayat lokal (1/30)")).toBeVisible();
 
@@ -401,8 +392,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
 
     // Tab 2 still sees 0 conversations after reload
     await tab2.reload();
-    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(tab2, wsA2);
+    await tab2.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
 
     // New conversation after clear in Tab 1 saves cleanly and persists across reload
@@ -411,8 +402,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await expect(chatPanel.getByText("Jawaban untuk: Percakapan baru pasca clear")).toBeVisible();
     await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
     await page.reload();
-    await page.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await page.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(page, wsA2);
+    await page.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(chatPanel.getByText("Riwayat lokal (1/30)")).toBeVisible();
     await expect(chatPanel.getByText("Jawaban untuk: Percakapan baru pasca clear")).toBeVisible();
 
@@ -434,8 +425,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
 
     // Reload Tab 2 so both tabs hold X and Y at generation g
     await tab2.reload();
-    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(tab2, wsA2);
+    await tab2.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(tab2Panel.getByText("Riwayat lokal (2/30)")).toBeVisible();
 
     // Tab 2 deletes X (generation g -> g+1)
@@ -453,8 +444,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await chatPanel.getByRole("button", { name: "Hapus percakapan Percakapan Y" }).click();
     await expect(chatPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await tab2.reload();
-    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(tab2, wsA2);
+    await tab2.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await expect(tab2Panel.getByText("Percakapan X")).toHaveCount(0);
 
@@ -484,8 +475,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     });
 
     await resyncPage.goto(`${origin}/app`);
-    await resyncPage.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await resyncPage.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(resyncPage, wsA2);
+    await resyncPage.getByRole("button", { name: "Asisten AI", exact: true }).click();
     const resyncPanel = resyncPage.getByTestId("intelligence-chat-panel");
     await expect(resyncPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
 
@@ -496,8 +487,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
 
     // Tab 2 loads and deletes Percakapan Z
     await tab2.reload();
-    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(tab2, wsA2);
+    await tab2.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(tab2Panel.getByText("Riwayat lokal (1/30)")).toBeVisible();
     await tab2Panel.getByRole("button", { name: "Hapus percakapan Percakapan Z" }).click();
     await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
@@ -516,8 +507,8 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     await resyncPanel.getByRole("button", { name: "Kirim" }).click();
     await expect(resyncPanel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await tab2.reload();
-    await tab2.getByRole("combobox", { name: "Ruang kerja" }).selectOption(wsA2);
-    await tab2.getByRole("button", { name: "Intelligence Studio" }).click();
+    await selectWorkspace(tab2, wsA2);
+    await tab2.getByRole("button", { name: "Asisten AI", exact: true }).click();
     await expect(tab2Panel.getByText("Riwayat lokal (0/30)")).toBeVisible();
     await expect(tab2Panel.getByText("Percakapan Z")).toHaveCount(0);
 
@@ -541,7 +532,7 @@ test("intelligence chat IndexedDB history: reload, conversations, 2 accounts, 2 
     });
 
     await errorPage.goto(`${origin}/app`);
-    await errorPage.getByRole("button", { name: "Intelligence Studio" }).click();
+    await errorPage.getByRole("button", { name: "Asisten AI", exact: true }).click();
     const errPanel = errorPage.getByTestId("intelligence-chat-panel");
     await expect(errPanel.getByTestId("chat-storage-error")).toContainText("IndexedDB diblokir kebijakan browser");
     await expect(errPanel.getByTestId("chat-storage-error")).toContainText("Chat tetap berjalan sementara di memori");

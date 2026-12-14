@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable
@@ -24,6 +25,12 @@ MAX_CELL_TEXT_LEN = 4096
 MAX_STYLES = 256
 MAX_STYLE_BYTES = 1024
 MAX_WORKBOOK_JSON_BYTES = 524_288
+MAX_WORKBOOK_RESOURCE_CHARS = 380_000
+MAX_DRAWING_RESOURCES = 4
+MAX_DRAWINGS_PER_SHEET = 100
+MAX_IMAGE_CHARS = 300_000
+_DRAWING_RESOURCE_NAME = "SHEET_DRAWING_PLUGIN"
+_IMAGE_DATA_URL_RE = re.compile(r"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$")
 
 DEFAULT_WORKBOOK_ID = "marketstudio-spreadsheet"
 DEFAULT_WORKBOOK_NAME = "Data Usaha"
@@ -32,8 +39,8 @@ DEFAULT_CUSTOM_SHEET_NAME = "Lembar Kustom"
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
-_WORKBOOK_KEYS = frozenset({"id", "name", "sheetOrder", "sheets", "styles"})
-_SHEET_KEYS = frozenset({"id", "name", "rowCount", "columnCount", "tabColor", "cellData", "hidden"})
+_WORKBOOK_KEYS = frozenset({"id", "name", "sheetOrder", "sheets", "styles", "resources"})
+_SHEET_KEYS = frozenset({"id", "name", "rowCount", "columnCount", "tabColor", "cellData", "hidden", "rowData", "columnData"})
 _CELL_KEYS = frozenset({"v", "t", "f", "s"})
 
 LINKED_SHEET_DEFS: tuple[dict[str, Any], ...] = (
@@ -123,16 +130,28 @@ LINKED_SHEET_NAMES_LOWER = frozenset(item["name"].lower() for item in LINKED_SHE
 def ensure_workbook_table(service: Any) -> None:
     """Idempotently ensure v3_workbooks exists on local SQLite V3 startup."""
     with service._tx(immediate=True) as conn:
-        conn.execute(
-            """
+        table = """
             CREATE TABLE IF NOT EXISTS v3_workbooks (
-                workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+                workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+                workbook_id TEXT NOT NULL DEFAULT 'default',
+                display_name TEXT NOT NULL DEFAULT 'Data Usaha',
+                workbook_kind TEXT NOT NULL DEFAULT 'template' CHECK (workbook_kind IN ('template', 'custom')),
                 workbook_json TEXT NOT NULL,
                 revision INTEGER NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, workbook_id)
             )
-            """
-        )
+        """
+        conn.execute(table)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(v3_workbooks)").fetchall()}
+        if "workbook_id" not in columns:
+            conn.execute("ALTER TABLE v3_workbooks RENAME TO v3_workbooks_single")
+            conn.execute(table)
+            conn.execute(
+                """INSERT INTO v3_workbooks (workspace_id, workbook_json, revision, updated_at)
+                   SELECT workspace_id, workbook_json, revision, updated_at FROM v3_workbooks_single"""
+            )
+            conn.execute("DROP TABLE v3_workbooks_single")
 
 
 def _text_cell(value: str) -> dict[str, Any]:
@@ -547,7 +566,8 @@ def _finance_projection(report: dict[str, Any], columns: list[str]) -> dict[str,
         net += amount if incoming else -amount
         rows.append([
             _text_cell(_format_local_timestamp(item["occurred_at"], period["timezone"])),
-            _text_cell("Masuk" if incoming else "Keluar"), _text_cell(item["reference_type"]),
+            _text_cell("Masuk" if incoming else "Keluar"),
+            _text_cell("Pembalikan transaksi" if item["reference_type"] == "transaction_reversal" else item["reference_type"]),
             _text_cell(item["reference_id"]), _number_cell(amount), _number_cell(net),
         ])
     return _period_projection(columns, rows, period)
@@ -606,6 +626,58 @@ def _bep_rows(offerings: list[dict[str, Any]], fixed_cost: int | None) -> list[l
     return rows
 
 
+# Methods describe the server projection, never spreadsheet-side substitutes.
+_LINKED_METHODS = {
+    "ringkasan": ("Laporan harian", [
+        "Nama metrik laporan harian.", "Tanggal usaha dan zona waktu laporan.", "Agregat resmi dari layanan laporan.",
+        "Mata uang atau satuan sumber.", "Status dan keterangan dari laporan.",
+    ]),
+    "produk-jasa": ("Katalog usaha", [
+        "ID produk dari katalog.", "Nama produk dari katalog.", "Jenis produk atau jasa dari katalog.", "Satuan jual.",
+        "Rata-rata tertimbang untuk barang. Jasa memakai biaya yang dimasukkan; gabungan memakai kedua sumber. Hak akses dapat menyembunyikan HPP.",
+        "Harga jual satuan terakhir yang tersimpan.", "Status aktif atau arsip dari katalog.",
+    ]),
+    "pembelian": ("Ledger pembelian", [
+        "Waktu efektif transaksi dalam zona waktu usaha.", "ID pembelian tercatat.", "Nama atau ID produk transaksi.",
+        "Jumlah unit dari pembelian.", "Satuan produk.", "Nominal pembelian yang dicatat pada transaksi.", "Metode pembayaran dari transaksi.",
+    ]),
+    "penjualan": ("Ledger penjualan", [
+        "Waktu efektif transaksi dalam zona waktu usaha.", "ID baris penjualan atau ID transaksi.", "Nama atau ID produk transaksi.",
+        "Jenis produk pada baris transaksi.", "Jumlah unit yang dijual.", "Satuan produk.",
+        "Nominal yang disimpan ketika penjualan dicatat.", "HPP aktual yang disimpan pada penjualan; biaya terbuka tidak ditaksir.",
+        "Status penilaian HPP.", "Status pajak dari transaksi atau laporan.",
+    ]),
+    "persediaan": ("Ledger mutasi stok", [
+        "ID produk tercatat.", "Nama produk katalog.", "Jumlah delta unit hingga akhir periode.", "Satuan produk.",
+        "Biaya mutasi masuk dikurangi biaya mutasi keluar hingga akhir periode.",
+    ]),
+    "keuangan": ("Ledger arus kas", [
+        "Waktu efektif kas dalam zona waktu usaha.", "Arah kas dari ledger.", "Jenis transaksi sumber.",
+        "ID transaksi sumber.", "Nominal mutasi kas.", "Akumulasi kas masuk dikurangi kas keluar pada hari laporan.",
+    ]),
+    "hpp-costing": ("Katalog, persediaan, dan ledger penjualan", [
+        "Jenis sumber biaya katalog atau penjualan aktual.", "Nama produk atau jasa.", "Satu unit estimasi atau jumlah aktual terjual.",
+        "Satuan produk.", "Estimasi biaya per unit dari domain katalog.", "HPP aktual yang tersimpan pada baris penjualan.",
+    ]),
+    "bep": ("Simulasi biaya dan harga dari domain", [
+        "Nama produk atau jasa.", "Harga jual satuan tersimpan.", "Estimasi HPP satuan dari domain katalog.",
+        "Biaya tetap yang dimasukkan pengguna.", "Harga jual dikurangi estimasi HPP.",
+        "Kontribusi dibagi harga jual jika harga positif.", "Biaya tetap dibagi kontribusi positif, dibulatkan ke atas.",
+        "BEP unit dikali harga jual.",
+    ]),
+}
+_SUMMARY_VALUE_METHODS = [
+    "Total penjualan dikurangi pembalikan penjualan pada periode.",
+    "Total HPP penjualan dikurangi HPP yang dibalik. HPP terbuka membuat nilai belum tersedia.",
+    "Omzet dikurangi HPP jika HPP lengkap.",
+    "Jumlah nominal mutasi kas masuk pada periode.",
+    "Jumlah nominal mutasi kas keluar pada periode.",
+    "Kas masuk dikurangi kas keluar.",
+    "Nilai mutasi stok masuk dikurangi nilai mutasi keluar sampai akhir periode.",
+    "Status penilaian pajak yang dilaporkan domain.",
+]
+
+
 def build_linked_sheets_metadata(
     ringkasan_report: dict[str, Any] | None = None,
     offerings: list[dict[str, Any]] | None = None,
@@ -614,11 +686,15 @@ def build_linked_sheets_metadata(
     """Return fresh server-owned read-only descriptors for linked business sheets."""
     sheets: list[dict[str, Any]] = []
     for item in LINKED_SHEET_DEFS:
-        entry = {**item, "columns": list(item["columns"])}
+        source, methods = _LINKED_METHODS[item["id"]]
+        entry = {**item, "columns": list(item["columns"]), "source_label": source, "column_methods": methods}
+        if item["id"] == "ringkasan":
+            entry["value_methods"] = _SUMMARY_VALUE_METHODS
         if item["id"] == "ringkasan" and ringkasan_report is not None:
             entry.update(build_ringkasan_projection(ringkasan_report))
         elif item["id"] == "produk-jasa" and offerings is not None:
             entry.update(build_produk_jasa_projection(offerings))
+            entry["snapshot_at"] = datetime.now(timezone.utc).isoformat()
         elif item["id"] == "pembelian" and ringkasan_report is not None:
             entry.update(build_pembelian_projection(ringkasan_report))
         elif item["id"] == "penjualan" and ringkasan_report is not None:
@@ -667,6 +743,25 @@ def _is_canonical_index(value: str, limit: int) -> bool:
         and str(int(value)) == value
         and 0 <= int(value) < limit
     )
+
+
+def _validate_sheet_dimensions(
+    raw: Any, limit: int, size_fields: tuple[str, ...], *, allow_auto_height: bool = False
+) -> dict[str, dict[str, int | float]]:
+    error = "Ukuran baris atau kolom tidak valid."
+    allowed_fields = set(size_fields) | ({"ia"} if allow_auto_height else set())
+    if not isinstance(raw, dict) or len(raw) > limit:
+        raise _invalid_workbook(error)
+    for index, entry in raw.items():
+        if not _is_canonical_index(index, limit) or not isinstance(entry, dict) or not entry.keys() <= allowed_fields:
+            raise _invalid_workbook(error)
+        for field, value in entry.items():
+            if field == "ia":
+                if type(value) is not int or value not in (0, 1):
+                    raise _invalid_workbook(error)
+            elif type(value) not in (int, float) or not 0 <= value <= 16_384:
+                raise _invalid_workbook(error)
+    return {index: entry for index, entry in raw.items() if entry}
 
 
 def _validate_bounded_style_value(style_obj: Any, depth: int = 0) -> None:
@@ -809,6 +904,90 @@ def _validate_cell(cell: Any) -> dict[str, Any]:
     return out
 
 
+def _validate_drawing_value(value: Any, depth: int = 0) -> None:
+    if depth > 8:
+        raise _invalid_workbook("Struktur gambar terlalu dalam.")
+    if isinstance(value, dict):
+        if len(value) > 32:
+            raise _invalid_workbook("Objek gambar memiliki terlalu banyak properti.")
+        for key, item in value.items():
+            if not isinstance(key, str) or not (1 <= len(key) <= 64):
+                raise _invalid_workbook("Kunci objek gambar tidak valid.")
+            _validate_drawing_value(item, depth + 1)
+        return
+    if isinstance(value, list):
+        if len(value) > 1000:
+            raise _invalid_workbook("Daftar pada gambar terlalu panjang.")
+        for item in value:
+            _validate_drawing_value(item, depth + 1)
+        return
+    if isinstance(value, str):
+        if len(value) > MAX_IMAGE_CHARS:
+            raise _invalid_workbook("Ukuran gambar melebihi batas.")
+        lowered = value.strip().lower()
+        if lowered.startswith("data:"):
+            if not _IMAGE_DATA_URL_RE.match(value):
+                raise _invalid_workbook("Format gambar harus data URL PNG/JPEG/WebP/GIF yang valid.")
+        elif lowered.startswith(("javascript:", "vbscript:")):
+            raise _invalid_workbook("Sumber gambar tidak diizinkan.")
+        return
+    if value is None or type(value) in (bool, int):
+        return
+    if type(value) is float and math.isfinite(value):
+        return
+    raise _invalid_workbook("Tipe nilai gambar tidak didukung.")
+
+def _validate_workbook_resources(raw: Any, sheet_ids: set[str]) -> list[dict[str, str]]:
+    """Validate image drawing resources: allowlisted plugin, bounded size, image data URLs only."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_DRAWING_RESOURCES:
+        raise _invalid_workbook("Daftar resource gambar workbook tidak valid.")
+    normalized: list[dict[str, str]] = []
+    total_chars = 0
+    for item in raw:
+        if not isinstance(item, dict) or set(item) != {"name", "data"}:
+            raise _invalid_workbook("Resource gambar workbook tidak valid.")
+        name = item["name"]
+        payload = item["data"]
+        if name != _DRAWING_RESOURCE_NAME:
+            raise _invalid_workbook("Jenis resource gambar tidak didukung.")
+        if not isinstance(payload, str) or not payload:
+            raise _invalid_workbook("Data resource gambar tidak valid.")
+        total_chars += len(payload)
+        if total_chars > MAX_WORKBOOK_RESOURCE_CHARS:
+            raise _invalid_workbook("Ukuran gambar workbook melebihi batas.")
+        try:
+            parsed = json.loads(payload)
+        except (ValueError, TypeError) as exc:
+            raise _invalid_workbook("Data gambar workbook bukan JSON valid.") from exc
+        if not isinstance(parsed, dict) or not parsed:
+            raise _invalid_workbook("Data gambar workbook tidak valid.")
+        for sub_id, sheet_val in parsed.items():
+            if not isinstance(sub_id, str) or sub_id not in sheet_ids:
+                raise _invalid_workbook("Gambar merujuk sheet yang tidak ada dalam payload simpan.")
+            if not isinstance(sheet_val, dict) or set(sheet_val) - {"data", "order", "activeDrawing"}:
+                raise _invalid_workbook("Struktur gambar sheet tidak valid.")
+            drawings = sheet_val.get("data")
+            if not isinstance(drawings, dict) or len(drawings) > MAX_DRAWINGS_PER_SHEET:
+                raise _invalid_workbook("Daftar gambar sheet tidak valid.")
+            order = sheet_val.get("order")
+            if order is not None and (
+                not isinstance(order, list)
+                or len(order) > MAX_DRAWINGS_PER_SHEET
+                or any(not isinstance(d, str) or d not in drawings for d in order)
+            ):
+                raise _invalid_workbook("Urutan gambar sheet tidak valid.")
+            active = sheet_val.get("activeDrawing")
+            if active is not None and (not isinstance(active, str) or active not in drawings):
+                raise _invalid_workbook("Gambar aktif sheet tidak valid.")
+            for drawing in drawings.values():
+                if not isinstance(drawing, dict):
+                    raise _invalid_workbook("Objek gambar tidak valid.")
+                _validate_drawing_value(drawing)
+        normalized.append({"name": name, "data": payload})
+    return normalized
+
 def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any], str]:
     """Validate native Univer custom-sheets workbook save payload and return (revision, normalized, canonical_json)."""
     if not isinstance(data, dict) or set(data) != {"workbook", "revision"}:
@@ -852,6 +1031,7 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
             )
 
     styles = _validate_styles(wb.get("styles"))
+    resources = _validate_workbook_resources(wb.get("resources"), set(sheet_order))
     seen_names: set[str] = set()
     normalized_sheets: dict[str, dict[str, Any]] = {}
     total_cells = 0
@@ -927,6 +1107,12 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
             "columnCount": col_count,
             "cellData": normalized_cells,
         }
+        row_data = _validate_sheet_dimensions(raw_sheet.get("rowData", {}), row_count, ("h", "ah"), allow_auto_height=True)
+        column_data = _validate_sheet_dimensions(raw_sheet.get("columnData", {}), col_count, ("w",))
+        if row_data:
+            sheet_entry["rowData"] = row_data
+        if column_data:
+            sheet_entry["columnData"] = column_data
         if tab_color is not None:
             sheet_entry["tabColor"] = tab_color
         if hidden:
@@ -940,6 +1126,8 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
         "sheets": normalized_sheets,
         "styles": styles,
     }
+    if resources:
+        normalized_wb["resources"] = resources
 
     try:
         encoded = json.dumps(normalized_wb, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -957,7 +1145,7 @@ def validate_workbook_payload(data: dict[str, Any]) -> tuple[int, dict[str, Any]
     return revision, normalized_wb, encoded
 
 
-def save_custom_workbook(service: Any, workspace_id: str, principal: str, data: dict[str, Any]) -> int:
+def save_custom_workbook(service: Any, workspace_id: str, principal: str, data: dict[str, Any], workbook_id: str = "default") -> int:
     """Persist a validated custom workbook under the owner and revision guards."""
     with service._tx(immediate=True) as conn:
         conn.acquire_write_lock(f"workbook:{workspace_id}")
@@ -972,9 +1160,11 @@ def save_custom_workbook(service: Any, workspace_id: str, principal: str, data: 
         service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.write")
         expected_revision, _, encoded = validate_workbook_payload(data)
         row = conn.execute(
-            "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
-            (workspace_id,),
+            "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ? AND workbook_id = ?",
+            (workspace_id, workbook_id),
         ).fetchone()
+        if row is None and workbook_id != "default":
+            raise DomainError(404, "workbook_not_found", "Workbook tidak ditemukan.")
         current_revision = int(row["revision"]) if row else 0
         if row and row["workbook_json"] == encoded and expected_revision in (current_revision, current_revision - 1):
             return current_revision
@@ -988,14 +1178,14 @@ def save_custom_workbook(service: Any, workspace_id: str, principal: str, data: 
         now_utc = datetime.now(timezone.utc).isoformat()
         conn.execute(
             """
-            INSERT INTO v3_workbooks (workspace_id, workbook_json, revision, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT (workspace_id) DO UPDATE SET
+            INSERT INTO v3_workbooks (workspace_id, workbook_id, workbook_json, revision, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (workspace_id, workbook_id) DO UPDATE SET
                 workbook_json = excluded.workbook_json,
                 revision = excluded.revision,
                 updated_at = excluded.updated_at
             """,
-            (workspace_id, encoded, new_revision, now_utc),
+            (workspace_id, workbook_id, encoded, new_revision, now_utc),
         )
     return new_revision
 
@@ -1010,9 +1200,83 @@ def register_workbook_routes(
 ) -> None:
     """Register GET/PUT /v1/workspaces/{workspace_id}/workbook on the FastAPI V3 app."""
 
+    def requested_workbook(request: Request) -> str:
+        return checked_workbook_id(request.query_params.get("workbook_id", "default"))
+
+    def checked_workbook_id(workbook_id: Any) -> str:
+        if not isinstance(workbook_id, str) or (workbook_id != "default" and not re.fullmatch(r"wb_[0-9a-f]{32}", workbook_id)):
+            raise DomainError(422, "invalid_workbook_id", "Identitas workbook tidak valid.")
+        return workbook_id
+
+    @app.get("/v1/workspaces/{workspace_id}/workbooks", response_model=item_model)
+    def list_workbooks(request: Request, workspace_id: str, principal: str = Depends(actor_dep)):
+        service = request.app.state.service
+        with service._tx() as conn:
+            role = service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
+            rows = conn.execute(
+                """SELECT workbook_id, display_name, workbook_kind FROM v3_workbooks
+                   WHERE workspace_id = ? ORDER BY display_name, workbook_id""", (workspace_id,),
+            ).fetchall()
+            capabilities = service.get_workspace_capabilities(workspace_id, principal, connection=conn)
+        entries = [dict(row) for row in rows]
+        if not any(row["workbook_id"] == "default" for row in entries):
+            entries.insert(0, {"workbook_id": "default", "display_name": "Data Usaha", "workbook_kind": "template"})
+        return reply_fn(request, 200, item={
+            "workbooks": entries, "can_edit": role == "owner" and capabilities.get("spreadsheet.write", False),
+        })
+
+    @app.post("/v1/workspaces/{workspace_id}/workbooks", response_model=item_model, status_code=201)
+    @app.put("/v1/workspaces/{workspace_id}/workbooks", response_model=item_model)
+    def write_workbook_name(request: Request, workspace_id: str, principal: str = Depends(actor_dep),
+                            data: dict = Depends(payload_dep)):
+        service = request.app.state.service
+        name = data.get("name")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or any(ord(ch) < 32 for ch in name.strip()):
+            raise DomainError(422, "invalid_workbook_name", "Nama workbook harus berisi 1–80 karakter.")
+        create = request.method == "POST"
+        kind = data.get("kind", "custom") if create else "template"
+        if kind not in ("template", "custom"):
+            raise DomainError(422, "invalid_workbook_kind", "Pilih Template atau Kustom.")
+        workbook_id = "wb_" + uuid.uuid4().hex if create else requested_workbook(request)
+        source_id = checked_workbook_id(data["source_workbook_id"]) if create and "source_workbook_id" in data else None
+        with service._tx(immediate=True) as conn:
+            conn.acquire_write_lock(f"workbook:{workspace_id}")
+            role = service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
+            service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.write")
+            if role != "owner":
+                raise DomainError(403, "forbidden", "Hanya pemilik ruang kerja yang dapat mengelola workbook.")
+            changes = conn.execute(
+                """UPDATE v3_workbooks SET display_name = ? WHERE workspace_id = ? AND workbook_id = ?""",
+                (name.strip(), workspace_id, workbook_id),
+            ) if not create else None
+            if create or not changes.rowcount:
+                if not create and workbook_id != "default":
+                    raise DomainError(404, "workbook_not_found", "Workbook tidak ditemukan.")
+                snapshot = json.dumps(default_workbook_payload())
+                if source_id is not None:
+                    source = conn.execute(
+                        """SELECT workbook_json, workbook_kind FROM v3_workbooks
+                           WHERE workspace_id = ? AND workbook_id = ?""", (workspace_id, source_id),
+                    ).fetchone()
+                    if source:
+                        snapshot, kind = source["workbook_json"], source["workbook_kind"]
+                    elif source_id != "default":
+                        raise DomainError(404, "workbook_not_found", "Workbook sumber tidak ditemukan.")
+                    else:
+                        kind = "template"
+                conn.execute(
+                    """INSERT INTO v3_workbooks
+                           (workspace_id, workbook_id, display_name, workbook_kind, workbook_json, revision, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 0, ?)""",
+                    (workspace_id, workbook_id, name.strip(), kind, snapshot,
+                     datetime.now(timezone.utc).isoformat()),
+                )
+        return reply_fn(request, 201 if create else 200, item={"workbook_id": workbook_id, "display_name": name.strip(), "workbook_kind": kind})
+
     @app.get("/v1/workspaces/{workspace_id}/workbook", response_model=item_model)
     def load_workbook(request: Request, workspace_id: str, principal: str = Depends(actor_dep)):
         service = request.app.state.service
+        workbook_id = requested_workbook(request)
         params = parse_qs(request.url.query)
         date_param = params.get("date", [None])[0]
         raw_fixed_cost = params.get("bep_fixed_cost_idr", [None])[0]
@@ -1026,17 +1290,20 @@ def register_workbook_routes(
                 conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             role = service._assert_workspace_capability_tx(conn, workspace_id, principal, "spreadsheet.read")
             row = conn.execute(
-                "SELECT workbook_json, revision FROM v3_workbooks WHERE workspace_id = ?",
-                (workspace_id,),
+                "SELECT workbook_json, revision, display_name, workbook_kind FROM v3_workbooks WHERE workspace_id = ? AND workbook_id = ?",
+                (workspace_id, workbook_id),
             ).fetchone()
+            if row is None and workbook_id != "default":
+                raise DomainError(404, "workbook_not_found", "Workbook tidak ditemukan.")
+            linked = row is None or row["workbook_kind"] == "template"
             capabilities = service.get_workspace_capabilities(workspace_id, principal, connection=conn)
-            report = service.get_daily_report(workspace_id, principal, date_str=date_param, connection=conn) if all(
+            report = service.get_daily_report(workspace_id, principal, date_str=date_param, connection=conn) if linked and all(
                 capabilities.get(key) for key in ("finance.read", "inventory.read", "products.read")
             ) else None
-            offerings = service.list_offerings(workspace_id, principal, connection=conn) if capabilities.get("products.read") else None
+            offerings = service.list_offerings(workspace_id, principal, connection=conn) if linked and capabilities.get("products.read") else None
         workbook_data = json.loads(row["workbook_json"]) if row else default_workbook_payload()
         revision = int(row["revision"]) if row else 0
-        linked_sheets = build_linked_sheets_metadata(report, offerings, fixed_cost)
+        linked_sheets = build_linked_sheets_metadata(report, offerings, fixed_cost) if linked else []
         return reply_fn(
             request,
             200,
@@ -1061,5 +1328,192 @@ def register_workbook_routes(
         data: dict = Depends(payload_dep),
     ):
         service = request.app.state.service
-        revision = save_custom_workbook(service, workspace_id, principal, data)
+        revision = save_custom_workbook(service, workspace_id, principal, data, requested_workbook(request))
         return reply_fn(request, 200, item={"revision": revision})
+
+MAX_XLSX_BYTES = 3 * 1024 * 1024
+MAX_XLSX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+MAX_XLSX_MEMBERS = 300
+
+_XLSX_ESCAPE_RE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+
+
+def _xlsx_unescape(value: str) -> str:
+    return _XLSX_ESCAPE_RE.sub(lambda match: chr(int(match.group(1), 16)), value)
+
+
+def parse_xlsx_workbook(data: bytes) -> dict[str, Any]:
+    """Parse a bounded .xlsx file into a Univer-style snapshot of custom sheets.
+
+    Values, formulas and sheet names are imported. Styles, merged cells, images,
+    charts, dates and hidden sheets are not; every dropped part is reported in
+    ``limitations`` instead of being silently discarded.
+    """
+    import io
+    import posixpath
+    import zipfile
+    from xml.etree import ElementTree
+
+    main_ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    rel_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+    def invalid(message: str = "File XLSX tidak valid.") -> DomainError:
+        return DomainError(422, "invalid_worksheet", message)
+
+    if not isinstance(data, bytes) or not data or len(data) > MAX_XLSX_BYTES:
+        raise invalid("File XLSX kosong atau melebihi batas ukuran.")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise invalid() from None
+
+    with archive:
+        infos = archive.infolist()
+        if (
+            len(infos) > MAX_XLSX_MEMBERS
+            or sum(info.file_size for info in infos) > MAX_XLSX_UNCOMPRESSED_BYTES
+            or any(info.flag_bits & 0x1 for info in infos)
+        ):
+            raise invalid("File XLSX terlalu besar atau terenkripsi.")
+        names = {info.filename for info in infos}
+
+        def xml(name: str):
+            if name not in names:
+                return None
+            try:
+                return ElementTree.fromstring(archive.read(name))
+            except ElementTree.ParseError:
+                raise invalid() from None
+
+        workbook_root = xml("xl/workbook.xml")
+        if workbook_root is None:
+            raise invalid()
+
+        shared: list[str] = []
+        shared_root = xml("xl/sharedStrings.xml")
+        if shared_root is not None:
+            for item in shared_root.findall(f"{main_ns}si"):
+                shared.append(_xlsx_unescape("".join(node.text or "" for node in item.iter(f"{main_ns}t"))))
+
+        targets: dict[str, str] = {}
+        rels_root = xml("xl/_rels/workbook.xml.rels")
+        if rels_root is not None:
+            for rel in rels_root:
+                if rel.get("TargetMode") == "External":
+                    continue
+                target = (rel.get("Target") or "").lstrip("/")
+                resolved = posixpath.normpath(target if target.startswith("xl/") else posixpath.join("xl", target))
+                if resolved.startswith("xl/") and resolved in names:
+                    targets[rel.get("Id") or ""] = resolved
+
+        def cell_position(ref: Any, fallback_row: int, fallback_column: int) -> tuple[int, int]:
+            match = re.fullmatch(r"([A-Z]{1,3})(\d+)", ref) if isinstance(ref, str) else None
+            if match is None:
+                return fallback_row, fallback_column
+            column = 0
+            for char in match.group(1):
+                column = column * 26 + (ord(char) - 64)
+            return int(match.group(2)) - 1, column - 1
+
+        def cell_payload(cell: Any) -> dict[str, Any]:
+            raw_el = cell.find(f"{main_ns}v")
+            raw = raw_el.text if raw_el is not None else None
+            formula_el = cell.find(f"{main_ns}f")
+            formula = formula_el.text if formula_el is not None and formula_el.text else None
+            kind = cell.get("t")
+            payload: dict[str, Any] = {}
+            if formula:
+                payload["f"] = "=" + formula
+            if kind == "s":
+                try:
+                    payload["v"] = shared[int(raw)]
+                except (TypeError, ValueError, IndexError):
+                    payload.pop("v", None)
+            elif kind == "inlineStr":
+                payload["v"] = _xlsx_unescape("".join(node.text or "" for node in cell.iter(f"{main_ns}t")))
+            elif kind in ("str", "e", "d"):
+                payload["v"] = _xlsx_unescape(raw or "")
+            elif kind == "b":
+                payload["v"] = raw == "1"
+            elif raw is not None and raw != "":
+                # Identifiers (NIK, telepon, SKU) must not lose leading zeros or exact digits to float conversion.
+                if re.fullmatch(r"-?0\d+|-?\d{16,}", raw):
+                    payload["v"] = _xlsx_unescape(raw)
+                else:
+                    try:
+                        number = float(raw)
+                    except ValueError:
+                        payload["v"] = _xlsx_unescape(raw)
+                    else:
+                        payload["v"] = int(number) if number.is_integer() and abs(number) <= 2**53 else number
+            value = payload.get("v")
+            if isinstance(value, str):
+                if len(value) > MAX_CELL_TEXT_LEN:
+                    raise invalid("Teks sel XLSX terlalu panjang.")
+            elif value is not None and type(value) not in (int, float, bool):
+                raise invalid("Tipe nilai XLSX tidak didukung.")
+            return payload
+
+        order: list[str] = []
+        sheets: dict[str, dict[str, Any]] = {}
+        seen_names: set[str] = set()
+        reserved = {definition["name"].casefold() for definition in LINKED_SHEET_DEFS}
+        limitations = [
+            "Gaya sel, gambar, grafik, dan sel gabungan tidak diimpor.",
+            "Format tanggal tidak diinterpretasi; nilai numerik dipertahankan.",
+        ]
+        for sheet_el in workbook_root.iter(f"{main_ns}sheet"):
+            name = sheet_el.get("name") or ""
+            if sheet_el.get("state") in ("hidden", "veryHidden"):
+                limitations.append(f"Lembar tersembunyi '{name}' tidak diimpor.")
+                continue
+            if not valid_xlsx_sheet_name(name) or name.casefold() in reserved or name.casefold() in seen_names:
+                limitations.append(f"Lembar '{name}' dilewati (nama tidak valid, dicadangkan, atau duplikat).")
+                continue
+            target = targets.get(sheet_el.get(f"{rel_ns}id") or "")
+            sheet_root = xml(target) if target else None
+            if sheet_root is None:
+                limitations.append(f"Lembar '{name}' tidak ditemukan di dalam file.")
+                continue
+            if len(order) >= MAX_CUSTOM_SHEETS:
+                raise invalid("Jumlah lembar melebihi batas.")
+            cell_data: dict[str, dict[str, dict[str, Any]]] = {}
+            total_cells = 0
+            max_row = max_column = -1
+            for row_el in sheet_root.iter(f"{main_ns}row"):
+                fallback_row = int(row_el.get("r") or 0) - 1
+                if fallback_row < 0:
+                    fallback_row = len(cell_data)
+                column_cursor = 0
+                for cell_el in row_el.findall(f"{main_ns}c"):
+                    row_idx, column_idx = cell_position(cell_el.get("r"), fallback_row, column_cursor)
+                    column_cursor = column_idx + 1
+                    if row_idx < 0 or column_idx < 0 or row_idx >= MAX_ROWS or column_idx >= MAX_COLUMNS:
+                        raise invalid("Baris atau kolom sheet XLSX di luar batas.")
+                    payload = cell_payload(cell_el)
+                    if not payload:
+                        continue
+                    total_cells += 1
+                    if total_cells > MAX_TOTAL_CELLS:
+                        raise invalid("Jumlah sel XLSX melebihi batas.")
+                    cell_data.setdefault(str(row_idx), {})[str(column_idx)] = payload
+                    max_row = max(max_row, row_idx)
+                    max_column = max(max_column, column_idx)
+            base = re.sub(r"[^a-z0-9_-]+", "-", name.casefold()).strip("-")[:64] or f"lembar-{len(order) + 1}"
+            sheet_id = base
+            suffix = 2
+            while sheet_id in sheets:
+                sheet_id = f"{base[:60]}-{suffix}"
+                suffix += 1
+            seen_names.add(name.casefold())
+            order.append(sheet_id)
+            sheets[sheet_id] = {
+                "id": sheet_id,
+                "name": name,
+                "rowCount": min(MAX_ROWS, max(100, max_row + 1)),
+                "columnCount": min(MAX_COLUMNS, max(26, max_column + 1)),
+                "cellData": cell_data,
+            }
+        if not order:
+            raise invalid("Workbook tidak berisi lembar yang dapat diimpor.")
+        return {"snapshot": {"sheetOrder": order, "sheets": sheets}, "limitations": limitations}

@@ -1,0 +1,207 @@
+{
+  "run": "2a358d8de396",
+  "revision": 4,
+  "patterns": 22,
+  "scenarios": 15,
+  "source_probes": [
+    {
+      "path": "web/app/business-submenus.tsx",
+      "symbol": "ProdukSubmenuView",
+      "scope": [
+        971,
+        2107
+      ],
+      "sha256": "781f96c3d5b1353f8d62b37ebc73a0f4f45e928fa43785c6950e48e5a397a7b0",
+      "signals": [
+        {
+          "id": "page-unreachable-page",
+          "title": "Sliced collection without visible page setter use",
+          "path": "web/app/business-submenus.tsx",
+          "lines": [
+            1038,
+            1093
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Can users access records beyond the first slice? Check controls and other setters before declaring defect.",
+          "pattern": "pagination"
+        },
+        {
+          "id": "row-actions",
+          "title": "Multiple actions in table records",
+          "path": "web/app/business-submenus.tsx",
+          "lines": [
+            1418,
+            1431,
+            1441,
+            1643,
+            1644,
+            1645,
+            1767,
+            1959,
+            2005,
+            2006
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Do repeated text buttons consume column width? Compare direct common action + overflow; measure actual container.",
+          "pattern": "row-actions"
+        },
+        {
+          "id": "export-scope",
+          "title": "Export uses a source list while filtering exists",
+          "path": "web/app/business-submenus.tsx",
+          "lines": [
+            1170,
+            1181
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Is export scope explicitly all/status, filtered or selected? Verify label and counts.",
+          "pattern": "file-transfer"
+        },
+        {
+          "id": "selection-scope",
+          "title": "Selection state and status/filter transitions coexist",
+          "path": "web/app/business-submenus.tsx",
+          "lines": [
+            1272,
+            1296,
+            1315,
+            1351,
+            1354,
+            1380,
+            1381,
+            1780
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Are selected IDs from hidden rows retained deliberately? Check mixed status, permission and bulk target preview.",
+          "pattern": "batch-toolbar"
+        },
+        {
+          "id": "enum-coverage",
+          "title": "Hybrid/combined type exists",
+          "path": "web/app/business-submenus.tsx",
+          "lines": [
+            1015,
+            1305,
+            1306,
+            1307,
+            1519,
+            1522
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Do filter choices cover every supported type? Inspect exact enum and UI; do not invent category.",
+          "pattern": "sort-filter"
+        },
+        {
+          "id": "import-outcome",
+          "title": "Import progress aggregates counters",
+          "path": "web/app/business-submenus.tsx",
+          "lines": [
+            1011,
+            1221,
+            1769,
+            1771,
+            1903,
+            1909,
+            1911,
+            1913,
+            1929,
+            1930,
+            1935
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Does commit result retain row identity, full raw fields and failure reason? Can failed-only retry avoid replaying success?",
+          "pattern": "import-recovery"
+        },
+        {
+          "id": "bulk-validation",
+          "title": "Bulk price input and conversion",
+          "path": "web/app/business-submenus.tsx",
+          "lines": [
+            999,
+            1671,
+            1704,
+            1755,
+            1756,
+            1757,
+            1758,
+            1759
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Does preview show per-item diff, invalid/empty values and exact targets before write? Validate contract without changing backend.",
+          "pattern": "batch-preview"
+        },
+        {
+          "id": "photo-persistence",
+          "title": "Photo identity and storage UI",
+          "path": "web/app/business-submenus.tsx",
+          "lines": [
+            1027,
+            1388,
+            1567,
+            1687,
+            1743,
+            1744
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Does photo persistence match the user's expectation? Verify local/shared scope and fallback before choosing photo-first design.",
+          "pattern": "visual-cards"
+        }
+      ],
+      "note": "Static source observations, not runtime/visual claims. Human impact and root cause must be checked against evidence."
+    },
+    {
+      "path": "web/app/lib/catalog-io.ts",
+      "symbol": "",
+      "scope": [
+        1,
+        247
+      ],
+      "sha256": "a9ea797ed4d2656100e48dfc6cd71e5e018472e1d8f71b73acfd23265eacc77b",
+      "signals": [
+        {
+          "id": "enum-coverage",
+          "title": "Hybrid/combined type exists",
+          "path": "web/app/lib/catalog-io.ts",
+          "lines": [
+            10,
+            30,
+            32,
+            33,
+            34,
+            38
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Do filter choices cover every supported type? Inspect exact enum and UI; do not invent category.",
+          "pattern": "sort-filter"
+        },
+        {
+          "id": "numeric-normalization",
+          "title": "Numeric conversion after stripping nonnumeric characters",
+          "path": "web/app/lib/catalog-io.ts",
+          "lines": [
+            188,
+            194
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Do blank or nonnumeric prices become zero? Verify actual parser and accepted locale semantics.",
+          "pattern": "native-input"
+        },
+        {
+          "id": "row-provenance",
+          "title": "Header skipping and row filtering before indexing",
+          "path": "web/app/lib/catalog-io.ts",
+          "lines": [
+            166,
+            244,
+            245,
+            246
+          ],
+          "evidence_status": "static_source_candidate",
+          "question": "Are source row numbers and header order preserved? Check full raw fields for correction.",
+          "pattern": "import-recovery"
+        }
+      ],
+      "note": "Static source observations, not runtime/visual claims. Human impact and root cause must be checked against evidence."
+    }
+  ]
+}

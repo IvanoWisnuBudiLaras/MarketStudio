@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
+from app import egress
 from app.domain import DomainError
 
 STUB_MODES = frozenset(
@@ -24,8 +25,6 @@ STUB_MODES = frozenset(
     }
 )
 
-DEFAULT_9ROUTER_URL = "http://127.0.0.1:20128/v1/chat/completions"
-DEFAULT_9ROUTER_MODEL = "ag/gemini-3.8-flash"
 
 _REQUIRED_ENV_VARS = (
     "MARKETSTUDIO_AI_PROVIDER",
@@ -45,17 +44,22 @@ def is_public_mode() -> bool:
     return env == "production" or public_flag in ("1", "true", "yes")
 
 
-def get_ai_provider_config_status(*, private_access: bool = False) -> dict[str, Any]:
+def get_ai_provider_config_status(*, private_access: bool = False, capability: str = "chat") -> dict[str, Any]:
     """Check AI provider env configuration presence without ever reading or exposing secret values."""
-    if private_access:
+    from app.ai_config import get_capability_model, get_effective_ai_config
+
+    cfg = get_effective_ai_config("message")
+    if private_access or (cfg["source"] == "database" and not is_public_mode()):
         from app.chat_9router import require_configured_9router_chat
 
         try:
-            _, model, _, _ = require_configured_9router_chat(private_access=True)
+            _, model, _, _ = require_configured_9router_chat(private_access=private_access, capability=capability)
         except DomainError:
-            return {"configured": False, "provider": "9router", "model": None, "live_integration_verified": False}
-        return {"configured": True, "provider": "9router", "model": model, "live_integration_verified": False}
+            model = None
+        return {"configured": bool(model), "provider": cfg["provider"], "model": model,
+                "source": cfg["source"], "live_integration_verified": False}
 
+    override = get_capability_model(capability)
     if is_public_mode():
         return {
             "configured": False,
@@ -79,12 +83,11 @@ def get_ai_provider_config_status(*, private_access: bool = False) -> dict[str, 
         model = (
             env_values.get("MARKETSTUDIO_9ROUTER_MODEL")
             or env_values.get("MARKETSTUDIO_AI_MODEL")
-            or DEFAULT_9ROUTER_MODEL
         )
         return {
-            "configured": True,
+            "configured": bool(has_9router_url and model),
             "provider": provider,
-            "model": model,
+            "model": override or model,
             "unsupported_provider": False,
             "env_presence": env_presence,
             "missing_env_vars": [],
@@ -108,7 +111,7 @@ def get_ai_provider_config_status(*, private_access: bool = False) -> dict[str, 
     return {
         "configured": configured,
         "provider": provider,
-        "model": model,
+        "model": override or model,
         "unsupported_provider": unsupported_provider,
         "env_presence": env_presence,
         "missing_env_vars": missing_env_vars,
@@ -117,7 +120,7 @@ def get_ai_provider_config_status(*, private_access: bool = False) -> dict[str, 
             if unsupported_provider
             else (
                 "Set MARKETSTUDIO_AI_PROVIDER=9router (atau MARKETSTUDIO_9ROUTER_URL) untuk 9Router lokal, "
-                "atau MARKETSTUDIO_AI_PROVIDER=gemini, MARKETSTUDIO_AI_MODEL=gemini-2.5-flash, dan GEMINI_API_KEY."
+                "atau konfigurasikan provider, model, dan kredensial melalui Admin."
             )
         ),
         "live_integration_verified": False,
@@ -427,7 +430,7 @@ def resolve_9router_endpoint_url(
 
 
 def _resolve_9router_endpoint() -> tuple[str, bool]:
-    return resolve_9router_endpoint_url("/v1/chat/completions", default_base=DEFAULT_9ROUTER_URL)
+    return resolve_9router_endpoint_url("/v1/chat/completions")
 
 
 def call_9router_json(
@@ -437,12 +440,17 @@ def call_9router_json(
     url: str | None = None,
     *,
     private_access: bool = False,
+    capability: str = "review",
 ) -> tuple[Any, str | None]:
-    if private_access:
+    from app.ai_config import get_effective_ai_config
+    from app.ai_native import chat_protocol, native_chat_request, native_response
+
+    managed = url is None and get_effective_ai_config("message")["source"] == "database"
+    if private_access or managed:
         from app.chat_9router import require_configured_9router_chat
 
         try:
-            target_url, model, api_key, configured_timeout = require_configured_9router_chat(private_access=True)
+            target_url, model, api_key, configured_timeout = require_configured_9router_chat(private_access=private_access, capability=capability)
         except DomainError as exc:
             return None, exc.code
         timeout_seconds = min(timeout_seconds, configured_timeout)
@@ -457,8 +465,7 @@ def call_9router_json(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    body = json.dumps(
-        {
+    payload = {
             "model": model,
             "messages": [
                 {
@@ -471,22 +478,27 @@ def call_9router_json(
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.2,
+            "max_tokens": 1024,
+            "stream": False,
         }
-    ).encode("utf-8")
+    try:
+        wire_url, wire_body, headers = native_chat_request(target_url, api_key, payload, headers)
+    except DomainError as exc:
+        return None, exc.code
 
     req = urllib.request.Request(
-        target_url,
-        data=body,
+        wire_url,
+        data=json.dumps(wire_body).encode("utf-8"),
         method="POST",
         headers=headers,
     )
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=timeout_seconds) as resp:
+        with egress.build_opener(NoRedirect()).open(req, timeout=timeout_seconds) as resp:
             raw = resp.read(1_048_577)
             if len(raw) > 1_048_576:
                 return None, "provider_error"
             raw_text = raw.decode("utf-8")
-        parsed = json.loads(raw_text)
+        parsed = native_response(json.loads(raw_text), chat_protocol(target_url))
         content = parsed["choices"][0]["message"]["content"]
         cleaned_content = _extract_json_text(content)
         return json.loads(cleaned_content), None
@@ -542,7 +554,14 @@ def call_gemini_json(
     if not api_key:
         return None, "provider_unconfigured"
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    from urllib.parse import quote
+    from app.ai_config import validate_ai_endpoint_url
+
+    base, safe = validate_ai_endpoint_url(os.environ.get("MARKETSTUDIO_GEMINI_BASE_URL", ""))
+    if not safe or not base:
+        return None, "provider_unconfigured"
+    base = base if base.endswith("/v1beta") else base + "/v1beta"
+    url = f"{base}/models/{quote(model.removeprefix('models/'), safe='')}:generateContent"
     body = json.dumps(
         {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -559,7 +578,7 @@ def call_gemini_json(
         },
     )
     try:
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout_seconds) as resp:
+        with egress.build_opener(NoRedirect()).open(req, timeout=timeout_seconds) as resp:
             raw = resp.read(1_048_577)
             if len(raw) > 1_048_576:
                 return None, "provider_error"
@@ -584,7 +603,7 @@ def execute_ai_review(
     private_access: bool = False,
 ) -> dict[str, Any]:
     """Execute AI Business Review with strict validation and deterministic fallback."""
-    config_status = get_ai_provider_config_status(private_access=True) if private_access else get_ai_provider_config_status()
+    config_status = get_ai_provider_config_status(private_access=True, capability="review") if private_access else get_ai_provider_config_status(capability="review")
     snapshot = build_metric_snapshot(report)
     outbound_payload = snapshot["outbound_payload"]
 
@@ -603,7 +622,7 @@ def execute_ai_review(
             error_reason = "provider_error"
     elif not config_status["configured"]:
         error_reason = "provider_unconfigured"
-    elif config_status["provider"] == "9router":
+    elif private_access or config_status.get("source") == "database" or config_status["provider"] == "9router":
         raw_output, error_reason = _call_9router_adapter(
             outbound_payload,
             model=str(config_status["model"]),

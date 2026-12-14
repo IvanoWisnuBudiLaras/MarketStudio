@@ -71,37 +71,38 @@ test("production-first auth, email verification, business onboarding, and sessio
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // 1. Switch to Register
+    // 1. Switch to Register (3-Step Flow)
     await page.getByRole("button", { name: "Daftar", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Daftar Akun Baru" })).toBeVisible();
 
-    // 2. Fill registration with 15-digit NPWP
+    // 2. Step 1: Informasi Akun & Usaha (15-digit NPWP)
     await page.getByLabel("Nama Lengkap").fill("Budi Santoso");
-    await page.getByLabel("NPWP (15 atau 16 Digit)").fill("01.234.567.4-901.000");
     await page.getByLabel("Alamat Email").fill("budi.santoso@warungberkah.id");
     await page.getByLabel("Kata Sandi").fill("SandiAman123!");
-    await page.getByRole("button", { name: "Buat Akun" }).click();
+    await page.getByLabel("Nama Usaha").fill("Warung Kopi Berkah");
+    await page.getByLabel("NPWP (15 atau 16 Digit)").fill("01.234.567.4-901.000");
+    await page.getByRole("button", { name: "Selanjutnya" }).click();
 
-    // 3. Email Verification View
+    // Step 2: Personalisasi Usaha
+    await page.getByRole("radio", { name: /Kedai Kopi & Minuman/ }).click();
+    await page.getByRole("button", { name: "Selanjutnya" }).click();
+
+    // Step 3: Identitas Usaha (Opsional) -> Buat Akun
+    await page.getByRole("button", { name: "Buat Akun", exact: true }).click();
+
+    // 3. Email Verification View -> auto-completes onboarding
     await expect(page.getByRole("heading", { name: "Verifikasi Alamat Email" })).toBeVisible();
     await expect(page.getByLabel("Kode / Token Verifikasi Email")).not.toHaveValue("");
     await page.getByRole("button", { name: "Verifikasi & Lanjutkan" }).click();
 
-    // 4. Business Onboarding Flow (One Account, One Business)
-    await expect(page.getByRole("heading", { name: "Onboarding Profil Usaha" })).toBeVisible();
-    await page.getByLabel("Nama Usaha / Bisnis").fill("Warung Kopi Berkah");
-    await page.getByLabel("Kategori Usaha").fill("F&B / Kedai Kopi");
-    await page.getByRole("button", { name: "Selesaikan Onboarding Usaha" }).click();
-
-    // 5. Arrive at Business Studio Main Workspace
+    // 4. Arrive at Main Workspace + dismiss optional interactive tour if shown
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
-      "Warung Kopi Berkah",
-    );
-    await expect(page.getByRole("button", { name: "Keluar" })).toBeVisible();
+    const skipTour = page.getByRole("button", { name: /Lewati/ });
+    if (await skipTour.isVisible().catch(() => false)) await skipTour.click();
+    await expect(page.getByRole("button", { name: "Akun dan pengalih usaha" })).toContainText("Warung Kopi Berkah");
 
     // Demo marker comes from the workspace response and disappears for real workspaces.
-    await expect(page.getByText("DATA SIMULASI", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("DATA SIMULASI", { exact: false })).toHaveCount(0);
     await page.route("**/api/workspaces", async (route) => {
       const response = await route.fetch();
       const data = await response.json();
@@ -109,25 +110,25 @@ test("production-first auth, email verification, business onboarding, and sessio
       await route.fulfill({ response, json: data });
     });
     await page.reload();
-    await expect(page.getByText("DATA SIMULASI", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Notifikasi operasional" }).click();
-    await expect(page.getByRole("dialog", { name: "Notifikasi operasional" })).toContainText("data simulasi");
+    await expect(page.getByText("DATA SIMULASI", { exact: false })).toBeVisible();
+    await page.getByRole("button", { name: /Notifikasi Usaha/ }).click();
+    await expect(page.getByRole("dialog", { name: "Notifikasi Usaha" })).toContainText(/simulasi/i);
+    await page.keyboard.press("Escape");
     await page.unroute("**/api/workspaces");
     await page.reload();
-    await expect(page.getByText("DATA SIMULASI", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("DATA SIMULASI", { exact: false })).toHaveCount(0);
 
-    // 6. Sign out
-    await page.getByRole("button", { name: "Keluar" }).click();
+    // 5. Sign out via AccountWorkspaceSwitcher
+    await page.getByRole("button", { name: "Akun dan pengalih usaha" }).click();
+    await page.getByRole("menuitem", { name: "Keluar" }).click();
     await expect(page.getByRole("heading", { name: "Masuk ke MarketStudio" })).toBeVisible();
 
-    // 7. Re-login with newly registered user
+    // 6. Re-login with newly registered user
     await page.getByLabel("Email", { exact: true }).fill("budi.santoso@warungberkah.id");
     await page.getByLabel("Password", { exact: true }).fill("SandiAman123!");
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Ringkasan Usaha" })).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "Ruang kerja", exact: true }).locator("option:checked")).toHaveText(
-      "Warung Kopi Berkah",
-    );
+    await expect(page.getByRole("button", { name: "Akun dan pengalih usaha" })).toContainText("Warung Kopi Berkah");
   } finally {
     await stop(backend);
     await stop(web);

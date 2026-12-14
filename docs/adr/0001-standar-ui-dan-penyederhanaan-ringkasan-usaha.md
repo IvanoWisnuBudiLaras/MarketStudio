@@ -19,7 +19,7 @@ Di sisi teknis, tim dan coding agent (Antigravity, Prime Agent, Codex) membutuhk
    - **`shadcn/ui`** bersifat opsional (*on-demand*) hanya jika Astryx belum menyediakan komponen tertentu.
 
 2. **Penyederhanaan & Tata Letak *Ringkasan Usaha***
-   - **Periode Waktu**: Disederhanakan menjadi kategori **Harian**, **Mingguan**, **Bulanan**, **Tahunan**, dan **Maks**, tanpa input tanggal manual di header.
+   - **Periode Waktu**: Disederhanakan menjadi kategori **Harian**, **Mingguan**, **Bulanan**, **Tahunan**, dan **Maks**. **DILARANG** menambahkan kembali pemilih tanggal manual (`Tanggal (Asia/Jakarta)`), tombol `Panduan Istilah` (dipindah ke *Bantuan*), atau kartu `AI Business Review` di halaman *Ringkasan Usaha*.
    - **Navigasi**: Item *Beranda* di sidebar dihapus; form *Buat profil usaha* hanya muncul saat belum ada ruang kerja atau di menu *Pengaturan*.
    - **Fokus Informasi**: *Aksi Cepat*, *AI Business Review*, serta form *Tambah produk*, *Pembelian tunai*, dan *Penjualan tunai* dihapus dari halaman Ringkasan agar tetap berada di halaman operasional masing-masing.
    - **Komposisi Bento**:
