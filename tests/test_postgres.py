@@ -629,6 +629,7 @@ class PostgresIntegrationTest(unittest.TestCase):
             "MARKETSTUDIO_PRIVATE_AI_USERS": member["user_id"],
             "MARKETSTUDIO_ADMIN_TOTP_SECRET": b32encode(secret).decode("ascii"),
             "NINE_ROUTER_BASE_URL": f"http://127.0.0.1:{provider.server_port}",
+            "MARKETSTUDIO_AI_EGRESS_ALLOW": "127.0.0.1",
             "NINE_ROUTER_API_KEY": secrets.token_hex(20),
             "NINE_ROUTER_CHAT_MODEL": "test/chat-model",
             "NINE_ROUTER_IMAGE_MODEL": "test/image-model",
